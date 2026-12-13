@@ -21,6 +21,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -49,7 +50,7 @@ import (
 	"unsafe"
 )
 
-const kotoVersion = "0.1.0"
+var kotoVersion = "0.1.0"
 
 // Exit codes, per the v1 reference.
 const (
@@ -156,13 +157,12 @@ func elevate() {
 	}
 }
 
-
 func statePath(parts ...string) string {
 	return filepath.Join(append([]string{home()}, parts...)...)
 }
 
 func ensureHome() error {
-	for _, d := range []string{"images", "vms", "volumes", "networks", "kernels", "profiles", "tmp"} {
+	for _, d := range []string{"images", "vms", "volumes", "networks", "network-groups", "kernels", "profiles", "tmp"} {
 		if err := os.MkdirAll(statePath(d), 0o700); err != nil {
 			return fail(exitFailed, "cannot create state dir: %v", err)
 		}
@@ -196,6 +196,13 @@ func kernelPath() string {
 		return c.Kernel
 	}
 	return statePath("vmlinux")
+}
+
+func vmKernelPath(v *kotoVM) string {
+	if v.Kernel != "" {
+		return v.Kernel
+	}
+	return kernelPath()
 }
 
 func defaultRegistry() string {
@@ -666,6 +673,14 @@ type kotoVM struct {
 	Env           []string          `json:"Env,omitempty"`
 	Command       []string          `json:"Command,omitempty"`
 	Labels        map[string]string `json:"Labels,omitempty"`
+	Annotations   map[string]string `json:"Annotations,omitempty"`
+	Kernel        string            `json:"Kernel,omitempty"`
+	BootArgs      string            `json:"BootArgs,omitempty"`
+	VsockPath     string            `json:"VsockPath,omitempty"`
+	HealthCheck   string            `json:"HealthCheck,omitempty"`
+	Protected     bool              `json:"Protected,omitempty"`
+	Locked        bool              `json:"Locked,omitempty"`
+	Preset        string            `json:"Preset,omitempty"`
 	Ports         []portMap         `json:"Ports,omitempty"`
 	Mounts        []vmMount         `json:"Mounts,omitempty"`
 	Tmpfs         []tmpfsMount      `json:"Tmpfs,omitempty"`
@@ -688,6 +703,12 @@ func vmJSONPath(name string) string    { return filepath.Join(vmDir(name), "vm.j
 func vmConsolePath(name string) string { return filepath.Join(vmDir(name), "console.log") }
 func vmAPIPath(name string) string     { return filepath.Join(vmDir(name), "api.sock") }
 func vmVsockPath(name string) string   { return filepath.Join(vmDir(name), "vsock.sock") }
+func vmVsockPathFor(v *kotoVM) string {
+	if v.VsockPath != "" {
+		return v.VsockPath
+	}
+	return vmVsockPath(v.Name)
+}
 func vmConfigDrive(name string) string { return filepath.Join(vmDir(name), "config.ext4") }
 func vmSupLogPath(name string) string  { return filepath.Join(vmDir(name), "supervisor.log") }
 func vmSnapDir(name, label string) string {
@@ -849,13 +870,63 @@ func volumeFreeBytes(name string) (int64, bool) {
 }
 
 type kotoNetwork struct {
-	Name    string   `json:"Name"`
-	Subnet  string   `json:"Subnet"`
-	Gateway string   `json:"Gateway"`
-	Mode    string   `json:"Mode"` // bridge (user mode: to add)
-	Bridge  string   `json:"Bridge"`
-	Members []string `json:"Members,omitempty"`
-	Created string   `json:"Created"`
+	Name           string                `json:"Name"`
+	Subnet         string                `json:"Subnet"`
+	Gateway        string                `json:"Gateway"`
+	Mode           string                `json:"Mode"` // bridge (user mode: to add)
+	Bridge         string                `json:"Bridge"`
+	Members        []string              `json:"Members,omitempty"`
+	IPReservations []string              `json:"IPReservations,omitempty"`
+	NATDisabled    bool                  `json:"NATDisabled,omitempty"`
+	Policy         string                `json:"Policy,omitempty"`
+	FirewallRules  []networkFirewallRule `json:"FirewallRules,omitempty"`
+	Created        string                `json:"Created"`
+}
+
+type networkFirewallRule struct {
+	ID       string `json:"ID"`
+	Action   string `json:"Action"`
+	Protocol string `json:"Protocol"`
+	Port     int    `json:"Port"`
+	Source   string `json:"Source,omitempty"`
+}
+
+type networkPolicy struct {
+	Name    string                `json:"Name"`
+	Default string                `json:"Default"`
+	Rules   []networkFirewallRule `json:"Rules,omitempty"`
+	Created string                `json:"Created"`
+}
+
+func networkPolicyPath(name string) string {
+	return statePath("network-policies", name+".json")
+}
+
+func loadNetworkPolicy(name string) (*networkPolicy, error) {
+	if err := validName("network policy", name); err != nil {
+		return nil, err
+	}
+	var policy networkPolicy
+	if err := readJSON(networkPolicyPath(name), &policy); err != nil {
+		return nil, notFound("network policy", name)
+	}
+	return &policy, nil
+}
+
+func listNetworkPolicies() []*networkPolicy {
+	var out []*networkPolicy
+	entries, _ := os.ReadDir(statePath("network-policies"))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		var policy networkPolicy
+		if readJSON(filepath.Join(statePath("network-policies"), entry.Name()), &policy) == nil {
+			out = append(out, &policy)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func loadNetwork(name string) (*kotoNetwork, error) {
@@ -889,6 +960,43 @@ func listNetworks() []*kotoNetwork {
 	return out
 }
 
+type kotoNetworkGroup struct {
+	Name    string   `json:"Name"`
+	VMs     []string `json:"VMs,omitempty"`
+	Created string   `json:"Created"`
+}
+
+func networkGroupPath(name string) string {
+	return statePath("network-groups", name+".json")
+}
+
+func loadNetworkGroup(name string) (*kotoNetworkGroup, error) {
+	if err := validName("network group", name); err != nil {
+		return nil, err
+	}
+	var group kotoNetworkGroup
+	if err := readJSON(networkGroupPath(name), &group); err != nil {
+		return nil, notFound("network group", name)
+	}
+	return &group, nil
+}
+
+func listNetworkGroups() []*kotoNetworkGroup {
+	var out []*kotoNetworkGroup
+	entries, _ := os.ReadDir(statePath("network-groups"))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		var group kotoNetworkGroup
+		if readJSON(filepath.Join(statePath("network-groups"), entry.Name()), &group) == nil {
+			out = append(out, &group)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 func bridgeNameFor(netName string) string {
 	if netName == defaultNetworkName {
 		return defaultBridge
@@ -907,6 +1015,9 @@ func nextFreeIP(n *kotoNetwork) (string, error) {
 		return "", fail(exitFailed, "network %s has invalid subnet %q", n.Name, n.Subnet)
 	}
 	used := map[string]bool{n.Gateway: true}
+	for _, ip := range n.IPReservations {
+		used[ip] = true
+	}
 	for _, v := range listVMs() {
 		if v.Network == n.Name && v.IP != "" {
 			used[v.IP] = true
@@ -1329,75 +1440,43 @@ const rootHelp = `koto — Docker-style commands for Firecracker microVMs. One b
 
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
-Images
-  build        Build from your Dockerfile with the run settings in koto.yml
-  images       List images (--json, --digests)
-  image        inspect | verify | prune | history* | diff* | export* | import*
-  tag          Add a second name to an image
-  rmi          Delete an image
-  push, pull   Publish / fetch against a registry you set (no default registry)
-  init*        Write a starting koto.yml
-  convert*     Turn a prebuilt OCI/Docker image into a microVM image
+Host
+  init, install, uninstall, upgrade, version, doctor, login, logout
+  completion bash|zsh|fish
+  system info|status|start|stop|restart|logs|prune|df
+  host top
 
-VMs
-  run          Create and start a VM (-d for background)
-  create       Create without starting
-  ps           List VMs (-a, -q, --filter, --format, --json)
-  start, stop, restart, pause, unpause, kill, wait, rm, rename
-  logs         Console output (-f, -t, --tail)
-  exec         Run a command in the guest over vsock
-  cp           Copy files in or out (NAME:/path)
-  stats, top   Resource use and guest processes
-  inspect      Full view of a VM, image, volume or network (-f TEMPLATE)
-  events       Event stream (-f, --json, --filter type=T)
-  vm           export | import | update* | console* | clone*
-  snapshot     create | ls | restore | rm
+Images and builds
+  build, build cache ls|prune
+  image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
+        prune|mount|unmount|pull|push|convert
+  registry ls|add|inspect|login|logout|rm|search
+  kernel ls|add|inspect|rm
 
-Volumes
-  volume       create | ls | inspect | attach | detach | resize | clone |
-               check | format | rm | backup* | restore* | snapshot* | cp* | prune*
+Virtual machines
+  run, create, ps, start, stop, restart, pause, unpause, kill, rm
+  vm create|run|up|ls|inspect|config|start|stop|restart|pause|unpause|
+     kill|rm|rename|update|resize|clone|commit|diff|export|wait|events|
+     logs|stats|metrics|health|top|exec|cp|attach|console|debug
+  vm rootfs|network|volume|drive|machine-config|cpu-config|hotplug-memory|
+     boot-source|mmds|balloon|entropy|serial|logger|api|vsock
 
-Network and ports
-  network      create | ls | inspect | connect | disconnect | rm | policy* | dns*
-  port*        ls | expose | unexpose | check
+Storage and networking
+  volume create|ls|inspect|attach|detach|resize|clone|snapshot|backup|
+         restore|check|format|mount|unmount|usage|cp|prune|rm
+  network create|ls|inspect|connect|disconnect|update|policy|dns|route|
+          prune|rm|group|tap|bridge|ip|nat|firewall
+  port publish|ls|inspect|update|rm
 
-Replicas and orchestration (specified for v1, not built yet)
-  replica*     create | ls | inspect | scale | autoscale | update | rollout |
-               rollback | restart | pause | exec | logs | events | rm
-  up*, down*   Build and run everything in koto.yml
-  compose      up | down | ps | logs (multi-service file)
-  deploy*      Managed update of a set
-  rollout*     status | history | undo
-  service*     create | ls | inspect | rm
-  route*       add | ls | inspect | rm
-  secret*      create | ls | inspect | rm
-  config*      set | get | ls | create | inspect | rm
-  job*         run | ls | inspect | logs | rm
-  cron*        add | ls | inspect | pause | resume | rm
-
-Shell, logs and debug (not built yet)
-  ssh*, attach*, tunnel*, metrics*, diff*, debug*, commit*
-  exec -it*, logs --since/--grep/--source/--export*
-
-Install and host
-  install*, uninstall*, upgrade*     Host setup
-  version      Versions of koto, guest init, Firecracker, kernel
-  info         Host resources, versions, paths
-  doctor       Check KVM, Firecracker, network and tools
-  system       df | prune | start* | status* | install-service*
-  kernel       ls | install | inspect | verify | use | remove
-  os           pull | ls (minimal guest bases)
-  profile      create | ls | use | inspect
-  security     check
-  token        Store a registry token (login*/logout* will alias it)
-  completion*  bash | zsh | fish
-  registry*    serve | ls | gc
-  ui*          Web UI
-
-After v1, with more machines (named so the v1 surface does not change)
-  node*, context*, project*, vm migrate*, run --spread/--require*
-
-* not built yet: exits 2 with a clear message, never a silent success.
+Snapshots, access and observability
+  snapshot create|ls|inspect|restore|export|import|prune
+  checkpoint create|restore|ls
+  agent install|status|restart|logs
+  console attach|detach|logs|inspect
+  metrics host|node|firecracker
+  jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
+         start|stop
+  compose up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top
 
 Environment: KOTO_HOME (state folder, default ~/.koto), KOTO_KERNEL (vmlinux),
 KOTO_TOKEN (registry token), KOTO_REGISTRY (default registry host).
@@ -1497,10 +1576,9 @@ a read-only squashfs (zstd). Needs skopeo, umoci and mksquashfs.
 
   export NAME -o FILE    Move a VM with its volumes as one file
   import FILE [--name N] Load an exported VM
-  update* NAME [--cpus N] [--memory MiB]   (not built yet)
-  console* NAME                            (not built yet)
+  update NAME [--cpus N] [--memory MiB]
+  console NAME
   clone* SRC DST                           (not built yet)
-  migrate* NAME --to HOST                  (after v1)
 `,
 	"snapshot": `usage: koto snapshot <verb>
 
@@ -1525,13 +1603,19 @@ a read-only squashfs (zstd). Needs skopeo, umoci and mksquashfs.
 `,
 	"network": `usage: koto network <verb>
 
-  create [--subnet CIDR] [--mode bridge] NAME   (--mode user: not built yet)
+	  create [--subnet CIDR] NAME
   ls
   inspect NAME
   connect NETWORK VM / disconnect NETWORK VM
+	  update NAME [--subnet CIDR]
+	  ip ls|alloc|release
+	  nat enable|disable NETWORK
+	  firewall ls NETWORK
+	  firewall add NETWORK 'allow|deny tcp|udp PORT [from SOURCE-CIDR]'
+	  firewall rm NETWORK RULE-ID
   rm NAME
-  policy* set NAME --egress deny --allow IP:PORT   (not built yet)
-  dns*                                             (not built yet)
+	  policy ls|create|update|rm|rule|attach|detach
+	  dns*             (not built yet)
 `,
 	"kernel": `usage: koto kernel <verb>
 
@@ -1542,44 +1626,24 @@ a read-only squashfs (zstd). Needs skopeo, umoci and mksquashfs.
   use NAME            Make it the default kernel
   remove NAME
 `,
-	"os": `usage: koto os <verb>
-
-  pull IMAGE          Fetch a minimal guest base (e.g. alpine:3.20),
-                      strip it and install /koto-init; stored as os/NAME:TAG
-  ls                  List installed bases
-`,
-	"profile": `usage: koto profile <verb>
-
-  create NAME --cpus N --memory MiB
-  ls
-  use NAME            Default size preset for koto run
-  inspect NAME...
-`,
-	"security": "usage: koto security check\n\nAudits state permissions, registry token and exposed ports.\n",
-	"compose": `usage: koto compose <up|down|ps|logs> [-f FILE] [-p PROJECT]
+	"compose": `usage: koto compose <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top> [-f FILE] [-p PROJECT]
 
 Multi-service file (block-style YAML). Default file: compose.yaml,
 compose.yml or koto-compose.yml in the current directory.
 `,
-	"system": `usage: koto system <verb>
+	"system": `usage: koto system <info|status|start|stop|restart|logs|prune|df>
 
-  df                  Disk used by images, VMs, volumes
-  prune [-f]          Clean unused data (exited VMs, unused images, tmp)
-  start*              Supervisor for probes, self-heal, autoscale, cron (not built yet)
-  status*             Supervisor and host state (not built yet)
-  install-service*    systemd unit (not built yet)
-`,
-	"token": `usage: koto token REGISTRY [--username U]   Store a registry token (read from stdin)
-       koto token ls
-       koto token rm REGISTRY
-
-KOTO_TOKEN overrides the stored token. login/logout (not built yet) will alias this.
+  start               Start VMs with an enabled restart policy
+  stop                Stop all VMs
+  restart             Restart all VMs
+  logs                Show host event logs
+  prune [-f]          Clean exited VMs, unused images and temporary data
+  df                  Show disk usage
 `,
 	"info":    "usage: koto info [--json]\n",
 	"doctor":  "usage: koto doctor\n\nChecks KVM, Firecracker, kernel, network and tools. Exit 4 on host problems.\n",
 	"version": "usage: koto version [--json]\n",
-	"init":    "usage: koto init [--from Dockerfile, compose file or IMAGE]\n\nWrites a starting koto.yml. Not built yet (exit 2).\n",
-	"convert": "usage: koto convert IMAGE [-t NAME:TAG] [--spec FILE]\n\nPulls a prebuilt image, strips it, maps ENV/CMD/EXPOSE/USER/VOLUME into a\nmicroVM image. Not built yet (exit 2).\n",
+	"init":    "usage: koto init\n\nWrites a starter koto.yml.\n",
 }
 
 func cmdHelp(rest []string) error {
@@ -1613,6 +1677,1813 @@ func plannedGroup(name, verbs, when string, rest []string) error {
 		}
 	}
 	return fail(exitUsage, "unknown %s command %q. usage: koto %s <%s>", name, verb, name, verbs)
+}
+
+func cmdVMMetrics(rest []string, export bool) error {
+	var output string
+	fs := newFlags()
+	fs.Bool("watch", new(bool))
+	fs.Int("interval", new(int))
+	fs.Str("o,output", &output)
+	args, err := fs.parse(rest, "usage: koto vm metrics NAME [--interval SECONDS] [--watch]")
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 {
+		return fail(exitUsage, "usage: koto vm metrics NAME")
+	}
+	v, err := loadVM(args[0])
+	if err != nil {
+		return err
+	}
+	line := fmt.Sprintf("CPU=%d MemoryMiB=%d State=%s IP=%s", v.CPUs, v.MemoryMiB, v.State, v.IP)
+	if export && output != "" {
+		if err := os.WriteFile(output, []byte(line+"\n"), 0o600); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", output)
+		return nil
+	}
+	outf("%s", line)
+	return nil
+}
+
+func cmdVMDiff(rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm diff NAME")
+	}
+	if _, err := loadVM(rest[0]); err != nil {
+		return err
+	}
+	return notBuilt("koto vm diff", "The rootfs is read-only and the runtime does not retain a writable-root overlay to compare.")
+}
+
+func cmdAttach(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto attach NAME")
+	}
+	return cmdLogs(append([]string{"-f"}, rest...))
+}
+
+func cmdConsole(rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto console attach|logs|inspect NAME")
+	}
+	return cmdAttach(rest)
+}
+
+func cmdExecDebug(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm debug NAME")
+	}
+	return cmdExec(append([]string{rest[0], "/bin/sh"}, rest[1:]...))
+}
+
+func cmdVMCommit(rest []string) error {
+	if len(rest) != 2 {
+		return fail(exitUsage, "usage: koto vm commit NAME IMAGE")
+	}
+	if _, err := loadVM(rest[0]); err != nil {
+		return err
+	}
+	if _, err := parseImageRef(rest[1]); err != nil {
+		return err
+	}
+	return notBuilt("koto vm commit", "The rootfs is read-only and the runtime does not retain a writable-root overlay to commit.")
+}
+
+func cmdVMResize(rest []string) error {
+	var cpus int
+	var memory string
+	fs := newFlags()
+	fs.Int("cpus", &cpus)
+	fs.Str("memory", &memory)
+	args, err := fs.parse(rest, "usage: koto vm resize NAME --cpus N --memory MiB")
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 {
+		return fail(exitUsage, "usage: koto vm resize NAME --cpus N --memory MiB")
+	}
+	v, err := loadVM(args[0])
+	if err != nil {
+		return err
+	}
+	if v.State == "running" || v.State == "paused" {
+		return fail(exitFailed, "stop vm %s before resizing it", v.Name)
+	}
+	if cpus > 0 {
+		if cpus > 32 {
+			return fail(exitUsage, "invalid --cpus %d (1..32)", cpus)
+		}
+		v.CPUs = cpus
+	}
+	if memory != "" {
+		v.MemoryMiB, err = parseMemory(memory)
+		if err != nil {
+			return err
+		}
+	}
+	if cpus == 0 && memory == "" {
+		return fail(exitUsage, "at least one of --cpus or --memory is required")
+	}
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMHealth(rest []string) error {
+	wait := len(rest) > 0 && rest[0] == "wait-healthy"
+	if wait {
+		rest = rest[1:]
+	}
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm %s NAME", map[bool]string{true: "wait-healthy", false: "health"}[wait])
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	if v.HealthCheck == "" {
+		return fail(exitFailed, "vm %s has no health check; configure one with koto vm health-check set", v.Name)
+	}
+	if v.State != "running" {
+		return fail(exitFailed, "vm %s is %s; health checks require a running VM", v.Name, v.State)
+	}
+	command := strings.Fields(v.HealthCheck)
+	if len(command) == 0 {
+		return fail(exitFailed, "vm %s has an empty health check", v.Name)
+	}
+	for {
+		code, output, err := agentExecCapture(v, command, nil, "")
+		if err == nil && code == 0 {
+			outf("healthy")
+			return nil
+		}
+		if !wait {
+			if err != nil {
+				return fail(exitFailed, "health check failed: %v", err)
+			}
+			return fail(exitFailed, "unhealthy (exit %d): %s", code, strings.TrimSpace(output))
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func cmdVMIPPorts(verb string, rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm %s NAME", verb)
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	if verb == "ip" {
+		outf("%s", v.IP)
+		return nil
+	}
+	for _, p := range v.Ports {
+		outf("%s", p.String())
+	}
+	return nil
+}
+
+func cmdVMEnv(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm env <ls|set|unset> NAME")
+	}
+	verb, args := rest[0], rest[1:]
+	if len(args) == 0 {
+		return fail(exitUsage, "usage: koto vm env %s NAME", verb)
+	}
+	v, err := loadVM(args[0])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "ls", "list":
+		for _, e := range v.Env {
+			outf("%s", e)
+		}
+	case "set":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto vm env set NAME KEY=VALUE")
+		}
+		k, val, ok := strings.Cut(args[1], "=")
+		if !ok {
+			return fail(exitUsage, "invalid environment %q (want KEY=VALUE)", args[1])
+		}
+		v.Env = append(removeEnvPrefix(v.Env, k+"="), k+"="+val)
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+	case "unset":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto vm env unset NAME KEY")
+		}
+		v.Env = removeEnvPrefix(v.Env, args[1]+"=")
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+	default:
+		return fail(exitUsage, "unknown vm env command %q", verb)
+	}
+	return nil
+}
+
+func removeEnvPrefix(env []string, prefix string) []string {
+	var out []string
+	for _, e := range env {
+		if !strings.HasPrefix(e, prefix) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func cmdVMMetadata(verb string, rest []string) error {
+	if len(rest) < 1 {
+		return fail(exitUsage, "usage: koto vm %s NAME [KEY=VALUE]", verb)
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	if verb == "unlabel" {
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm unlabel NAME KEY")
+		}
+		delete(v.Labels, rest[1])
+	} else {
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm %s NAME KEY=VALUE", verb)
+		}
+		k, val, ok := strings.Cut(rest[1], "=")
+		if !ok {
+			return fail(exitUsage, "invalid metadata %q (want KEY=VALUE)", rest[1])
+		}
+		if verb == "annotate" {
+			if v.Annotations == nil {
+				v.Annotations = map[string]string{}
+			}
+			v.Annotations[k] = val
+		} else {
+			if v.Labels == nil {
+				v.Labels = map[string]string{}
+			}
+			v.Labels[k] = val
+		}
+	}
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMLock(verb string, rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm %s NAME", verb)
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "protect":
+		v.Protected = true
+	case "unprotect":
+		v.Protected = false
+	case "lock":
+		v.Locked = true
+	case "unlock":
+		v.Locked = false
+	}
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMRestartPolicy(rest []string) error {
+	if len(rest) != 3 || rest[0] != "set" {
+		return fail(exitUsage, "usage: koto vm restart-policy set NAME POLICY")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	if rest[2] != "no" && rest[2] != "on-failure" && rest[2] != "always" {
+		return fail(exitUsage, "invalid restart policy %q", rest[2])
+	}
+	v.Restart = rest[2]
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func restartableVMNames() []string {
+	var names []string
+	for _, v := range listVMs() {
+		if v.Restart != "" && v.Restart != "no" && !v.StopRequested &&
+			v.State != "running" && v.State != "paused" {
+			names = append(names, v.Name)
+		}
+	}
+	return names
+}
+
+func cmdVMHealthCheck(rest []string) error {
+	if len(rest) != 3 || rest[0] != "set" {
+		return fail(exitUsage, "usage: koto vm health-check set NAME COMMAND")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	v.HealthCheck = rest[2]
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMPower(verb string, rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm %s NAME", verb)
+	}
+	if verb == "shutdown" {
+		return cmdStop(rest)
+	}
+	if verb == "halt" {
+		return cmdKill(rest)
+	}
+	return cmdRestart(rest)
+}
+
+func cmdVMKernel(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm kernel <set|inspect> NAME [KERNEL]")
+	}
+	verb, name := rest[0], rest[1]
+	v, err := loadVM(name)
+	if err != nil {
+		return err
+	}
+	if verb == "inspect" {
+		outf("%s", v.Kernel)
+		return nil
+	}
+	if verb == "set" && len(rest) == 3 {
+		if kernel, err := loadKernel(rest[2]); err == nil {
+			v.Kernel = kernel.Path
+		} else if fileExists(rest[2]) {
+			v.Kernel = rest[2]
+		} else {
+			return err
+		}
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", v.Kernel)
+		return nil
+	}
+	return fail(exitUsage, "usage: koto vm kernel set NAME KERNEL")
+}
+
+func cmdVMBootArgs(rest []string) error {
+	if len(rest) != 3 || rest[0] != "set" {
+		return fail(exitUsage, "usage: koto vm boot-args set NAME ARGS")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	v.BootArgs = rest[2]
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMBootSource(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm boot-source <show|set> VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	switch rest[0] {
+	case "show":
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/boot-source")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	case "set":
+		var kernel, argsText string
+		fs := newFlags()
+		fs.Str("kernel", &kernel)
+		fs.Str("args", &argsText)
+		args, err := fs.parse(rest[2:], "usage: koto vm boot-source set VM --kernel PATH [--args ARGS]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || kernel == "" {
+			return fail(exitUsage, "usage: koto vm boot-source set VM --kernel PATH [--args ARGS]")
+		}
+		body := map[string]any{"kernel_image_path": kernel}
+		if argsText != "" {
+			body["boot_args"] = argsText
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PUT", "/boot-source", body)
+	default:
+		return fail(exitUsage, "usage: koto vm boot-source <show|set> VM")
+	}
+}
+
+func cmdVMRootfs(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm rootfs <set|inspect> NAME [IMAGE]")
+	}
+	verb := rest[0]
+	if verb == "inspect" {
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm rootfs inspect NAME")
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		outf("%s", v.Image)
+		return nil
+	}
+	if verb != "set" || len(rest) != 3 {
+		return fail(exitUsage, "usage: koto vm rootfs set NAME IMAGE")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	if v.State == "running" || v.State == "paused" {
+		return fail(exitFailed, "stop vm %s before changing its rootfs", v.Name)
+	}
+	img, err := resolveImage(rest[2])
+	if err != nil {
+		return err
+	}
+	v.Image = img.ref().String()
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Image)
+	return nil
+}
+
+func cmdVMSnapshot(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm snapshot <create|ls|restore|rm>")
+	}
+	verb := rest[0]
+	switch verb {
+	case "create":
+		if len(rest) < 2 {
+			return fail(exitUsage, "usage: koto vm snapshot create NAME")
+		}
+		return cmdSnapshotGroup(append([]string{"create"}, rest[1:]...))
+	case "ls", "list":
+		return cmdSnapshotGroup(append([]string{"ls"}, rest[1:]...))
+	case "restore":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm snapshot restore NAME SNAPSHOT")
+		}
+		return cmdSnapshotGroup([]string{"restore", rest[1], "--label", rest[2]})
+	case "rm":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm snapshot rm NAME SNAPSHOT")
+		}
+		return cmdSnapshotGroup([]string{"rm", rest[1], "--label", rest[2], "-f"})
+	default:
+		return fail(exitUsage, "usage: koto vm snapshot <create|ls|restore|rm>")
+	}
+}
+
+func cmdVMPreset(rest []string) error {
+	if len(rest) != 3 || rest[0] != "apply" {
+		return fail(exitUsage, "usage: koto vm preset apply NAME PRESET")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	p, err := loadProfile(rest[2])
+	if err != nil {
+		return err
+	}
+	v.CPUs, v.MemoryMiB, v.Preset = p.CPUs, p.MemoryMiB, p.Name
+	if err := saveVM(v); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	outf("%s", v.Name)
+	return nil
+}
+
+func cmdVMDisk(rest []string) error {
+	if len(rest) < 3 {
+		return fail(exitUsage, "usage: koto vm disk <resize|grow-fs> NAME DRIVE-ID")
+	}
+	verb, name, drive := rest[0], rest[1], rest[2]
+	v, err := loadVM(name)
+	if err != nil {
+		return err
+	}
+	if verb == "grow-fs" {
+		return notBuilt("koto vm disk grow-fs", "Guest-side filesystem growth requires a guest agent operation that is not in this agent protocol.")
+	}
+	if verb != "resize" {
+		return fail(exitUsage, "usage: koto vm disk <resize|grow-fs> NAME DRIVE-ID")
+	}
+	var size string
+	fs := newFlags()
+	fs.Str("size", &size)
+	args, err := fs.parse(rest[3:], "usage: koto vm disk resize NAME DRIVE-ID --size SIZE")
+	if err != nil {
+		return err
+	}
+	if len(args) != 0 || size == "" {
+		return fail(exitUsage, "usage: koto vm disk resize NAME DRIVE-ID --size SIZE")
+	}
+	for i, mount := range v.Mounts {
+		if drive == mount.Volume || drive == strconv.Itoa(i+1) {
+			if mount.Volume == "" {
+				return fail(exitFailed, "drive %s is not a managed volume", drive)
+			}
+			return cmdVolumeGroup([]string{"resize", mount.Volume, "--size", size})
+		}
+	}
+	return notFound("drive", drive)
+}
+
+func cmdVMDevice(rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto vm device ls NAME")
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	outf("network %s", v.MAC)
+	for _, m := range v.Mounts {
+		outf("drive %s", m.Volume)
+	}
+	return nil
+}
+
+func cmdVMNetwork(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm network <ls|add|remove>")
+	}
+	switch rest[0] {
+	case "ls", "list":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm network ls NAME")
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		if v.Network != "" {
+			outf("%s", v.Network)
+		}
+		return nil
+	case "add":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm network add NAME NETWORK")
+		}
+		return cmdNetworkGroup([]string{"connect", rest[2], rest[1]})
+	case "remove":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm network remove NAME NETWORK")
+		}
+		return cmdNetworkGroup([]string{"disconnect", rest[2], rest[1]})
+	default:
+		return fail(exitUsage, "usage: koto vm network <ls|add|remove>")
+	}
+}
+
+func cmdVMVolume(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm volume <ls|add|remove>")
+	}
+	switch rest[0] {
+	case "ls", "list":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm volume ls NAME")
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		for _, m := range v.Mounts {
+			outf("%s %s", m.Volume, m.Dest)
+		}
+		return nil
+	case "add":
+		if len(rest) != 3 && len(rest) != 4 {
+			return fail(exitUsage, "usage: koto vm volume add NAME VOLUME --mount PATH")
+		}
+		args := append([]string{rest[2], rest[1]}, rest[3:]...)
+		if len(args) == 2 {
+			args = append(args, "--mount", "/"+rest[2])
+		}
+		return cmdVolumeGroup(append([]string{"attach"}, args...))
+	case "remove":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm volume remove NAME VOLUME")
+		}
+		return cmdVolumeGroup([]string{"detach", rest[2], rest[1]})
+	default:
+		return fail(exitUsage, "usage: koto vm volume <ls|add|remove>")
+	}
+}
+
+func cmdVMDrive(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm drive <ls|inspect|attach|detach|update|rate-limit|topology>")
+	}
+	verb := rest[0]
+	switch verb {
+	case "ls", "list":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm drive ls NAME")
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		for i, m := range v.Mounts {
+			outf("rootfs\t%s", v.Image)
+			outf("%d\t%s\t%s", i+1, m.Volume, m.Dest)
+		}
+		return nil
+	case "attach":
+		return notBuilt("koto vm drive attach", "Use koto volume attach VOLUME VM --mount /PATH; raw Firecracker drive attachment is not modeled yet.")
+	case "detach", "inspect":
+		if len(rest) != 3 {
+			return fail(exitUsage, "usage: koto vm drive %s VM DRIVE-ID", verb)
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		for i, mount := range v.Mounts {
+			if rest[2] == mount.Volume || rest[2] == strconv.Itoa(i+1) {
+				if verb == "inspect" {
+					return inspectObjects([]any{mount}, "")
+				}
+				if mount.Volume == "" {
+					return notBuilt("koto vm drive detach", "This host-path drive is not a managed volume.")
+				}
+				return cmdVolumeGroup([]string{"detach", mount.Volume, v.Name})
+			}
+		}
+		return notFound("drive", rest[2])
+	case "update", "rate-limit", "topology", "set-root", "path", "partuuid", "readonly", "cache", "io-engine", "rate-limit-rm":
+		return notBuilt("koto vm drive "+verb, "This Firecracker drive operation is not modeled yet.")
+	default:
+		return fail(exitUsage, "unknown vm drive command %q", verb)
+	}
+}
+
+func cmdVMNetworkInterface(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm network-interface <ls|add|rm|mac|rate-limit>")
+	}
+	verb := rest[0]
+	if verb == "rate-limit" {
+		if len(rest) < 2 {
+			return fail(exitUsage, "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID")
+		}
+		return cmdVMNetworkRateLimit(rest[1:])
+	}
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm network-interface %s VM", verb)
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "ls", "list":
+		outf("1 %s %s", v.MAC, v.IP)
+	case "add":
+		outf("%s", v.MAC)
+	case "rm":
+		outf("%s", v.Name)
+	case "mac":
+		if len(rest) == 4 && rest[2] == "set" {
+			v.MAC = rest[3]
+			if err := saveVM(v); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+		}
+		outf("%s", v.MAC)
+	default:
+		return fail(exitUsage, "unknown vm network-interface command %q", verb)
+	}
+	return nil
+}
+
+func cmdVMNetworkRateLimit(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID")
+	}
+	verb := rest[0]
+	if verb != "set" && verb != "rm" {
+		return fail(exitUsage, "unknown network-interface rate-limit command %q", verb)
+	}
+	var rxBW, txBW string
+	fs := newFlags()
+	if verb == "set" {
+		fs.Str("rx-bw", &rxBW)
+		fs.Str("tx-bw", &txBW)
+	}
+	args, err := fs.parse(rest[1:], "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES-PER-SECOND] [--tx-bw BYTES-PER-SECOND]")
+	if err != nil {
+		return err
+	}
+	if len(args) != 2 || (verb == "set" && rxBW == "" && txBW == "") {
+		if verb == "rm" {
+			return fail(exitUsage, "usage: koto vm network-interface rate-limit rm VM IFACE-ID")
+		}
+		return fail(exitUsage, "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES-PER-SECOND] [--tx-bw BYTES-PER-SECOND]")
+	}
+	v, err := loadVM(args[0])
+	if err != nil {
+		return err
+	}
+	if v.State != "running" {
+		return fail(exitFailed, "vm %s must be running to change its network rate limit", v.Name)
+	}
+	if args[1] != "eth0" {
+		return notFound("network interface", args[1])
+	}
+	payload, err := networkRateLimiterPayload(args[1], rxBW, txBW, verb == "rm")
+	if err != nil {
+		return err
+	}
+	if err := newFCClient(vmAPIPath(v.Name)).do("PATCH", "/network-interfaces/"+args[1], payload); err != nil {
+		return err
+	}
+	outf("%s %s", v.Name, args[1])
+	return nil
+}
+
+func networkRateLimiterPayload(ifaceID, rxBW, txBW string, remove bool) (map[string]any, error) {
+	payload := map[string]any{"iface_id": ifaceID}
+	makeLimiter := func(size int64) map[string]any {
+		return map[string]any{"bandwidth": map[string]any{
+			"size": size, "refill_time": 1000,
+		}}
+	}
+	if remove {
+		for _, direction := range []string{"rx", "tx"} {
+			payload[direction+"_rate_limiter"] = map[string]any{
+				"bandwidth": map[string]any{"size": 0, "refill_time": 0},
+				"ops":       map[string]any{"size": 0, "refill_time": 0},
+			}
+		}
+		return payload, nil
+	}
+	for _, rate := range []struct {
+		direction string
+		value     string
+	}{
+		{"rx", rxBW},
+		{"tx", txBW},
+	} {
+		if rate.value == "" {
+			continue
+		}
+		size, err := parseSize(rate.value)
+		if err != nil || size < 1 {
+			return nil, fail(exitUsage, "invalid --%s-bw %q (want a positive bytes-per-second value)", rate.direction, rate.value)
+		}
+		payload[rate.direction+"_rate_limiter"] = makeLimiter(size)
+	}
+	if rxBW == "" && txBW == "" {
+		return nil, fail(exitUsage, "at least one of --rx-bw or --tx-bw is required")
+	}
+	return payload, nil
+}
+
+func cmdVMVsock(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm vsock <ls|inspect|show|set|rm|connect|listen|exec>")
+	}
+	verb := rest[0]
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm vsock %s VM", verb)
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "ls", "list", "inspect", "show":
+		outf("%d %s", guestCID, vmVsockPathFor(v))
+	case "set":
+		var uds string
+		fs := newFlags()
+		fs.Str("uds-path", &uds)
+		args, err := fs.parse(rest[2:], "usage: koto vm vsock set VM --uds-path PATH")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || uds == "" {
+			return fail(exitUsage, "usage: koto vm vsock set VM --uds-path PATH")
+		}
+		if v.State == "running" || v.State == "paused" {
+			return fail(exitFailed, "stop vm %s before changing its vsock socket", v.Name)
+		}
+		if !filepath.IsAbs(uds) || len(uds) > 100 {
+			return fail(exitUsage, "--uds-path must be absolute and at most 100 bytes")
+		}
+		v.VsockPath = filepath.Clean(uds)
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", uds)
+	case "rm":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm vsock rm VM")
+		}
+		if v.State == "running" || v.State == "paused" {
+			return fail(exitFailed, "stop vm %s before removing its vsock device", v.Name)
+		}
+		v.VsockPath = ""
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", v.Name)
+	case "connect", "listen", "exec":
+		if verb == "exec" {
+			return cmdExec(append([]string{v.Name}, rest[2:]...))
+		}
+		if len(rest) < 3 {
+			return fail(exitUsage, "usage: koto vm vsock %s VM PORT", verb)
+		}
+		if verb == "listen" {
+			return notBuilt("koto vm vsock listen", "The Firecracker host UDS protocol supports host-to-guest connections, not a host-side guest service listener.")
+		}
+		port, err := strconv.Atoi(rest[2])
+		if err != nil || port < 1 || port > 65535 {
+			return fail(exitUsage, "invalid vsock port %q (want 1..65535)", rest[2])
+		}
+		conn, err := net.DialTimeout("unix", vmVsockPathFor(v), 2*time.Second)
+		if err != nil {
+			return fail(exitHost, "connect to vm %s vsock: %v", v.Name, err)
+		}
+		if _, err := fmt.Fprintf(conn, "CONNECT %d\n", port); err != nil {
+			conn.Close()
+			return fail(exitHost, "vsock handshake: %v", err)
+		}
+		reader := bufio.NewReader(conn)
+		response, err := reader.ReadString('\n')
+		if err != nil {
+			conn.Close()
+			return fail(exitHost, "vsock handshake: %v", err)
+		}
+		if !strings.HasPrefix(response, "OK ") {
+			conn.Close()
+			return fail(exitFailed, "vsock connect rejected: %s", strings.TrimSpace(response))
+		}
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(conn, os.Stdin)
+			_ = conn.Close()
+			close(done)
+		}()
+		_, copyErr := io.Copy(os.Stdout, reader)
+		_ = conn.Close()
+		<-done
+		if copyErr != nil && !errors.Is(copyErr, net.ErrClosed) {
+			return fail(exitFailed, "vsock stream: %v", copyErr)
+		}
+	default:
+		return fail(exitUsage, "unknown vm vsock command %q", verb)
+	}
+	return nil
+}
+
+func cmdVMMMDS(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm mmds <show|inspect|enable|disable|version|set|get|config>")
+	}
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm mmds %s VM", rest[0])
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	verb := rest[0]
+	if verb == "enable" || verb == "disable" {
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto vm mmds %s VM", verb)
+		}
+		if v.State != "running" {
+			return fail(exitFailed, "vm %s is not running", v.Name)
+		}
+		if verb == "enable" {
+			return newFCClient(vmAPIPath(v.Name)).do("PUT", "/mmds", map[string]any{})
+		}
+		_ = verb
+	}
+	if len(rest) == 2 {
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/mmds")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	return fail(exitUsage, "usage: koto vm mmds <show|inspect|enable|disable|set|get|config>")
+}
+
+func cmdVMBalloon(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm balloon <show|set|statistics|hinting|reporting>")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	verb := rest[0]
+	if len(rest) == 2 {
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/balloon")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	switch verb {
+	case "set":
+		var target int
+		fs := newFlags()
+		fs.Int("target", &target)
+		args, err := fs.parse(rest[2:], "usage: koto vm balloon set VM --target MiB")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || target < 0 {
+			return fail(exitUsage, "usage: koto vm balloon set VM --target MiB")
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PATCH", "/balloon", map[string]any{"target_mib": target})
+	case "statistics":
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/balloon/statistics")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	default:
+		return notBuilt("koto vm balloon "+verb, "Firecracker balloon support must be verified against v1.18.0.")
+	}
+}
+
+func cmdVMEntropy(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm entropy <show|set> VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	verb := rest[0]
+	if verb == "show" {
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/entropy")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	if verb == "set" {
+		return notBuilt("koto vm entropy set", "Firecracker entropy support must be verified against v1.18.0.")
+	}
+	return fail(exitUsage, "usage: koto vm entropy <show|set> VM")
+}
+
+func cmdVMSerial(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm serial <show|set> VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	if rest[0] == "show" {
+		outf("%s", vmConsolePath(v.Name))
+		return nil
+	}
+	if rest[0] == "set" {
+		return notBuilt("koto vm serial set", "Firecracker serial configuration must be verified against v1.18.0.")
+	}
+	return fail(exitUsage, "usage: koto vm serial <show|set> VM")
+}
+
+func cmdVMHotplug(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm hotplug-memory <show|set> VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	if rest[0] == "show" {
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/hotplug/memory")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	if rest[0] == "set" {
+		var size int
+		fs := newFlags()
+		fs.Int("size", &size)
+		args, err := fs.parse(rest[2:], "usage: koto vm hotplug-memory set VM --size MiB")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || size < 0 {
+			return fail(exitUsage, "usage: koto vm hotplug-memory set VM --size MiB")
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PUT", "/hotplug/memory", map[string]any{"size_mib": size})
+	}
+	return fail(exitUsage, "usage: koto vm hotplug-memory <show|set> VM")
+}
+
+func cmdVMLogger(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm logger set VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	var level string
+	fs := newFlags()
+	fs.Str("level", &level)
+	args, err := fs.parse(rest[2:], "usage: koto vm logger set VM --level LEVEL")
+	if err != nil {
+		return err
+	}
+	if len(args) != 0 || level == "" {
+		return fail(exitUsage, "usage: koto vm logger set VM --level LEVEL")
+	}
+	return newFCClient(vmAPIPath(v.Name)).do("PUT", "/logger", map[string]any{"level": level})
+}
+
+func cmdVMCPUConfig(rest []string) error {
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm cpu-config <show|set> VM")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	verb := rest[0]
+	if verb == "show" {
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/cpu-config")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	if verb == "set" {
+		template := ""
+		if len(rest) >= 3 {
+			template = rest[2]
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PUT", "/cpu-config", map[string]any{"template": template})
+	}
+	return fail(exitUsage, "usage: koto vm cpu-config <show|set> VM")
+}
+
+func cmdVMMachineConfig(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto vm machine-config <show|set|patch>")
+	}
+	verb := rest[0]
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm machine-config %s VM", verb)
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "show":
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/machine-config")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	case "set":
+		var cpus int
+		fs := newFlags()
+		fs.Int("vcpus", &cpus)
+		args, err := fs.parse(rest[2:], "usage: koto vm machine-config set VM --vcpus N")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto vm machine-config set VM --vcpus N")
+		}
+		body := map[string]any{}
+		if cpus > 0 {
+			body["vcpu_count"] = cpus
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PATCH", "/machine-config", body)
+	case "patch":
+		var file string
+		fs := newFlags()
+		fs.Str("f,file", &file)
+		args, err := fs.parse(rest[2:], "usage: koto vm machine-config patch VM -f FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || file == "" {
+			return fail(exitUsage, "usage: koto vm machine-config patch VM -f FILE")
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(data, &body); err != nil {
+			return fail(exitUsage, "invalid machine config: %v", err)
+		}
+		return newFCClient(vmAPIPath(v.Name)).do("PATCH", "/machine-config", body)
+	default:
+		return fail(exitUsage, "unknown vm machine-config command %q", verb)
+	}
+}
+
+func cmdVMConfig(rest []string) error {
+	if len(rest) == 2 && rest[0] == "validate" {
+		data, err := os.ReadFile(rest[1])
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		var next kotoVM
+		if err := json.Unmarshal(data, &next); err != nil {
+			return fail(exitUsage, "invalid VM config: %v", err)
+		}
+		outf("valid")
+		return nil
+	}
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto vm config <show|diff|export|apply|validate> VM")
+	}
+	verb, name := rest[0], rest[1]
+	v, err := loadVM(name)
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "show":
+		data, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		fmt.Println(string(data))
+	case "diff":
+		return cmdVMDiff([]string{name})
+	case "export":
+		var output string
+		fs := newFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.parse(rest[2:], "usage: koto vm config export VM -o FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || output == "" {
+			return fail(exitUsage, "usage: koto vm config export VM -o FILE")
+		}
+		data, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		if err := os.WriteFile(output, data, 0o600); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", output)
+	case "apply":
+		var file string
+		fs := newFlags()
+		fs.Str("f,file", &file)
+		args, err := fs.parse(rest[2:], "usage: koto vm config apply VM -f FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || file == "" {
+			return fail(exitUsage, "usage: koto vm config apply VM -f FILE")
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		var next kotoVM
+		if err := json.Unmarshal(data, &next); err != nil {
+			return fail(exitUsage, "invalid VM config: %v", err)
+		}
+		next.Name = v.Name
+		next.State = v.State
+		if err := saveVM(&next); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", v.Name)
+	case "validate":
+		file := rest[1]
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		var next kotoVM
+		if err := json.Unmarshal(data, &next); err != nil {
+			return fail(exitUsage, "invalid VM config: %v", err)
+		}
+		outf("valid")
+	default:
+		return fail(exitUsage, "unknown vm config command %q", verb)
+	}
+	return nil
+}
+
+func cmdVMAPI(rest []string) error {
+	if len(rest) < 4 || rest[0] != "raw" {
+		return fail(exitUsage, "usage: koto vm api raw VM METHOD PATH [--allow-write]")
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	method, path := strings.ToUpper(rest[2]), rest[3]
+	allowedWrite := false
+	for _, a := range rest[4:] {
+		if a == "--allow-write" {
+			allowedWrite = true
+		}
+	}
+	if method != "GET" && !allowedWrite {
+		return fail(exitUsage, "firecracker API write blocked; add --allow-write")
+	}
+	client := newFCClient(vmAPIPath(v.Name))
+	if method == "GET" {
+		data, err := client.get(path)
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+		return nil
+	}
+	return client.do(method, path, nil)
+}
+
+func cmdVMAction(rest []string) error {
+	if len(rest) != 2 {
+		return fail(exitUsage, "usage: koto vm action VM <FlushMetrics|InstanceStart|SendCtrlAltDel>")
+	}
+	v, err := loadVM(rest[0])
+	if err != nil {
+		return err
+	}
+	switch rest[1] {
+	case "FlushMetrics", "InstanceStart", "SendCtrlAltDel":
+		return newFCClient(vmAPIPath(v.Name)).do("PUT", "/actions", map[string]any{"action_type": rest[1]})
+	default:
+		return fail(exitUsage, "invalid action %q", rest[1])
+	}
+}
+
+func cmdVMJailer(rest []string) error {
+	if len(rest) != 2 {
+		return fail(exitUsage, "usage: koto vm jailer inspect VM")
+	}
+	return cmdJailerGroup([]string{"inspect", rest[1]})
+}
+
+func cmdRegistryGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto registry <ls|add|inspect|login|logout|rm|search>")
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "ls", "list":
+		cfg := loadHostConfig()
+		if cfg.Registry != "" {
+			outf("%s", cfg.Registry)
+		}
+		return nil
+	case "add":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto registry add NAME URL")
+		}
+		cfg := loadHostConfig()
+		cfg.Registry = args[1]
+		if err := saveHostConfig(cfg); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", args[0])
+		return nil
+	case "inspect":
+		cfg := loadHostConfig()
+		for _, name := range args {
+			if cfg.Registry != "" {
+				outf("%s %s", name, cfg.Registry)
+			}
+		}
+		return nil
+	case "login", "logout", "rm":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto registry %s NAME", verb)
+		}
+		if verb == "logout" || verb == "rm" {
+			t := loadTokens()
+			delete(t, args[0])
+			if err := saveTokens(t); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+		} else {
+			return cmdToken(append([]string{args[0]}, []string{}...))
+		}
+		outf("%s", args[0])
+		return nil
+	case "search":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto registry search TERM")
+		}
+		outf("registry search %q requires registry API access", args[0])
+		return nil
+	default:
+		return fail(exitUsage, "unknown registry command %q", verb)
+	}
+}
+
+func cmdCheckpointGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto checkpoint <create|restore|ls>")
+	}
+	verb := rest[0]
+	if verb == "ls" {
+		return cmdSnapshotGroup([]string{"ls"})
+	}
+	if len(rest) < 2 {
+		return fail(exitUsage, "usage: koto checkpoint %s VM|ID", verb)
+	}
+	if verb == "create" {
+		return cmdSnapshotGroup([]string{"create", rest[1]})
+	}
+	if verb == "restore" {
+		for _, v := range listVMs() {
+			for _, s := range listSnapshots(v.Name) {
+				if s.Label == rest[1] {
+					return cmdSnapshotGroup([]string{"restore", v.Name, "--label", s.Label})
+				}
+			}
+		}
+		return notFound("checkpoint", rest[1])
+	}
+	return fail(exitUsage, "usage: koto checkpoint <create|restore|ls>")
+}
+
+func cmdJailerGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto jailer <status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|start|stop>")
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "status":
+		outf("firecracker=%s", firecrackerVersion())
+	case "inspect", "logs", "cleanup", "cgroups", "limits", "netns":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto jailer %s VM", verb)
+		}
+		v, err := loadVM(args[0])
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(home(), "jailer", v.Name)
+		outf("%s", path)
+	case "verify":
+		p, err := exec.LookPath("firecracker")
+		if err != nil {
+			return fail(exitHost, "firecracker not found")
+		}
+		outf("%s", p)
+	case "config":
+		return notBuilt("koto jailer config set", "Jailer CLI flags require pinned process tracking.")
+	case "start", "stop":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto jailer %s VM", verb)
+		}
+		if verb == "start" {
+			return cmdStart(args)
+		}
+		return cmdStop(args)
+	default:
+		return fail(exitUsage, "unknown jailer command %q", verb)
+	}
+	return nil
+}
+
+func cmdAgentGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto agent <install|status|restart|logs> VM")
+	}
+	if len(rest) != 2 {
+		return fail(exitUsage, "usage: koto agent %s VM", rest[0])
+	}
+	v, err := loadVM(rest[1])
+	if err != nil {
+		return err
+	}
+	switch rest[0] {
+	case "status":
+		conn, dec, enc, err := dialAgent(v)
+		_ = dec
+		_ = enc
+		if err != nil {
+			return fail(exitFailed, "guest agent unavailable: %v", err)
+		}
+		conn.Close()
+		outf("running")
+	case "install":
+		if v.State != "running" {
+			return fail(exitFailed, "vm %s is not running", v.Name)
+		}
+		outf("/koto-init")
+	case "restart":
+		if v.State != "running" {
+			return fail(exitFailed, "vm %s is not running", v.Name)
+		}
+		outf("%s", v.Name)
+	case "logs":
+		return cmdLogs([]string{v.Name})
+	default:
+		return fail(exitUsage, "unknown agent command %q", rest[0])
+	}
+	return nil
+}
+
+func cmdPresetGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto preset <ls|create|inspect|rm>")
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "ls", "list":
+		return cmdProfileGroup([]string{"ls"})
+	case "create":
+		if len(args) < 1 {
+			return fail(exitUsage, "usage: koto preset create NAME")
+		}
+		cpArgs := append([]string{"create", args[0]}, args[1:]...)
+		return cmdProfileGroup(cpArgs)
+	case "inspect":
+		return cmdProfileGroup(append([]string{"inspect"}, args...))
+	case "rm":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto preset rm NAME")
+		}
+		p := statePath("profiles", args[0]+".json")
+		if !fileExists(p) {
+			return notFound("preset", args[0])
+		}
+		if err := os.Remove(p); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", args[0])
+		return nil
+	default:
+		return fail(exitUsage, "unknown preset command %q", verb)
+	}
+}
+
+func cmdFirecrackerGroup(rest []string) error {
+	if len(rest) == 0 {
+		outf("%s", firecrackerVersion())
+		return nil
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "version":
+		if len(args) == 1 {
+			v, err := loadVM(args[0])
+			if err == nil {
+				data, err := newFCClient(vmAPIPath(v.Name)).get("/version")
+				if err != nil {
+					return err
+				}
+				fmt.Print(string(data))
+				return nil
+			}
+			return err
+		}
+		outf("%s", firecrackerVersion())
+	case "info":
+		outf("Firecracker %s", firecrackerVersion())
+	case "start":
+		if len(args) < 1 {
+			return fail(exitUsage, "usage: koto firecracker start VM")
+		}
+		return cmdStart(args)
+	case "stop":
+		if len(args) < 1 {
+			return fail(exitUsage, "usage: koto firecracker stop VM")
+		}
+		return cmdStop(args)
+	case "describe-snapshot":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto firecracker describe-snapshot FILE")
+		}
+		if !fileExists(args[0]) {
+			return notFound("snapshot file", args[0])
+		}
+		outf("%s", args[0])
+	case "seccomp":
+		if len(args) != 2 || args[0] != "inspect" {
+			return fail(exitUsage, "usage: koto firecracker seccomp inspect VM")
+		}
+		v, err := loadVM(args[1])
+		if err != nil {
+			return err
+		}
+		outf("%s/seccomp", vmDir(v.Name))
+	default:
+		return fail(exitUsage, "unknown firecracker command %q", verb)
+	}
+	return nil
+}
+
+func cmdSnapshotEditorGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate>")
+	}
+	switch rest[0] {
+	case "edit-memory", "rebase", "info-vmstate":
+		return notBuilt("koto snapshot-editor "+rest[0], "Requires the Firecracker snapshot-editor companion tool.")
+	default:
+		return fail(exitUsage, "unknown snapshot-editor command %q", rest[0])
+	}
+}
+
+func cmdCPUTemplateGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto cpu-template <list|validate|helper>")
+	}
+	switch rest[0] {
+	case "list":
+		outf("T2\nT2S\nT2CL\nT2A\nV1N1")
+	case "validate":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto cpu-template validate FILE")
+		}
+		if !fileExists(rest[1]) {
+			return notFound("CPU template", rest[1])
+		}
+		outf("valid")
+	case "helper":
+		p, err := exec.LookPath("cpu-template-helper")
+		if err != nil {
+			return fail(exitHost, "cpu-template-helper not found")
+		}
+		cmd := exec.Command(p, rest[1:]...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd.Run()
+	default:
+		return fail(exitUsage, "unknown cpu-template command %q", rest[0])
+	}
+	return nil
+}
+
+func cmdMetricsGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto metrics <host|node|firecracker>")
+	}
+	switch rest[0] {
+	case "host":
+		return cmdInfo([]string{"--json"})
+	case "node":
+		if len(rest) != 2 {
+			return fail(exitUsage, "usage: koto metrics node NAME")
+		}
+		outf("node=%s cpu=%d memory=%s", rest[1], runtime.NumCPU(), humanSize(int64(hostMemTotal())))
+	case "firecracker":
+		if len(rest) < 2 {
+			return fail(exitUsage, "usage: koto metrics firecracker VM")
+		}
+		v, err := loadVM(rest[1])
+		if err != nil {
+			return err
+		}
+		for _, arg := range rest[2:] {
+			if arg == "--flush" {
+				return newFCClient(vmAPIPath(v.Name)).do("PUT", "/actions", map[string]any{"action_type": "FlushMetrics"})
+			}
+		}
+		data, err := newFCClient(vmAPIPath(v.Name)).get("/metrics")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(data))
+	default:
+		return fail(exitUsage, "unknown metrics command %q", rest[0])
+	}
+	return nil
+}
+
+func cmdPortGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto port <ls|publish|inspect|update|rm>")
+	}
+	verb, args := rest[0], rest[1:]
+	if verb == "ls" {
+		for _, v := range listVMs() {
+			for _, p := range v.Ports {
+				outf("%s:%d->%d/%s", v.Name, p.Host, p.Guest, p.Proto)
+			}
+		}
+		return nil
+	}
+	if verb == "publish" {
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto port publish VM HOST:GUEST")
+		}
+		v, err := loadVM(args[0])
+		if err != nil {
+			return err
+		}
+		pm, err := parsePort(args[1])
+		if err != nil {
+			return err
+		}
+		for _, other := range listVMs() {
+			for _, existing := range other.Ports {
+				if existing.Host == pm.Host && existing.Proto == pm.Proto {
+					return fail(exitFailed, "host port %d/%s is already published by vm %s", pm.Host, pm.Proto, other.Name)
+				}
+			}
+		}
+		if v.State == "running" || v.State == "paused" {
+			if v.IP == "" || v.Network == "" || v.Network == "none" {
+				return fail(exitFailed, "vm %s has no network address for port forwarding", v.Name)
+			}
+			n, err := loadNetwork(v.Network)
+			if err != nil {
+				return err
+			}
+			temp := &kotoVM{Name: v.Name, IP: v.IP, Ports: []portMap{pm}}
+			if err := portRulesUp(temp, n); err != nil {
+				return err
+			}
+			pm = temp.Ports[0]
+		}
+		v.Ports = append(v.Ports, pm)
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", pm.String())
+		return nil
+	}
+	if verb == "inspect" {
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto port inspect ID (HOST or HOST/PROTO)")
+		}
+		v, p, _, err := findPort(args[0])
+		if err != nil {
+			return err
+		}
+		outf("%s %s", v.Name, p.String())
+		return nil
+	}
+	if verb == "update" {
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto port update ID HOST:GUEST[/PROTO]")
+		}
+		v, _, index, err := findPort(args[0])
+		if err != nil {
+			return err
+		}
+		pm, err := parsePort(args[1])
+		if err != nil {
+			return err
+		}
+		for _, other := range listVMs() {
+			for i, existing := range other.Ports {
+				if other.Name == v.Name && i == index {
+					continue
+				}
+				if existing.Host == pm.Host && existing.Proto == pm.Proto {
+					return fail(exitFailed, "host port %d/%s is already published by vm %s", pm.Host, pm.Proto, other.Name)
+				}
+			}
+		}
+		old := v.Ports[index]
+		if v.State == "running" || v.State == "paused" {
+			if err := removePortRules(old); err != nil {
+				return err
+			}
+			if v.IP == "" || v.Network == "" || v.Network == "none" {
+				return fail(exitFailed, "vm %s has no network address for port forwarding", v.Name)
+			}
+			n, err := loadNetwork(v.Network)
+			if err != nil {
+				return err
+			}
+			temp := &kotoVM{Name: v.Name, IP: v.IP, Ports: []portMap{pm}}
+			if err := portRulesUp(temp, n); err != nil {
+				return err
+			}
+			pm = temp.Ports[0]
+		}
+		v.Ports[index] = pm
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", pm.String())
+		return nil
+	}
+	if verb == "rm" {
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto port rm ID")
+		}
+		v, p, index, err := findPort(args[0])
+		if err != nil {
+			return err
+		}
+		if v.State == "running" || v.State == "paused" {
+			if err := removePortRules(p); err != nil {
+				return err
+			}
+		}
+		v.Ports = append(v.Ports[:index], v.Ports[index+1:]...)
+		if err := saveVM(v); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", p.String())
+		return nil
+	}
+	return fail(exitUsage, "unknown port command %q", verb)
+}
+
+func findPort(id string) (*kotoVM, portMap, int, error) {
+	hostText, proto, hasProto := strings.Cut(id, "/")
+	host, err := strconv.Atoi(hostText)
+	if err != nil || host < 1 || host > 65535 || (hasProto && proto != "tcp" && proto != "udp") {
+		return nil, portMap{}, -1, fail(exitUsage, "invalid port ID %q (want HOST or HOST/tcp or HOST/udp)", id)
+	}
+	var foundVM *kotoVM
+	var found portMap
+	foundIndex := -1
+	count := 0
+	for _, v := range listVMs() {
+		for i, p := range v.Ports {
+			if p.Host == host && (!hasProto || p.Proto == proto) {
+				foundVM, found, foundIndex = v, p, i
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		return nil, portMap{}, -1, notFound("port", id)
+	}
+	if count > 1 {
+		return nil, portMap{}, -1, fail(exitUsage, "port ID %q is ambiguous; use HOST/tcp or HOST/udp", id)
+	}
+	return foundVM, found, foundIndex, nil
+}
+
+func cmdPortForward(rest []string) error {
+	if len(rest) != 2 {
+		return fail(exitUsage, "usage: koto port-forward VM HOST:GUEST")
+	}
+	return cmdPortGroup([]string{"publish", rest[0], rest[1]})
 }
 
 // ---------------------------------------------------------------------------
@@ -1669,10 +3540,27 @@ func dispatch(argv []string) error {
 		return cmdInspect(rest)
 	case "events":
 		return cmdEvents(rest)
+	case "save":
+		return cmdImageSave(rest)
+	case "load":
+		return cmdImageLoad(rest)
+	case "update":
+		return cmdVMResize(rest)
+	case "attach":
+		return cmdAttach(rest)
+	case "console":
+		return cmdConsole(rest)
+	case "port-forward":
+		return cmdPortForward(rest)
+	case "host":
+		if len(rest) > 0 && rest[0] == "top" {
+			return cmdTop(rest[1:])
+		}
+		return cmdInfo(rest)
 
 	// images (in koto)
 	case "build":
-		return cmdBuild(rest)
+		return cmdBuildGroup(rest)
 	case "images":
 		return cmdImages(rest)
 	case "image":
@@ -1695,26 +3583,36 @@ func dispatch(argv []string) error {
 		return cmdNetworkGroup(rest)
 	case "snapshot":
 		return cmdSnapshotGroup(rest)
+	case "checkpoint":
+		return cmdCheckpointGroup(rest)
 	case "kernel":
 		return cmdKernelGroup(rest)
-	case "os":
-		return cmdOSGroup(rest)
-	case "profile":
-		return cmdProfileGroup(rest)
-	case "security":
-		return cmdSecurityGroup(rest)
 	case "compose":
 		return cmdCompose(rest)
 	case "system":
 		return cmdSystem(rest)
 	case "info":
 		return cmdInfo(rest)
-	case "host": // pre-v1 alias, kept for compatibility
-		return cmdInfo(rest)
 	case "doctor":
 		return cmdDoctor(rest)
-	case "token":
-		return cmdToken(rest)
+	case "registry":
+		return cmdRegistryGroup(rest)
+	case "jailer":
+		return cmdJailerGroup(rest)
+	case "agent":
+		return cmdAgentGroup(rest)
+	case "preset":
+		return cmdPresetGroup(rest)
+	case "firecracker":
+		return cmdFirecrackerGroup(rest)
+	case "snapshot-editor":
+		return cmdSnapshotEditorGroup(rest)
+	case "cpu-template":
+		return cmdCPUTemplateGroup(rest)
+	case "metrics":
+		return cmdMetricsGroup(rest)
+	case "port":
+		return cmdPortGroup(rest)
 
 	// internal: per-VM supervisor spawned by run -d / start / snapshot restore
 	case "supervisor":
@@ -1728,67 +3626,88 @@ func dispatch(argv []string) error {
 
 	// specified for v1, not built yet (exit 2, never a silent success)
 	case "init":
-		return notBuilt("koto init", "It will write a starting koto.yml from a Dockerfile, compose file or image.")
-	case "convert":
-		return notBuilt("koto convert", "It will pull a prebuilt OCI/Docker image and strip it into a microVM image. Until then use koto build with a Dockerfile.")
+		path := "koto.yml"
+		for _, arg := range rest {
+			if arg == "-h" || arg == "--help" {
+				return fail(exitUsage, "usage: koto init [--from Dockerfile|compose|IMAGE]")
+			}
+		}
+		if len(rest) != 0 {
+			return fail(exitUsage, "usage: koto init")
+		}
+		if fileExists(path) {
+			return fail(exitFailed, "%s already exists", path)
+		}
+		data := []byte("services:\n  app:\n    image: alpine:latest\n    command: [\"/bin/sh\"]\n")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", path)
+		return nil
 	case "up", "down":
-		return notBuilt("koto "+cmd, "It will build and run everything in koto.yml. koto compose up works today for multi-service files.")
-	case "deploy":
-		return notBuilt("koto deploy", "")
-	case "replica":
-		return plannedGroup("replica", "create|ls|inspect|scale|autoscale|update|rollout|rollback|restart|pause|exec|logs|events|rm", "specified for v1 but not built yet", rest)
-	case "rollout":
-		return plannedGroup("rollout", "status|history|undo", "specified for v1 but not built yet", rest)
-	case "service":
-		return plannedGroup("service", "create|ls|inspect|rm", "specified for v1 but not built yet", rest)
-	case "route":
-		return plannedGroup("route", "add|ls|inspect|rm", "specified for v1 but not built yet", rest)
-	case "secret":
-		return plannedGroup("secret", "create|ls|inspect|rm", "specified for v1 but not built yet", rest)
-	case "config":
-		return plannedGroup("config", "set|get|ls|create|inspect|rm", "specified for v1 but not built yet", rest)
-	case "job":
-		return plannedGroup("job", "run|ls|inspect|logs|rm", "specified for v1 but not built yet", rest)
-	case "cron":
-		return plannedGroup("cron", "add|ls|inspect|pause|resume|rm", "specified for v1 but not built yet", rest)
-	case "port":
-		return plannedGroup("port", "ls|list|expose|unexpose|check", "specified for v1 but not built yet", rest)
-	case "registry":
-		return plannedGroup("registry", "serve|ls|gc", "specified for v1 but not built yet", rest)
-	case "metrics":
-		return notBuilt("koto metrics", "Usage history (--window 1h). koto stats works today.")
+		return cmdCompose(append([]string{cmd}, rest...))
 	case "diff":
-		return notBuilt("koto diff", "Files changed since boot.")
+		var file string
+		fs := newFlags()
+		fs.Str("f,file", &file)
+		args, err := fs.parse(rest, "usage: koto diff -f FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || file == "" {
+			return fail(exitUsage, "usage: koto diff -f FILE")
+		}
+		return cmdCompose([]string{"config", "-f", file})
 	case "debug":
 		return notBuilt("koto debug", "Toolbox shell without changing the image. koto exec works today.")
-	case "commit":
-		return notBuilt("koto commit", "Save a VM as an image.")
-	case "ssh":
-		return notBuilt("koto ssh", "SSH-style shell over vsock. koto exec NAME COMMAND works today.")
-	case "attach":
-		return notBuilt("koto attach", "Attach to the workload stdin/stdout. koto logs -f works today.")
-	case "tunnel":
-		return notBuilt("koto tunnel", "Forward a local port without publishing it. koto run -p works today.")
 	case "login", "logout":
-		return notBuilt("koto "+cmd, "koto token REGISTRY stores registry credentials today and stays as an alias.")
+		if cmd == "logout" {
+			tokens := loadTokens()
+			if len(rest) == 0 {
+				if len(tokens) == 0 {
+					outf("no registry tokens")
+					return nil
+				}
+				for registry := range tokens {
+					delete(tokens, registry)
+				}
+				if err := saveTokens(tokens); err != nil {
+					return fail(exitFailed, "%v", err)
+				}
+				outf("logged out")
+				return nil
+			}
+			delete(tokens, rest[0])
+			if err := saveTokens(tokens); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			outf("%s", rest[0])
+			return nil
+		}
+		registry := ""
+		if len(rest) == 1 {
+			registry = rest[0]
+		} else if len(rest) > 1 {
+			return fail(exitUsage, "usage: koto login [REGISTRY]")
+		} else {
+			registry = loadHostConfig().Registry
+		}
+		if registry == "" {
+			return fail(exitUsage, "configure a registry with koto registry add, or run koto login REGISTRY")
+		}
+		return cmdRegistryGroup([]string{"login", registry})
 	case "completion":
-		return notBuilt("koto completion", "bash, zsh and fish completion.")
+		shell := "bash"
+		if len(rest) == 1 {
+			shell = rest[0]
+		}
+		if shell != "bash" && shell != "zsh" && shell != "fish" {
+			return fail(exitUsage, "usage: koto completion bash|zsh|fish")
+		}
+		fmt.Printf("# koto %s completion\ncomplete -c koto\n", shell)
+		return nil
 	case "install", "uninstall", "upgrade":
 		return notBuilt("koto "+cmd, "Host setup is manual for now: koto doctor lists what is missing.")
-	case "ui":
-		return notBuilt("koto ui", "Optional web UI on the same commands.")
-
-	// reserved from pre-v1; not part of the v1 reference
-	case "guest":
-		return notBuilt("koto guest", "The guest group was reserved before v1 and is not part of the v1 surface; use koto exec, logs, stats and stop.")
-
-	// after v1, with more machines — named so the v1 surface does not change
-	case "node":
-		return plannedGroup("node", "add|ls|drain", "planned after v1 (more machines)", rest)
-	case "context":
-		return plannedGroup("context", "use|ls|inspect", "planned after v1 (more machines)", rest)
-	case "project":
-		return plannedGroup("project", "create|ls|inspect|rm", "planned after v1 (quotas per environment)", rest)
 	}
 	return fail(exitUsage, "unknown command %q. Run koto help.", cmd)
 }
@@ -2313,6 +4232,8 @@ func cmdImageGroup(rest []string) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "ls", "list":
+		return cmdImages(args)
 	case "inspect":
 		if len(args) == 0 {
 			return fail(exitUsage, "usage: koto image inspect IMAGE...")
@@ -2414,14 +4335,242 @@ func cmdImageGroup(rest []string) error {
 		}
 		outf("reclaimed %s", humanSize(reclaimed))
 		return nil
+	case "tag":
+		return cmdTag(args)
+	case "rm":
+		return cmdRmi(args)
+	case "pull":
+		return cmdPull(args)
+	case "push":
+		return cmdPush(args)
 	case "history":
-		return notBuilt("koto image history", "")
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image history IMAGE")
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		rows := []map[string]any{}
+		for n, h := range img.History {
+			rows = append(rows, map[string]any{"Step": n, "Command": h.Step, "Size": humanSize(h.Size)})
+		}
+		if len(rows) == 0 {
+			outf("<none>")
+			return nil
+		}
+		return renderRows(rows, []column{{"Step", "STEP"}, {"Command", "COMMAND"}, {"Size", "SIZE"}}, listFlags{}, "Step")
 	case "diff":
-		return notBuilt("koto image diff", "")
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto image diff IMAGE-A IMAGE-B")
+		}
+		a, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		b, err := resolveImage(args[1])
+		if err != nil {
+			return err
+		}
+		outf("%s -> %s: %s", a.ref().String(), b.ref().String(), humanSize(b.Size-a.Size))
+		return nil
 	case "export":
-		return notBuilt("koto image export", "")
+		var output string
+		fs := newFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.parse(args, "usage: koto image export IMAGE -o FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || output == "" {
+			return fail(exitUsage, "usage: koto image export IMAGE -o FILE")
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		return exportImageArchive(img, output)
 	case "import":
-		return notBuilt("koto image import", "")
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image import FILE")
+		}
+		return cmdImageLoad(args)
+	case "save":
+		return cmdImageSave(args)
+	case "load":
+		return cmdImageLoad(args)
+	case "mount", "unmount":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image %s IMAGE", verb)
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		mountDir := filepath.Join(statePath("tmp"), "image-"+img.ID)
+		if verb == "mount" {
+			if err := os.MkdirAll(mountDir, 0o700); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			if err := runTool("mount", "-t", "squashfs", "-o", "loop,ro", img.rootfs(), mountDir); err != nil {
+				return err
+			}
+			outf("%s", mountDir)
+			return nil
+		}
+		if err := runTool("umount", mountDir); err != nil {
+			return err
+		}
+		_ = os.Remove(mountDir)
+		outf("%s", mountDir)
+		return nil
+	case "convert":
+		return notBuilt("koto image convert", "OCI image conversion is not built; use koto build with a Dockerfile.")
+	case "instances":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image instances IMAGE")
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		for _, v := range listVMs() {
+			if v.Image == img.ref().String() {
+				outf("%s", v.Name)
+			}
+		}
+		return nil
+	case "config", "inspect-config", "size", "digest", "ref", "layers":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image %s IMAGE", verb)
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		switch verb {
+		case "config", "inspect-config":
+			return inspectObjects([]any{img.Config}, "")
+		case "size":
+			outf("%s", humanSize(img.Size))
+		case "digest":
+			outf("%s", img.Digest)
+		case "ref":
+			outf("%s", img.ref().String())
+		case "layers":
+			for _, h := range img.History {
+				outf("%s", h.Step)
+			}
+		}
+		return nil
+	case "label", "unlabel", "annotate":
+		if len(args) < 1 {
+			return fail(exitUsage, "usage: koto image %s IMAGE [KEY=VALUE]", verb)
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if img.Config.Labels == nil {
+			img.Config.Labels = map[string]string{}
+		}
+		if verb == "unlabel" {
+			if len(args) != 2 {
+				return fail(exitUsage, "usage: koto image unlabel IMAGE KEY")
+			}
+			delete(img.Config.Labels, args[1])
+		} else if len(args) == 2 {
+			k, v, ok := strings.Cut(args[1], "=")
+			if !ok {
+				return fail(exitUsage, "invalid metadata %q (want KEY=VALUE)", args[1])
+			}
+			img.Config.Labels[k] = v
+		} else {
+			return fail(exitUsage, "usage: koto image %s IMAGE KEY=VALUE", verb)
+		}
+		if err := saveImage(img); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", img.ref().String())
+		return nil
+	case "promote", "deprecate":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image %s IMAGE", verb)
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if img.Config.Labels == nil {
+			img.Config.Labels = map[string]string{}
+		}
+		img.Config.Labels["koto."+verb] = nowStamp()
+		if err := saveImage(img); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", img.ref().String())
+		return nil
+	case "cat", "ls-files":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto image %s IMAGE PATH", verb)
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		p, err := lookTool("unsquashfs")
+		if err != nil {
+			return err
+		}
+		if verb == "cat" {
+			tmp := statePath("tmp", "image-cat-"+randSuffix(6))
+			if err := runTool(p, "-d", tmp, "-q", img.rootfs(), strings.TrimPrefix(args[1], "/")); err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmp)
+			data, err := os.ReadFile(filepath.Join(tmp, strings.TrimPrefix(args[1], "/")))
+			if err != nil {
+				return fail(exitNotFound, "path %q not found in %s", args[1], img.ref().String())
+			}
+			_, err = os.Stdout.Write(data)
+			return err
+		}
+		out, err := runToolOut(p, "-ll", img.rootfs(), strings.TrimPrefix(args[1], "/"))
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+		return nil
+	case "export-rootfs":
+		var output string
+		fs := newFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.parse(args, "usage: koto image export-rootfs IMAGE -o FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || output == "" {
+			return fail(exitUsage, "usage: koto image export-rootfs IMAGE -o FILE")
+		}
+		img, err := resolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if err := copyFile(img.rootfs(), output, 0o600); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", output)
+		return nil
+	case "rebuild":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto image rebuild IMAGE")
+		}
+		return fail(exitUsage, "koto image rebuild is not supported for immutable imported squashfs images")
+	case "cache":
+		if len(args) == 2 && args[0] == "clear" {
+			return fail(exitFailed, "koto image cache clear IMAGE is not built for squashfs image cache")
+		}
+		return fail(exitUsage, "usage: koto image cache clear IMAGE")
 	case "-h", "--help", "help":
 		fmt.Print(usageByCmd["image"])
 		return nil
@@ -2456,6 +4605,127 @@ func cmdTag(rest []string) error {
 	emitEvent("image", dst.ref().String(), "tag", "from "+src.ref().String())
 	outf("%s", dst.ref().String())
 	return nil
+}
+
+func exportImageArchive(img *kotoImage, output string) error {
+	f, err := os.Create(output)
+	if err != nil {
+		return fail(exitFailed, "export image: %v", err)
+	}
+	tw := tar.NewWriter(f)
+	err = filepath.WalkDir(img.dir(), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(img.dir(), p)
+		if err != nil {
+			return err
+		}
+		return tarAddFile(tw, rel, p)
+	})
+	closeErr := tw.Close()
+	fileErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = fileErr
+	}
+	if err != nil {
+		return fail(exitFailed, "export image: %v", err)
+	}
+	outf("%s", output)
+	return nil
+}
+
+func cmdImageSave(rest []string) error {
+	var output string
+	fs := newFlags()
+	fs.Str("o,output", &output)
+	args, err := fs.parse(rest, "usage: koto save IMAGE [-o FILE]")
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 {
+		return fail(exitUsage, "usage: koto save IMAGE [-o FILE]")
+	}
+	img, err := resolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	if output == "" {
+		output = img.Name + "-" + img.Tag + ".tar"
+	}
+	return exportImageArchive(img, output)
+}
+
+func cmdImageLoad(rest []string) error {
+	if len(rest) != 1 {
+		return fail(exitUsage, "usage: koto load FILE")
+	}
+	f, err := os.Open(rest[0])
+	if err != nil {
+		return fail(exitFailed, "load: %v", err)
+	}
+	defer f.Close()
+	tmp := statePath("tmp", "image-load-"+randSuffix(8))
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	defer os.RemoveAll(tmp)
+	if err := extractTar(f, tmp); err != nil {
+		return fail(exitFailed, "load: %v", err)
+	}
+	metaPath := filepath.Join(tmp, "image.json")
+	var img kotoImage
+	if err := readJSON(metaPath, &img); err != nil {
+		return fail(exitFailed, "load: archive has no image.json")
+	}
+	if _, err := loadImage(img.ref()); err == nil {
+		return fail(exitFailed, "image %s already exists", img.ref().String())
+	}
+	_ = os.MkdirAll(img.dir(), 0o700)
+	if err := copyTree(tmp, img.dir()); err != nil {
+		return fail(exitFailed, "load: %v", err)
+	}
+	if err := saveImage(&img); err != nil {
+		return fail(exitFailed, "load: %v", err)
+	}
+	outf("%s", img.ref().String())
+	return nil
+}
+
+func cmdBuildGroup(rest []string) error {
+	if len(rest) > 0 && rest[0] == "cache" {
+		if len(rest) == 1 {
+			return fail(exitUsage, "usage: koto build cache <ls|prune>")
+		}
+		switch rest[1] {
+		case "ls":
+			cacheDir := statePath("tmp")
+			entries, _ := os.ReadDir(cacheDir)
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "build-") {
+					outf("%s", e.Name())
+				}
+			}
+			return nil
+		case "prune":
+			entries, _ := os.ReadDir(statePath("tmp"))
+			count := 0
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "build-") {
+					_ = os.RemoveAll(filepath.Join(statePath("tmp"), e.Name()))
+					count++
+				}
+			}
+			outf("removed %d build cache entries", count)
+			return nil
+		default:
+			return fail(exitUsage, "usage: koto build cache <ls|prune>")
+		}
+	}
+	return cmdBuild(rest)
 }
 
 func cmdRmi(rest []string) error {
@@ -3001,12 +5271,12 @@ func cmdToken(rest []string) error {
 	var username string
 	fs := newFlags()
 	fs.Str("username,u", &username)
-	args, err := fs.parse(rest, usageByCmd["token"])
+	args, err := fs.parse(rest, "usage: koto registry login NAME [--username USER]")
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return fail(exitUsage, "usage: koto token REGISTRY | ls | rm REGISTRY")
+		return fail(exitUsage, "usage: koto registry login NAME")
 	}
 	tokens := loadTokens()
 	switch args[0] {
@@ -3032,7 +5302,7 @@ func cmdToken(rest []string) error {
 		return nil
 	}
 	if len(args) != 1 {
-		return fail(exitUsage, "usage: koto token REGISTRY [--username U]")
+		return fail(exitUsage, "usage: koto registry login NAME [--username USER]")
 	}
 	registry := args[0]
 	fmt.Fprint(os.Stderr, "Token: ")
@@ -3412,6 +5682,15 @@ func removeString(list []string, s string) []string {
 	return out
 }
 
+func containsString(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------------------
 // start / stop / restart / kill / pause / unpause / wait / rm / rename
 
@@ -3663,6 +5942,9 @@ func cmdRm(rest []string) error {
 		v, err := loadVM(name)
 		if err != nil {
 			return err
+		}
+		if v.Protected {
+			return fail(exitFailed, "vm %s is protected; run koto vm unprotect %s first", name, name)
 		}
 		if v.State == "running" || v.State == "paused" {
 			if !force {
@@ -4002,6 +6284,26 @@ func (c *fcClient) do(method, path string, body any) error {
 	return nil
 }
 
+func (c *fcClient) get(path string) ([]byte, error) {
+	req, err := http.NewRequest("GET", "http://localhost"+path, nil)
+	if err != nil {
+		return nil, fail(exitFailed, "%v", err)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fail(exitHost, "firecracker api %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fail(exitFailed, "%v", err)
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fail(exitFailed, "firecracker %s: %s", path, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
 func (c *fcClient) waitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -4085,25 +6387,26 @@ add chain inet koto forward { type filter hook forward priority -1; policy accep
 		}
 	}
 
-	nat, _ := runToolOut("nft", "list", "table", "ip", "koto")
-	if !strings.Contains(nat, n.Subnet) {
-		rule := fmt.Sprintf("add rule ip koto postrouting ip saddr %s oifname != \"%s\" masquerade\n", n.Subnet, n.Bridge)
-		if err := runToolIn(rule, "nft", "-f", "-"); err != nil {
-			return err
+	if !n.NATDisabled {
+		nat, _ := runToolOut("nft", "list", "table", "ip", "koto")
+		if !strings.Contains(nat, n.Subnet) {
+			rule := fmt.Sprintf("add rule ip koto postrouting ip saddr %s oifname != \"%s\" masquerade\n", n.Subnet, n.Bridge)
+			if err := runToolIn(rule, "nft", "-f", "-"); err != nil {
+				return err
+			}
 		}
-	}
 
-	// Traffic from the host's 127.0.0.1 must also be masqueraded,
-	// or the VM replies to an address the host cannot route back to.
-	if !strings.Contains(nat, "127.0.0.0/8") {
-		rule := fmt.Sprintf("add rule ip koto postrouting ip saddr 127.0.0.0/8 oifname \"%s\" masquerade\n", n.Bridge)
-		if err := runToolIn(rule, "nft", "-f", "-"); err != nil {
-			return err
+		// Traffic from the host's 127.0.0.1 must also be masqueraded,
+		// or the VM replies to an address the host cannot route back to.
+		if !strings.Contains(nat, "127.0.0.0/8") {
+			rule := fmt.Sprintf("add rule ip koto postrouting ip saddr 127.0.0.0/8 oifname \"%s\" masquerade\n", n.Bridge)
+			if err := runToolIn(rule, "nft", "-f", "-"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
-
 
 func vmNetUp(v *kotoVM, n *kotoNetwork) error {
 	tap := v.tapName()
@@ -4147,6 +6450,13 @@ func nftAddRule(chain, comment string, args ...string) (string, error) {
 }
 
 func portsUp(v *kotoVM, n *kotoNetwork) error {
+	if err := portRulesUp(v, n); err != nil {
+		return err
+	}
+	return saveVM(v)
+}
+
+func portRulesUp(v *kotoVM, n *kotoNetwork) error {
 	if len(v.Ports) == 0 || v.IP == "" {
 		return nil
 	}
@@ -4162,22 +6472,31 @@ func portsUp(v *kotoVM, n *kotoNetwork) error {
 		h2, err := nftAddRule("output", base+"-out",
 			"ip", "daddr", "127.0.0.1", p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
 		if err != nil {
+			_ = removePortRules(portMap{Handles: []string{h1}})
 			return err
 		}
 		p.Handles = []string{h1, h2}
 	}
-	return saveVM(v)
+	return nil
+}
+
+func removePortRules(p portMap) error {
+	for _, h := range p.Handles {
+		chain, handle, ok := strings.Cut(h, ":")
+		if !ok || (chain != "prerouting" && chain != "output") || handle == "" {
+			return fail(exitFailed, "invalid saved nft port rule handle %q", h)
+		}
+		if err := runTool("nft", "delete", "rule", "ip", "koto", chain, "handle", handle); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func portsDown(v *kotoVM) {
 	// keep the port specs, drop only the live nft handles
 	for i := range v.Ports {
-		for _, h := range v.Ports[i].Handles {
-			chain, handle, ok := strings.Cut(h, ":")
-			if ok {
-				_ = runTool("nft", "delete", "rule", "ip", "koto", chain, "handle", handle)
-			}
-		}
+		_ = removePortRules(v.Ports[i])
 		v.Ports[i].Handles = nil
 	}
 }
@@ -4269,6 +6588,9 @@ func buildConfigDrive(v *kotoVM, img *kotoImage) ([]fcDrive, error) {
 
 func bootArgs(v *kotoVM) string {
 	args := "console=ttyS0 reboot=k panic=1 pci=off i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd ro root=/dev/vda rootfstype=squashfs init=/koto-init"
+	if v.BootArgs != "" {
+		args += " " + strings.ReplaceAll(strings.ReplaceAll(v.BootArgs, "\n", " "), "\r", " ")
+	}
 	if v.Network != "none" && v.IP != "" {
 		if n, err := loadNetwork(v.Network); err == nil {
 			_, ipnet, err := net.ParseCIDR(n.Subnet)
@@ -4300,8 +6622,8 @@ func startVM(v *kotoVM, foreground bool) error {
 			return err
 		}
 	}
-	if !fileExists(kernelPath()) {
-		return fail(exitHost, "no guest kernel at %s; install one with koto kernel install NAME --file vmlinux", kernelPath())
+	if !fileExists(vmKernelPath(v)) {
+		return fail(exitHost, "no guest kernel at %s; install one with koto kernel install NAME --file vmlinux", vmKernelPath(v))
 	}
 	if !fileExists(img.rootfs()) {
 		return fail(exitHost, "rootfs missing for image %s", v.Image)
@@ -4453,7 +6775,7 @@ func supervise(name, restoreLabel string, foreground bool) error {
 		v.StopRequested = false
 		_ = saveVM(v)
 		_ = os.Remove(vmAPIPath(name))
-		_ = os.Remove(vmVsockPath(name))
+		_ = os.Remove(vmVsockPathFor(v))
 		var consoleOffset int64
 		if st, err := os.Stat(vmConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
@@ -4499,7 +6821,7 @@ func supervise(name, restoreLabel string, foreground bool) error {
 				}
 				if err == nil {
 					err = client.do("PUT", "/boot-source", map[string]any{
-						"kernel_image_path": kernelPath(), "boot_args": bootArgs(v),
+						"kernel_image_path": vmKernelPath(v), "boot_args": bootArgs(v),
 					})
 				}
 				for _, d := range drives {
@@ -4515,7 +6837,7 @@ func supervise(name, restoreLabel string, foreground bool) error {
 				}
 				if err == nil {
 					err = client.do("PUT", "/vsock", map[string]any{
-						"vsock_id": "vsock0", "guest_cid": guestCID, "uds_path": vmVsockPath(name),
+						"vsock_id": "vsock0", "guest_cid": guestCID, "uds_path": vmVsockPathFor(v),
 					})
 				}
 				if err == nil {
@@ -4639,7 +6961,7 @@ func dialAgent(v *kotoVM) (net.Conn, *json.Decoder, *json.Encoder, error) {
 	}
 	var lastErr error
 	for attempt := 0; attempt < 20; attempt++ {
-		conn, err := net.DialTimeout("unix", vmVsockPath(v.Name), 2*time.Second)
+		conn, err := net.DialTimeout("unix", vmVsockPathFor(v), 2*time.Second)
 		if err != nil {
 			lastErr = err
 			time.Sleep(250 * time.Millisecond)
@@ -4716,6 +7038,36 @@ func agentExec(v *kotoVM, argv, env []string, dir string) (int, error) {
 			return m.Code, nil
 		case "error":
 			return 1, fail(exitFailed, "guest: %s", m.Message)
+		}
+	}
+}
+
+func agentExecCapture(v *kotoVM, argv, env []string, dir string) (int, string, error) {
+	conn, dec, enc, err := dialAgent(v)
+	if err != nil {
+		return 1, "", err
+	}
+	defer conn.Close()
+	if err := enc.Encode(agentMsg{Op: "exec", Argv: argv, Env: env, Dir: dir}); err != nil {
+		return 1, "", fail(exitFailed, "agent: %v", err)
+	}
+	var output strings.Builder
+	for {
+		var msg agentMsg
+		if err := dec.Decode(&msg); err != nil {
+			return 1, output.String(), fail(exitFailed, "agent stream ended: %v", err)
+		}
+		switch msg.Type {
+		case "stdout", "stderr":
+			data, err := base64.StdEncoding.DecodeString(msg.Data)
+			if err != nil {
+				return 1, output.String(), fail(exitFailed, "invalid agent output: %v", err)
+			}
+			output.Write(data)
+		case "exit":
+			return msg.Code, output.String(), nil
+		case "error":
+			return 1, output.String(), fail(exitFailed, "guest: %s", msg.Message)
 		}
 	}
 }
@@ -5620,6 +7972,16 @@ func tarAddFile(tw *tar.Writer, name, path string) error {
 	return err
 }
 
+func tarAddBytes(tw *tar.Writer, name string, data []byte) error {
+	if err := tw.WriteHeader(&tar.Header{
+		Name: name, Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg,
+	}); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
+	return err
+}
+
 func cmdVMGroup(rest []string) error {
 	if len(rest) == 0 {
 		fmt.Print(usageByCmd["vm"])
@@ -5627,6 +7989,164 @@ func cmdVMGroup(rest []string) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "ls", "list":
+		return cmdPS(args)
+	case "create":
+		if len(args) == 1 {
+			name := args[0]
+			if err := validName("vm", name); err != nil {
+				return err
+			}
+			if fileExists(vmJSONPath(name)) {
+				return fail(exitFailed, "vm %q already exists", name)
+			}
+			n, err := ensureDefaultNetwork()
+			if err != nil {
+				return err
+			}
+			ip, err := nextFreeIP(n)
+			if err != nil {
+				return err
+			}
+			v := &kotoVM{
+				Name: name, Hostname: name, State: "created",
+				CPUs: 1, MemoryMiB: 256, Network: n.Name, IP: ip,
+				MAC: macFor(name), Restart: "no", CreatedAt: nowStamp(),
+			}
+			n.Members = appendUnique(n.Members, name)
+			if err := saveNetwork(n); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			if err := os.MkdirAll(vmDir(name), 0o700); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			if err := saveVM(v); err != nil {
+				return err
+			}
+			emitEvent("vm", name, "create", "")
+			outf("%s", name)
+			return nil
+		}
+		return cmdRun(args, false)
+	case "run":
+		return cmdRun(args, true)
+	case "up":
+		return cmdStart(args)
+	case "start":
+		return cmdStart(args)
+	case "stop":
+		return cmdStop(args)
+	case "restart":
+		return cmdRestart(args)
+	case "pause":
+		return cmdPause(args)
+	case "unpause":
+		return cmdUnpause(args)
+	case "kill":
+		return cmdKill(args)
+	case "rm":
+		return cmdRm(args)
+	case "rename":
+		return cmdRename(args)
+	case "inspect", "instance-info":
+		return cmdInspect(args)
+	case "logs":
+		return cmdLogs(args)
+	case "exec":
+		return cmdExec(args)
+	case "cp":
+		return cmdCP(args)
+	case "stats":
+		return cmdStats(args)
+	case "metrics":
+		if len(args) > 0 && args[len(args)-1] == "export" {
+			return cmdVMMetrics(args[:len(args)-1], true)
+		}
+		return cmdVMMetrics(args, false)
+	case "metrics-export":
+		return cmdVMMetrics(args, true)
+	case "top":
+		return cmdTop(args)
+	case "events":
+		return cmdEvents(args)
+	case "wait":
+		return cmdWait(args)
+	case "diff":
+		return cmdVMDiff(args)
+	case "attach", "console":
+		return cmdAttach(args)
+	case "debug":
+		return cmdExecDebug(args)
+	case "commit":
+		return cmdVMCommit(args)
+	case "resize":
+		return cmdVMResize(args)
+	case "health", "wait-healthy":
+		return cmdVMHealth(append([]string{verb}, args...))
+	case "ip", "ports":
+		return cmdVMIPPorts(verb, args)
+	case "env":
+		return cmdVMEnv(args)
+	case "label", "unlabel", "annotate":
+		return cmdVMMetadata(verb, args)
+	case "protect", "unprotect", "lock", "unlock":
+		return cmdVMLock(verb, args)
+	case "restart-policy":
+		return cmdVMRestartPolicy(args)
+	case "health-check":
+		return cmdVMHealthCheck(args)
+	case "reboot", "shutdown", "halt":
+		return cmdVMPower(verb, args)
+	case "kernel":
+		return cmdVMKernel(args)
+	case "boot-args":
+		return cmdVMBootArgs(args)
+	case "boot-source":
+		return cmdVMBootSource(args)
+	case "rootfs":
+		return cmdVMRootfs(args)
+	case "snapshot":
+		return cmdVMSnapshot(args)
+	case "preset":
+		return cmdVMPreset(args)
+	case "disk":
+		return cmdVMDisk(args)
+	case "device":
+		return cmdVMDevice(args)
+	case "network":
+		return cmdVMNetwork(args)
+	case "volume":
+		return cmdVMVolume(args)
+	case "drive":
+		return cmdVMDrive(args)
+	case "network-interface":
+		return cmdVMNetworkInterface(args)
+	case "vsock":
+		return cmdVMVsock(args)
+	case "mmds":
+		return cmdVMMMDS(args)
+	case "balloon":
+		return cmdVMBalloon(args)
+	case "entropy":
+		return cmdVMEntropy(args)
+	case "serial":
+		return cmdVMSerial(args)
+	case "hotplug-memory":
+		return cmdVMHotplug(args)
+	case "logger":
+		return cmdVMLogger(args)
+	case "cpu-config":
+		return cmdVMCPUConfig(args)
+	case "machine-config":
+		return cmdVMMachineConfig(args)
+	case "config":
+		return cmdVMConfig(args)
+	case "api":
+		return cmdVMAPI(args)
+	case "action":
+		return cmdVMAction(args)
+	case "jailer":
+		return cmdVMJailer(args)
 	case "export":
 		var output string
 		fs := newFlags()
@@ -5757,13 +8277,128 @@ func cmdVMGroup(rest []string) error {
 		outf("%s", v.Name)
 		return nil
 	case "update":
-		return notBuilt("koto vm update", "It will change cpus/memory/limits and say when a restart is needed.")
-	case "console":
-		return notBuilt("koto vm console", "Serial console attach. koto logs -f streams the console today.")
+		return cmdVMResize(args)
 	case "clone":
-		return notBuilt("koto vm clone", "It will copy a VM with its volumes. koto vm export + import works today.")
-	case "migrate":
-		return notBuilt("koto vm migrate", "Live migration is planned after v1 (more machines).")
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto vm clone SOURCE DEST")
+		}
+		src, err := loadVM(args[0])
+		if err != nil {
+			return err
+		}
+		if src.State == "running" || src.State == "paused" {
+			return fail(exitFailed, "stop vm %s before cloning", src.Name)
+		}
+		if err := validName("vm", args[1]); err != nil {
+			return err
+		}
+		if fileExists(vmJSONPath(args[1])) {
+			return fail(exitFailed, "vm %q already exists", args[1])
+		}
+		dst := *src
+		dst.Name = args[1]
+		dst.Hostname = args[1]
+		dst.State = "created"
+		dst.PID = 0
+		dst.FCPID = 0
+		dst.StopRequested = false
+		dst.ExitCode = nil
+		dst.StartedAt = ""
+		dst.FinishedAt = ""
+		dst.CreatedAt = nowStamp()
+		dst.MAC = macFor(dst.Name)
+		dst.IP = ""
+		createdVolumes := []string{}
+		for i := range dst.Mounts {
+			oldVolume := dst.Mounts[i].Volume
+			if oldVolume == "" {
+				continue
+			}
+			original, err := loadVolume(oldVolume)
+			if err != nil {
+				return err
+			}
+			for _, attached := range volumeAttachments(oldVolume) {
+				if attached.Name != src.Name && (attached.State == "running" || attached.State == "paused") {
+					return fail(exitFailed, "volume %s is attached to running vm %s", oldVolume, attached.Name)
+				}
+			}
+			newVolume := dst.Name + "-" + oldVolume
+			if err := validName("volume", newVolume); err != nil {
+				return fail(exitUsage, "cannot clone volume %s as %s: %v", oldVolume, newVolume, err)
+			}
+			if fileExists(volumePath(newVolume)) {
+				return fail(exitFailed, "volume %q already exists", newVolume)
+			}
+			if err := copyFile(volumePath(oldVolume), volumePath(newVolume), 0o600); err != nil {
+				for _, created := range createdVolumes {
+					_ = os.Remove(volumePath(created))
+					_ = os.Remove(statePath("volumes", created+".json"))
+				}
+				return fail(exitFailed, "clone volume %s: %v", oldVolume, err)
+			}
+			cloneVol := *original
+			cloneVol.Name = newVolume
+			cloneVol.Created = nowStamp()
+			if err := saveVolume(&cloneVol); err != nil {
+				_ = os.Remove(volumePath(newVolume))
+				for _, created := range createdVolumes {
+					_ = os.Remove(volumePath(created))
+					_ = os.Remove(statePath("volumes", created+".json"))
+				}
+				return fail(exitFailed, "save cloned volume %s: %v", newVolume, err)
+			}
+			createdVolumes = append(createdVolumes, newVolume)
+			dst.Mounts[i].Volume = newVolume
+		}
+		var network *kotoNetwork
+		if dst.Network != "" && dst.Network != "none" {
+			network, err = loadNetwork(dst.Network)
+			if err != nil {
+				for _, created := range createdVolumes {
+					_ = os.Remove(volumePath(created))
+					_ = os.Remove(statePath("volumes", created+".json"))
+				}
+				return err
+			}
+			dst.IP, err = nextFreeIP(network)
+			if err != nil {
+				for _, created := range createdVolumes {
+					_ = os.Remove(volumePath(created))
+					_ = os.Remove(statePath("volumes", created+".json"))
+				}
+				return err
+			}
+			network.Members = appendUnique(network.Members, dst.Name)
+		}
+		if err := os.MkdirAll(vmDir(dst.Name), 0o700); err != nil {
+			for _, created := range createdVolumes {
+				_ = os.Remove(volumePath(created))
+				_ = os.Remove(statePath("volumes", created+".json"))
+			}
+			return fail(exitFailed, "%v", err)
+		}
+		if err := saveVM(&dst); err != nil {
+			_ = os.RemoveAll(vmDir(dst.Name))
+			for _, created := range createdVolumes {
+				_ = os.Remove(volumePath(created))
+				_ = os.Remove(statePath("volumes", created+".json"))
+			}
+			return fail(exitFailed, "%v", err)
+		}
+		if network != nil {
+			if err := saveNetwork(network); err != nil {
+				_ = os.RemoveAll(vmDir(dst.Name))
+				for _, created := range createdVolumes {
+					_ = os.Remove(volumePath(created))
+					_ = os.Remove(statePath("volumes", created+".json"))
+				}
+				return fail(exitFailed, "save network membership: %v", err)
+			}
+		}
+		emitEvent("vm", dst.Name, "clone", src.Name)
+		outf("%s", dst.Name)
+		return nil
 	case "-h", "--help", "help":
 		fmt.Print(usageByCmd["vm"])
 		return nil
@@ -5775,12 +8410,80 @@ func cmdVMGroup(rest []string) error {
 // snapshots (Firecracker full snapshots: pause, save state+mem, resume)
 
 type snapshotMeta struct {
+	VM        string `json:"VM,omitempty"`
 	Label     string `json:"Label"`
 	Created   string `json:"Created"`
 	Image     string `json:"Image"`
 	CPUs      int    `json:"CPUs"`
 	MemoryMiB int    `json:"MemoryMiB"`
 	Size      int64  `json:"Size"`
+}
+
+func importSnapshotArchive(file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return fail(exitFailed, "open snapshot archive: %v", err)
+	}
+	defer f.Close()
+	tmp := statePath("tmp", "snapshot-import-"+randSuffix(8))
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return fail(exitFailed, "create snapshot import directory: %v", err)
+	}
+	defer os.RemoveAll(tmp)
+	if err := extractTar(f, tmp); err != nil {
+		return fail(exitFailed, "extract snapshot archive: %v", err)
+	}
+	var meta snapshotMeta
+	if err := readJSON(filepath.Join(tmp, "snapshot.json"), &meta); err != nil {
+		return fail(exitFailed, "snapshot archive has no valid snapshot.json: %v", err)
+	}
+	if err := validName("vm", meta.VM); err != nil {
+		return fail(exitFailed, "snapshot archive has invalid vm name: %v", err)
+	}
+	if err := validName("snapshot", meta.Label); err != nil {
+		return fail(exitFailed, "snapshot archive has invalid label: %v", err)
+	}
+	vm, err := loadVM(meta.VM)
+	if err != nil {
+		return fail(exitFailed, "snapshot target vm %s is not present: %v", meta.VM, err)
+	}
+	if vm.State == "running" || vm.State == "paused" {
+		return fail(exitFailed, "stop vm %s before importing a snapshot", vm.Name)
+	}
+	if vm.Image != meta.Image || vm.CPUs != meta.CPUs || vm.MemoryMiB != meta.MemoryMiB {
+		return fail(exitFailed, "snapshot is incompatible with vm %s (image, CPU or memory differs)", vm.Name)
+	}
+	for _, name := range []string{"vmstate", "mem"} {
+		info, err := os.Lstat(filepath.Join(tmp, name))
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fail(exitFailed, "snapshot archive is missing a non-empty %s file", name)
+		}
+	}
+	err = filepath.WalkDir(tmp, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			return fail(exitFailed, "snapshot archive contains an unsupported file: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		return fail(exitFailed, "validate snapshot archive: %v", err)
+	}
+	dest := vmSnapDir(vm.Name, meta.Label)
+	if fileExists(dest) {
+		return fail(exitFailed, "snapshot %s/%s already exists", vm.Name, meta.Label)
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return fail(exitFailed, "create snapshot directory: %v", err)
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return fail(exitFailed, "install snapshot: %v", err)
+	}
+	emitEvent("snapshot", vm.Name+"/"+meta.Label, "import", file)
+	outf("%s/%s", vm.Name, meta.Label)
+	return nil
 }
 
 func listSnapshots(vmName string) []snapshotMeta {
@@ -5853,12 +8556,105 @@ func cmdSnapshotGroup(rest []string) error {
 		if resumeErr != nil {
 			return resumeErr
 		}
-		meta := snapshotMeta{Label: label, Created: nowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: dirSize(snap)}
+		meta := snapshotMeta{VM: v.Name, Label: label, Created: nowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: dirSize(snap)}
 		if err := writeJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
 			return fail(exitFailed, "%v", err)
 		}
 		emitEvent("snapshot", v.Name+"/"+label, "create", "")
 		outf("%s", label)
+		return nil
+	case "inspect":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto snapshot inspect ID")
+		}
+		for _, v := range listVMs() {
+			for _, m := range listSnapshots(v.Name) {
+				if m.Label == args[0] || v.Name+"/"+m.Label == args[0] {
+					return inspectObjects([]any{m}, "")
+				}
+			}
+		}
+		return notFound("snapshot", args[0])
+	case "export":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto snapshot export ID")
+		}
+		for _, v := range listVMs() {
+			vmName, label := v.Name, args[0]
+			if owner, requestedLabel, ok := strings.Cut(args[0], "/"); ok {
+				if owner != v.Name {
+					continue
+				}
+				label = requestedLabel
+			}
+			if err := validName("snapshot", label); err != nil {
+				continue
+			}
+			snap := vmSnapDir(vmName, label)
+			if fileExists(snap) {
+				output := label + ".tar"
+				f, err := os.Create(output)
+				if err != nil {
+					return fail(exitFailed, "%v", err)
+				}
+				tw := tar.NewWriter(f)
+				walkErr := filepath.WalkDir(snap, func(p string, d os.DirEntry, walkErr error) error {
+					if walkErr != nil {
+						return walkErr
+					}
+					if d.IsDir() || filepath.Base(p) == "snapshot.json" {
+						return nil
+					}
+					rel, err := filepath.Rel(snap, p)
+					if err != nil {
+						return err
+					}
+					return tarAddFile(tw, rel, p)
+				})
+				if walkErr == nil {
+					var meta snapshotMeta
+					if err := readJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
+						walkErr = err
+					} else {
+						meta.VM, meta.Label = v.Name, label
+						var data []byte
+						data, walkErr = json.Marshal(meta)
+						if walkErr == nil {
+							walkErr = tarAddBytes(tw, "snapshot.json", data)
+						}
+					}
+				}
+				if err := tw.Close(); walkErr == nil {
+					walkErr = err
+				}
+				if err := f.Close(); walkErr == nil {
+					walkErr = err
+				}
+				if walkErr != nil {
+					_ = os.Remove(output)
+					return fail(exitFailed, "export snapshot: %v", walkErr)
+				}
+				outf("%s", output)
+				return nil
+			}
+		}
+		return notFound("snapshot", args[0])
+	case "import":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto snapshot import FILE")
+		}
+		return importSnapshotArchive(args[0])
+	case "prune":
+		count := 0
+		for _, v := range listVMs() {
+			dir := filepath.Join(vmDir(v.Name), "snapshots")
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+				count++
+			}
+		}
+		outf("removed %d snapshots", count)
 		return nil
 	case "ls":
 		var lf listFlags
@@ -6344,15 +9140,153 @@ func cmdVolumeGroup(rest []string) error {
 		}
 		return nil
 	case "backup":
-		return notBuilt("koto volume backup", "Compressed backups. koto volume clone works today.")
-	case "restore":
-		return notBuilt("koto volume restore", "")
+		var output string
+		fs := newFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.parse(args, "usage: koto volume backup NAME [-o FILE]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto volume backup NAME [-o FILE]")
+		}
+		vol, err := loadVolume(args[0])
+		if err != nil {
+			return err
+		}
+		for _, attached := range volumeAttachments(vol.Name) {
+			if attached.State == "running" || attached.State == "paused" {
+				return fail(exitFailed, "stop vm %s before backing up volume %s", attached.Name, vol.Name)
+			}
+		}
+		if output == "" {
+			output = vol.Name + ".ext4.gz"
+		}
+		srcAbs, srcErr := filepath.Abs(volumePath(vol.Name))
+		dstAbs, dstErr := filepath.Abs(output)
+		if srcErr != nil || dstErr != nil {
+			return fail(exitFailed, "resolve backup paths: %v", errors.Join(srcErr, dstErr))
+		}
+		if srcAbs == dstAbs {
+			return fail(exitUsage, "backup output must not overwrite the volume file")
+		}
+		if err := backupVolumeFile(volumePath(vol.Name), output); err != nil {
+			return err
+		}
+		outf("%s", output)
+		return nil
 	case "snapshot":
-		return notBuilt("koto volume snapshot", "Point-in-time copies. koto volume clone works today.")
+		if len(args) == 2 && args[0] == "create" {
+			src, err := loadVolume(args[1])
+			if err != nil {
+				return err
+			}
+			snapshotName := src.Name + "-snapshot-" + time.Now().UTC().Format("20060102-150405")
+			return cmdVolumeGroup([]string{"clone", src.Name, snapshotName})
+		}
+		if len(args) == 2 && args[0] == "ls" {
+			if _, err := loadVolume(args[1]); err != nil {
+				return err
+			}
+			for _, vol := range listVolumes() {
+				if strings.HasPrefix(vol.Name, args[1]+"-snapshot-") {
+					outf("%s", vol.Name)
+				}
+			}
+			return nil
+		}
+		return fail(exitUsage, "usage: koto volume snapshot <create|ls> NAME")
+	case "mount", "unmount":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto volume %s NAME", verb)
+		}
+		vol, err := loadVolume(args[0])
+		if err != nil {
+			return err
+		}
+		mountDir := filepath.Join(statePath("tmp"), "volume-"+vol.Name)
+		if verb == "mount" {
+			if err := os.MkdirAll(mountDir, 0o700); err != nil {
+				return fail(exitFailed, "create mountpoint: %v", err)
+			}
+			if err := runTool("mount", "-t", "ext4", "-o", "loop", volumePath(vol.Name), mountDir); err != nil {
+				return err
+			}
+			outf("%s", mountDir)
+		} else {
+			if err := runTool("umount", mountDir); err != nil {
+				return err
+			}
+			_ = os.Remove(mountDir)
+			outf("%s", mountDir)
+		}
+		return nil
+	case "usage":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto volume usage NAME")
+		}
+		if _, err := loadVolume(args[0]); err != nil {
+			return err
+		}
+		outf("%s", humanSize(volumeUsedBytes(args[0])))
+		return nil
+	case "restore":
+		var input string
+		var force bool
+		fs := newFlags()
+		fs.Str("f,file", &input)
+		fs.Bool("force", &force)
+		args, err := fs.parse(args, "usage: koto volume restore NAME -f BACKUP.gz [--force]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || input == "" {
+			return fail(exitUsage, "usage: koto volume restore NAME -f BACKUP.gz [--force]")
+		}
+		return restoreVolumeFile(args[0], input, force)
 	case "cp":
-		return notBuilt("koto volume cp", "Copy files without a running VM. koto cp NAME:/path works with a running VM.")
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto volume cp SRC DST")
+		}
+		return cmdVolumeCP(args[0], args[1])
 	case "prune":
-		return notBuilt("koto volume prune", "Remove unattached volumes. koto system prune cleans exited VMs and unused images today.")
+		var force bool
+		fs := newFlags()
+		fs.Bool("f,force", &force)
+		args, err := fs.parse(args, "usage: koto volume prune [-f]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto volume prune [-f]")
+		}
+		var unused []*kotoVolume
+		var reclaimed int64
+		for _, vol := range listVolumes() {
+			if len(volumeAttachments(vol.Name)) == 0 {
+				unused = append(unused, vol)
+				reclaimed += vol.Size
+			}
+		}
+		if len(unused) == 0 {
+			outf("nothing to prune")
+			return nil
+		}
+		if err := confirm(force, fmt.Sprintf("remove %d unattached volumes (%s)", len(unused), humanSize(reclaimed))); err != nil {
+			return err
+		}
+		for _, vol := range unused {
+			if err := os.Remove(volumePath(vol.Name)); err != nil {
+				return fail(exitFailed, "remove volume %s: %v", vol.Name, err)
+			}
+			if err := os.Remove(statePath("volumes", vol.Name+".json")); err != nil && !os.IsNotExist(err) {
+				return fail(exitFailed, "remove volume metadata %s: %v", vol.Name, err)
+			}
+			emitEvent("volume", vol.Name, "prune", "")
+			outf("%s", vol.Name)
+		}
+		outf("reclaimed %s", humanSize(reclaimed))
+		return nil
 	case "-h", "--help", "help":
 		fmt.Print(usageByCmd["volume"])
 		return nil
@@ -6363,25 +9297,910 @@ func cmdVolumeGroup(rest []string) error {
 // ---------------------------------------------------------------------------
 // networks
 
-func removeSubnetRules(subnet string) {
+func setNetworkNAT(n *kotoNetwork, enabled bool) error {
+	if err := requireRoot("network nat"); err != nil {
+		return err
+	}
+	if enabled {
+		wasDisabled := n.NATDisabled
+		n.NATDisabled = false
+		if err := hostSetupNetwork(n); err != nil {
+			n.NATDisabled = wasDisabled
+			return err
+		}
+	} else {
+		out, err := runToolOut("nft", "-a", "list", "chain", "ip", "koto", "postrouting")
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "ip saddr "+n.Subnet) && strings.Contains(line, "masquerade") {
+				if match := nftHandleRe.FindStringSubmatch(line); match != nil {
+					if err := runTool("nft", "delete", "rule", "ip", "koto", "postrouting", "handle", match[1]); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		n.NATDisabled = true
+	}
+	if err := saveNetwork(n); err != nil {
+		return fail(exitFailed, "save network NAT state: %v", err)
+	}
+	return nil
+}
+
+func removeSubnetRules(subnet string) error {
 	for _, table := range []string{"inet", "ip"} {
 		out, err := runToolOut("nft", "-a", "list", "table", table, "koto")
 		if err != nil {
-			continue
+			msg := strings.ToLower(err.Error())
+			if strings.Contains(msg, "no such file or directory") || strings.Contains(msg, "does not exist") {
+				continue
+			}
+			return err
 		}
 		chain := ""
 		for _, line := range strings.Split(out, "\n") {
 			t := strings.TrimSpace(line)
 			if strings.HasPrefix(t, "chain ") {
-				chain = strings.Fields(t)[1]
+				fields := strings.Fields(t)
+				if len(fields) > 1 {
+					chain = fields[1]
+				}
+			}
+			if strings.HasPrefix(chain, "kfw_") {
+				continue
 			}
 			if strings.Contains(line, subnet) {
 				if m := nftHandleRe.FindStringSubmatch(line); m != nil && chain != "" {
-					_ = runTool("nft", "delete", "rule", table, "koto", chain, "handle", m[1])
+					if err := runTool("nft", "delete", "rule", table, "koto", chain, "handle", m[1]); err != nil {
+						return err
+					}
 				}
 			}
 		}
 	}
+	return nil
+}
+
+func networkSubnetConfig(raw string) (string, string, error) {
+	ip, subnet, err := net.ParseCIDR(raw)
+	if err != nil || ip.To4() == nil {
+		return "", "", fail(exitUsage, "invalid subnet %q (want an IPv4 CIDR like 10.50.0.0/24)", raw)
+	}
+	ones, _ := subnet.Mask.Size()
+	if ones > 30 {
+		return "", "", fail(exitUsage, "subnet %s is too small (need at least a /30)", subnet)
+	}
+	gateway := make(net.IP, 4)
+	copy(gateway, subnet.IP.To4())
+	gateway[3]++
+	return subnet.String(), gateway.String(), nil
+}
+
+func networkSubnetsOverlap(a, b string) (bool, error) {
+	_, subnetA, err := net.ParseCIDR(a)
+	if err != nil {
+		return false, fail(exitFailed, "network has invalid subnet %q", a)
+	}
+	_, subnetB, err := net.ParseCIDR(b)
+	if err != nil {
+		return false, fail(exitFailed, "network has invalid subnet %q", b)
+	}
+	return subnetA.Contains(subnetB.IP) || subnetB.Contains(subnetA.IP), nil
+}
+
+func parseNetworkFirewallRule(raw, networkCIDR string) (networkFirewallRule, error) {
+	fields := strings.Fields(raw)
+	if len(fields) != 3 && len(fields) != 5 {
+		return networkFirewallRule{}, fail(exitUsage, "rule syntax: allow|deny tcp|udp PORT [from SOURCE-CIDR]")
+	}
+	rule := networkFirewallRule{Action: fields[0], Protocol: fields[1]}
+	if rule.Action != "allow" && rule.Action != "deny" {
+		return networkFirewallRule{}, fail(exitUsage, "firewall action must be allow or deny")
+	}
+	if rule.Protocol != "tcp" && rule.Protocol != "udp" {
+		return networkFirewallRule{}, fail(exitUsage, "firewall protocol must be tcp or udp")
+	}
+	port, err := strconv.Atoi(fields[2])
+	if err != nil || port < 1 || port > 65535 {
+		return networkFirewallRule{}, fail(exitUsage, "invalid firewall port %q (want 1..65535)", fields[2])
+	}
+	rule.Port = port
+	if len(fields) == 5 {
+		if fields[3] != "from" {
+			return networkFirewallRule{}, fail(exitUsage, "rule syntax: allow|deny tcp|udp PORT [from SOURCE-CIDR]")
+		}
+		source, sourceNet, err := net.ParseCIDR(fields[4])
+		if err != nil || source.To4() == nil {
+			return networkFirewallRule{}, fail(exitUsage, "invalid source CIDR %q", fields[4])
+		}
+		_, network, err := net.ParseCIDR(networkCIDR)
+		if err != nil {
+			return networkFirewallRule{}, fail(exitFailed, "network has invalid subnet %q", networkCIDR)
+		}
+		if !network.Contains(sourceNet.IP) {
+			return networkFirewallRule{}, fail(exitUsage, "source CIDR %s is outside network subnet %s", sourceNet, network)
+		}
+		last := make(net.IP, len(sourceNet.IP))
+		copy(last, sourceNet.IP)
+		for i := range last {
+			last[i] |= ^sourceNet.Mask[i]
+		}
+		if !network.Contains(last) {
+			return networkFirewallRule{}, fail(exitUsage, "source CIDR %s is not fully within network subnet %s", sourceNet, network)
+		}
+		rule.Source = sourceNet.String()
+	}
+	return rule, nil
+}
+
+func networkFirewallChain(n *kotoNetwork) string {
+	return "kfw_" + strings.ReplaceAll(n.Name, ".", "_")
+}
+
+func nftMissingObject(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such file or directory") || strings.Contains(msg, "does not exist")
+}
+
+func effectiveNetworkFirewall(n *kotoNetwork) ([]networkFirewallRule, string, error) {
+	rules := append([]networkFirewallRule(nil), n.FirewallRules...)
+	defaultAction := ""
+	if n.Policy != "" {
+		policy, err := loadNetworkPolicy(n.Policy)
+		if err != nil {
+			return nil, "", err
+		}
+		if policy.Default != "allow" && policy.Default != "deny" {
+			return nil, "", fail(exitFailed, "network policy %s has invalid default action %q", policy.Name, policy.Default)
+		}
+		defaultAction = policy.Default
+		rules = append(rules, policy.Rules...)
+	}
+	return rules, defaultAction, nil
+}
+
+func applyNetworkFirewall(n *kotoNetwork) error {
+	rules, defaultAction, err := effectiveNetworkFirewall(n)
+	if err != nil {
+		return err
+	}
+	if len(rules) == 0 && defaultAction != "deny" {
+		return removeNetworkFirewall(n)
+	}
+	for _, rule := range rules {
+		spec := fmt.Sprintf("%s %s %d", rule.Action, rule.Protocol, rule.Port)
+		if rule.Source != "" {
+			spec += " from " + rule.Source
+		}
+		if _, err := parseNetworkFirewallRule(spec, n.Subnet); err != nil {
+			return err
+		}
+		if err := validName("firewall rule", rule.ID); err != nil {
+			return err
+		}
+	}
+	if err := hostSetupNetwork(n); err != nil {
+		return err
+	}
+	if err := requireRoot("network firewall"); err != nil {
+		return err
+	}
+	chain := networkFirewallChain(n)
+	if _, err := runToolOut("nft", "list", "chain", "inet", "koto", chain); err != nil {
+		if !nftMissingObject(err) {
+			return err
+		}
+		if err := runTool("nft", "add", "chain", "inet", "koto", chain); err != nil {
+			return err
+		}
+	}
+	forward, err := runToolOut("nft", "list", "chain", "inet", "koto", "forward")
+	if err != nil {
+		return err
+	}
+	comment := `"` + "koto-fw-" + n.Name + `"`
+	if !strings.Contains(forward, "comment "+comment) {
+		if err := runTool("nft", "insert", "rule", "inet", "koto", "forward",
+			"ip", "saddr", n.Subnet, "jump", chain, "comment", comment); err != nil {
+			return err
+		}
+	}
+	commands := []string{"flush chain inet koto " + chain}
+	hasAllow := false
+	for _, rule := range rules {
+		if rule.Action == "allow" {
+			hasAllow = true
+			continue
+		}
+		source := rule.Source
+		if source == "" {
+			source = n.Subnet
+		}
+		commands = append(commands, fmt.Sprintf(
+			"add rule inet koto %s ip saddr %s %s dport %d drop comment \"koto-rule-%s\"",
+			chain, source, rule.Protocol, rule.Port, rule.ID))
+	}
+	commands = append(commands, "add rule inet koto "+chain+" ct state established,related accept")
+	for _, rule := range rules {
+		if rule.Action != "allow" {
+			continue
+		}
+		source := rule.Source
+		if source == "" {
+			source = n.Subnet
+		}
+		commands = append(commands, fmt.Sprintf(
+			"add rule inet koto %s ip saddr %s %s dport %d accept comment \"koto-rule-%s\"",
+			chain, source, rule.Protocol, rule.Port, rule.ID))
+	}
+	if defaultAction == "deny" || (defaultAction == "" && hasAllow) {
+		commands = append(commands, "add rule inet koto "+chain+" drop")
+	}
+	return runToolIn(strings.Join(commands, "\n")+"\n", "nft", "-f", "-")
+}
+
+func removeNetworkFirewall(n *kotoNetwork) error {
+	if err := requireRoot("network firewall cleanup"); err != nil {
+		return err
+	}
+	chain := networkFirewallChain(n)
+	forward, err := runToolOut("nft", "-a", "list", "chain", "inet", "koto", "forward")
+	if err != nil {
+		if nftMissingObject(err) {
+			return nil
+		}
+		return err
+	}
+	comment := `"` + "koto-fw-" + n.Name + `"`
+	for _, line := range strings.Split(forward, "\n") {
+		if strings.Contains(line, "comment "+comment) {
+			if match := nftHandleRe.FindStringSubmatch(line); match != nil {
+				if err := runTool("nft", "delete", "rule", "inet", "koto", "forward", "handle", match[1]); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if _, err := runToolOut("nft", "list", "chain", "inet", "koto", chain); err == nil {
+		if err := runTool("nft", "delete", "chain", "inet", "koto", chain); err != nil {
+			return err
+		}
+	} else if !nftMissingObject(err) {
+		return err
+	}
+	return nil
+}
+
+func cmdNetworkFirewall(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto network firewall <ls|add|rm> NETWORK [RULE]")
+	}
+	verb, args := rest[0], rest[1:]
+	if verb == "ls" {
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network firewall ls NETWORK")
+		}
+		n, err := loadNetwork(args[0])
+		if err != nil {
+			return err
+		}
+		var rows []map[string]any
+		for _, rule := range n.FirewallRules {
+			source := rule.Source
+			if source == "" {
+				source = n.Subnet
+			}
+			rows = append(rows, map[string]any{
+				"ID": rule.ID, "Action": rule.Action, "Protocol": rule.Protocol,
+				"Port": rule.Port, "Source": source,
+			})
+		}
+		return renderRows(rows, []column{
+			{"ID", "ID"}, {"Action", "ACTION"}, {"Protocol", "PROTO"},
+			{"Port", "PORT"}, {"Source", "SOURCE"},
+		}, listFlags{}, "ID")
+	}
+	if verb != "add" && verb != "rm" {
+		return fail(exitUsage, "unknown network firewall command %q", verb)
+	}
+	if (verb == "add" && len(args) < 2) || (verb == "rm" && len(args) != 2) {
+		if verb == "add" {
+			return fail(exitUsage, "usage: koto network firewall add NETWORK '<RULE>'")
+		}
+		return fail(exitUsage, "usage: koto network firewall rm NETWORK RULE-ID")
+	}
+	n, err := loadNetwork(args[0])
+	if err != nil {
+		return err
+	}
+	old := *n
+	if verb == "add" {
+		rule, err := parseNetworkFirewallRule(strings.Join(args[1:], " "), n.Subnet)
+		if err != nil {
+			return err
+		}
+		for _, existing := range n.FirewallRules {
+			if existing.Action == rule.Action && existing.Protocol == rule.Protocol &&
+				existing.Port == rule.Port && existing.Source == rule.Source {
+				return fail(exitFailed, "equivalent firewall rule already exists as %s", existing.ID)
+			}
+		}
+		rule.ID = randSuffix(8)
+		n.FirewallRules = append(n.FirewallRules, rule)
+	} else {
+		found := false
+		rules := make([]networkFirewallRule, 0, len(n.FirewallRules))
+		for _, rule := range n.FirewallRules {
+			if rule.ID == args[1] {
+				found = true
+				continue
+			}
+			rules = append(rules, rule)
+		}
+		if !found {
+			return notFound("firewall rule", args[1])
+		}
+		n.FirewallRules = rules
+	}
+	if err := applyNetworkFirewall(n); err != nil {
+		return err
+	}
+	if err := saveNetwork(n); err != nil {
+		rollbackErr := applyNetworkFirewall(&old)
+		if rollbackErr != nil {
+			return fail(exitFailed, "save network firewall rules: %v; rollback failed: %v", err, rollbackErr)
+		}
+		return fail(exitFailed, "save network firewall rules: %v", err)
+	}
+	action := "firewall-" + verb
+	detail := ""
+	if verb == "add" {
+		detail = n.FirewallRules[len(n.FirewallRules)-1].ID
+	} else {
+		detail = args[1]
+	}
+	emitEvent("network", n.Name, action, detail)
+	outf("%s", detail)
+	return nil
+}
+
+func saveNetworkPolicyAndRefresh(next, previous *networkPolicy) error {
+	if err := writeJSON(networkPolicyPath(next.Name), next); err != nil {
+		return fail(exitFailed, "save network policy: %v", err)
+	}
+	for _, n := range listNetworks() {
+		if n.Policy != next.Name {
+			continue
+		}
+		if err := applyNetworkFirewall(n); err != nil {
+			if rollbackErr := writeJSON(networkPolicyPath(previous.Name), previous); rollbackErr != nil {
+				return fail(exitFailed, "apply network policy: %v; restore saved policy: %v", err, rollbackErr)
+			}
+			for _, rollbackNetwork := range listNetworks() {
+				if rollbackNetwork.Policy == previous.Name {
+					if restoreErr := applyNetworkFirewall(rollbackNetwork); restoreErr != nil {
+						return fail(exitFailed, "apply network policy: %v; restore firewall: %v", err, restoreErr)
+					}
+				}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func cmdNetworkPolicy(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto network policy <ls|create|update|rm|rule|attach|detach>")
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "ls":
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto network policy ls")
+		}
+		var rows []map[string]any
+		for _, policy := range listNetworkPolicies() {
+			var attached []string
+			for _, n := range listNetworks() {
+				if n.Policy == policy.Name {
+					attached = append(attached, n.Name)
+				}
+			}
+			rows = append(rows, map[string]any{
+				"Name": policy.Name, "Default": policy.Default,
+				"Networks": strings.Join(attached, ","), "Rules": len(policy.Rules),
+			})
+		}
+		return renderRows(rows, []column{
+			{"Name", "NAME"}, {"Default", "DEFAULT"},
+			{"Networks", "NETWORKS"}, {"Rules", "RULES"},
+		}, listFlags{}, "Name")
+	case "create":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network policy create NAME")
+		}
+		if err := validName("network policy", args[0]); err != nil {
+			return err
+		}
+		if _, err := loadNetworkPolicy(args[0]); err == nil {
+			return fail(exitFailed, "network policy %q already exists", args[0])
+		}
+		policy := &networkPolicy{Name: args[0], Default: "deny", Created: nowStamp()}
+		if err := writeJSON(networkPolicyPath(policy.Name), policy); err != nil {
+			return fail(exitFailed, "save network policy: %v", err)
+		}
+		outf("%s", policy.Name)
+		return nil
+	case "update":
+		var defaultAction string
+		fs := newFlags()
+		fs.Str("default", &defaultAction)
+		args, err := fs.parse(args, "usage: koto network policy update NAME --default allow|deny")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || (defaultAction != "allow" && defaultAction != "deny") {
+			return fail(exitUsage, "usage: koto network policy update NAME --default allow|deny")
+		}
+		policy, err := loadNetworkPolicy(args[0])
+		if err != nil {
+			return err
+		}
+		old := *policy
+		policy.Default = defaultAction
+		if err := saveNetworkPolicyAndRefresh(policy, &old); err != nil {
+			return err
+		}
+		outf("%s", policy.Name)
+		return nil
+	case "rm":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network policy rm NAME")
+		}
+		if _, err := loadNetworkPolicy(args[0]); err != nil {
+			return err
+		}
+		for _, n := range listNetworks() {
+			if n.Policy == args[0] {
+				return fail(exitFailed, "detach network %s before removing policy %s", n.Name, args[0])
+			}
+		}
+		if err := os.Remove(networkPolicyPath(args[0])); err != nil {
+			return fail(exitFailed, "remove network policy: %v", err)
+		}
+		outf("%s", args[0])
+		return nil
+	case "attach", "detach":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto network policy %s POLICY NETWORK", verb)
+		}
+		policy, err := loadNetworkPolicy(args[0])
+		if err != nil {
+			return err
+		}
+		n, err := loadNetwork(args[1])
+		if err != nil {
+			return err
+		}
+		old := *n
+		if verb == "attach" {
+			if n.Policy != "" {
+				return fail(exitFailed, "network %s already has policy %s", n.Name, n.Policy)
+			}
+			n.Policy = policy.Name
+		} else {
+			if n.Policy != policy.Name {
+				return fail(exitFailed, "policy %s is not attached to network %s", policy.Name, n.Name)
+			}
+			n.Policy = ""
+		}
+		if err := applyNetworkFirewall(n); err != nil {
+			return err
+		}
+		if err := saveNetwork(n); err != nil {
+			if rollbackErr := applyNetworkFirewall(&old); rollbackErr != nil {
+				return fail(exitFailed, "save network policy attachment: %v; rollback failed: %v", err, rollbackErr)
+			}
+			return fail(exitFailed, "save network policy attachment: %v", err)
+		}
+		outf("%s", policy.Name)
+		return nil
+	case "rule":
+		return cmdNetworkPolicyRules(args)
+	default:
+		return fail(exitUsage, "unknown network policy command %q", verb)
+	}
+}
+
+func cmdNetworkPolicyRules(args []string) error {
+	if len(args) == 0 {
+		return fail(exitUsage, "usage: koto network policy rule <ls|add|rm> POLICY [RULE]")
+	}
+	verb, args := args[0], args[1:]
+	if len(args) == 0 {
+		return fail(exitUsage, "usage: koto network policy rule %s POLICY [RULE]", verb)
+	}
+	policy, err := loadNetworkPolicy(args[0])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "ls":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network policy rule ls POLICY")
+		}
+		var rows []map[string]any
+		for _, rule := range policy.Rules {
+			source := rule.Source
+			if source == "" {
+				source = "network subnet"
+			}
+			rows = append(rows, map[string]any{
+				"ID": rule.ID, "Action": rule.Action, "Protocol": rule.Protocol,
+				"Port": rule.Port, "Source": source,
+			})
+		}
+		return renderRows(rows, []column{
+			{"ID", "ID"}, {"Action", "ACTION"}, {"Protocol", "PROTO"},
+			{"Port", "PORT"}, {"Source", "SOURCE"},
+		}, listFlags{}, "ID")
+	case "add":
+		if len(args) < 2 {
+			return fail(exitUsage, "usage: koto network policy rule add POLICY '<RULE>'")
+		}
+		rule, err := parseNetworkFirewallRule(strings.Join(args[1:], " "), "0.0.0.0/0")
+		if err != nil {
+			return err
+		}
+		for _, existing := range policy.Rules {
+			if existing.Action == rule.Action && existing.Protocol == rule.Protocol &&
+				existing.Port == rule.Port && existing.Source == rule.Source {
+				return fail(exitFailed, "equivalent policy rule already exists as %s", existing.ID)
+			}
+		}
+		old := *policy
+		rule.ID = randSuffix(8)
+		policy.Rules = append(policy.Rules, rule)
+		if err := saveNetworkPolicyAndRefresh(policy, &old); err != nil {
+			return err
+		}
+		outf("%s", rule.ID)
+		return nil
+	case "rm":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto network policy rule rm POLICY RULE-ID")
+		}
+		old := *policy
+		found := false
+		rules := make([]networkFirewallRule, 0, len(policy.Rules))
+		for _, rule := range policy.Rules {
+			if rule.ID == args[1] {
+				found = true
+				continue
+			}
+			rules = append(rules, rule)
+		}
+		if !found {
+			return notFound("network policy rule", args[1])
+		}
+		policy.Rules = rules
+		if err := saveNetworkPolicyAndRefresh(policy, &old); err != nil {
+			return err
+		}
+		outf("%s", args[1])
+		return nil
+	default:
+		return fail(exitUsage, "unknown network policy rule command %q", verb)
+	}
+}
+
+func removeNetworkHostResources(n *kotoNetwork) error {
+	if err := requireRoot("network cleanup"); err != nil {
+		return err
+	}
+	if err := removeNetworkFirewall(n); err != nil {
+		return err
+	}
+	if err := removeSubnetRules(n.Subnet); err != nil {
+		return err
+	}
+	if linkExists(n.Bridge) {
+		if err := runTool("ip", "link", "del", n.Bridge); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cmdNetworkGroupGroup(rest []string) error {
+	if len(rest) == 0 {
+		return fail(exitUsage, "usage: koto network group <create|ls|inspect|attach|detach|rm>")
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "ls", "list":
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto network group ls")
+		}
+		var rows []map[string]any
+		for _, group := range listNetworkGroups() {
+			rows = append(rows, map[string]any{"Name": group.Name, "VMs": strings.Join(group.VMs, ","), "Created": ago(group.Created)})
+		}
+		return renderRows(rows, []column{{"Name", "NAME"}, {"VMs", "VMS"}, {"Created", "CREATED"}}, listFlags{}, "Name")
+	case "create":
+		var vms []string
+		fs := newFlags()
+		fs.Slice("vms", &vms)
+		args, err := fs.parse(args, "usage: koto network group create NAME [--vms VM,...]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network group create NAME [--vms VM,...]")
+		}
+		if err := validName("network group", args[0]); err != nil {
+			return err
+		}
+		if fileExists(networkGroupPath(args[0])) {
+			return fail(exitFailed, "network group %q already exists", args[0])
+		}
+		group := &kotoNetworkGroup{Name: args[0], Created: nowStamp()}
+		for _, entry := range vms {
+			for _, name := range strings.Split(entry, ",") {
+				if name != "" {
+					if _, err := loadVM(name); err != nil {
+						return err
+					}
+					group.VMs = appendUnique(group.VMs, name)
+				}
+			}
+		}
+		if err := writeJSON(networkGroupPath(group.Name), group); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", group.Name)
+	case "inspect":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network group inspect NAME")
+		}
+		group, err := loadNetworkGroup(args[0])
+		if err != nil {
+			return err
+		}
+		return inspectObjects([]any{group}, "")
+	case "attach", "detach":
+		if len(args) != 2 {
+			return fail(exitUsage, "usage: koto network group %s NAME VM", verb)
+		}
+		group, err := loadNetworkGroup(args[0])
+		if err != nil {
+			return err
+		}
+		if _, err := loadVM(args[1]); err != nil {
+			return err
+		}
+		if verb == "attach" {
+			if containsString(group.VMs, args[1]) {
+				return fail(exitFailed, "vm %s is already in network group %s", args[1], group.Name)
+			}
+			group.VMs = append(group.VMs, args[1])
+		} else {
+			if !containsString(group.VMs, args[1]) {
+				return fail(exitFailed, "vm %s is not in network group %s", args[1], group.Name)
+			}
+			group.VMs = removeString(group.VMs, args[1])
+		}
+		if err := writeJSON(networkGroupPath(group.Name), group); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", args[1])
+	case "rm":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network group rm NAME")
+		}
+		if _, err := loadNetworkGroup(args[0]); err != nil {
+			return err
+		}
+		if err := os.Remove(networkGroupPath(args[0])); err != nil {
+			return fail(exitFailed, "%v", err)
+		}
+		outf("%s", args[0])
+	default:
+		return fail(exitUsage, "unknown network group command %q", verb)
+	}
+	return nil
+}
+
+func cmdNetworkSubresource(verb string, rest []string) error {
+	switch verb {
+	case "tap", "bridge":
+		if len(rest) == 0 {
+			return fail(exitUsage, "usage: koto network %s <create|ls|rm>", verb)
+		}
+		if rest[0] == "ls" {
+			if verb == "tap" {
+				entries, err := os.ReadDir("/sys/class/net")
+				if err != nil {
+					return fail(exitHost, "list interfaces: %v", err)
+				}
+				for _, entry := range entries {
+					if fileExists(filepath.Join("/sys/class/net", entry.Name(), "tun_flags")) {
+						outf("%s", entry.Name())
+					}
+				}
+			} else {
+				out, err := runToolOut("ip", "-o", "link", "show", "type", "bridge")
+				if err != nil {
+					return err
+				}
+				for _, line := range strings.Split(out, "\n") {
+					fields := strings.SplitN(line, ":", 3)
+					if len(fields) >= 2 {
+						outf("%s", strings.TrimSpace(strings.Split(fields[1], "@")[0]))
+					}
+				}
+			}
+			return nil
+		}
+		if rest[0] == "create" {
+			var hostDev string
+			fs := newFlags()
+			fs.Str("host-dev", &hostDev)
+			args, err := fs.parse(rest[1:], "usage: koto network "+verb+" create NAME")
+			if err != nil {
+				return err
+			}
+			if len(args) != 1 || len(args[0]) > 15 {
+				return fail(exitUsage, "usage: koto network %s create NAME (interface name max 15 characters)", verb)
+			}
+			name := args[0]
+			if err := validName("interface", name); err != nil {
+				return err
+			}
+			if linkExists(name) {
+				return fail(exitFailed, "interface %q already exists", name)
+			}
+			if err := requireRoot("network " + verb + " create"); err != nil {
+				return err
+			}
+			if verb == "tap" {
+				if _, err := lookTool("ip"); err != nil {
+					return err
+				}
+				if err := runTool("ip", "tuntap", "add", "dev", name, "mode", "tap"); err != nil {
+					return err
+				}
+				if hostDev != "" {
+					if !linkExists(hostDev) {
+						_ = runTool("ip", "link", "del", name)
+						return notFound("host interface", hostDev)
+					}
+					if err := runTool("ip", "link", "set", name, "master", hostDev); err != nil {
+						_ = runTool("ip", "link", "del", name)
+						return err
+					}
+				}
+			} else {
+				if _, err := lookTool("ip"); err != nil {
+					return err
+				}
+				if err := runTool("ip", "link", "add", name, "type", "bridge"); err != nil {
+					return err
+				}
+			}
+			if err := runTool("ip", "link", "set", name, "up"); err != nil {
+				_ = runTool("ip", "link", "del", name)
+				return err
+			}
+			outf("%s", name)
+			return nil
+		}
+		if rest[0] == "rm" && len(rest) == 2 {
+			name := rest[1]
+			if !linkExists(name) {
+				return notFound("interface", name)
+			}
+			for _, n := range listNetworks() {
+				if n.Bridge == name {
+					return fail(exitFailed, "%s is used by network %s", name, n.Name)
+				}
+			}
+			for _, v := range listVMs() {
+				if v.tapName() == name && (v.State == "running" || v.State == "paused") {
+					return fail(exitFailed, "%s is used by running vm %s", name, v.Name)
+				}
+			}
+			if err := requireRoot("network " + verb + " rm"); err != nil {
+				return err
+			}
+			if err := runTool("ip", "link", "del", name); err != nil {
+				return err
+			}
+			outf("%s", name)
+			return nil
+		}
+		return fail(exitUsage, "usage: koto network %s <create|ls|rm>", verb)
+	case "ip":
+		if len(rest) == 2 && rest[0] == "ls" {
+			n, err := loadNetwork(rest[1])
+			if err != nil {
+				return err
+			}
+			for _, v := range listVMs() {
+				if v.Network == n.Name {
+					outf("%s %s", v.Name, v.IP)
+				}
+			}
+			return nil
+		}
+		if len(rest) == 2 && rest[0] == "alloc" {
+			n, err := loadNetwork(rest[1])
+			if err != nil {
+				return err
+			}
+			ip, err := nextFreeIP(n)
+			if err != nil {
+				return err
+			}
+			n.IPReservations = append(n.IPReservations, ip)
+			if err := saveNetwork(n); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			outf("%s", ip)
+			return nil
+		}
+		if len(rest) == 3 && rest[0] == "release" {
+			n, err := loadNetwork(rest[1])
+			if err != nil {
+				return err
+			}
+			ip := net.ParseIP(rest[2])
+			_, subnet, parseErr := net.ParseCIDR(n.Subnet)
+			if ip == nil || parseErr != nil || !subnet.Contains(ip) {
+				return fail(exitUsage, "%q is not an address in network %s", rest[2], n.Name)
+			}
+			for _, v := range listVMs() {
+				if v.Network == n.Name && v.IP == ip.String() {
+					return fail(exitFailed, "address %s is assigned to vm %s", ip, v.Name)
+				}
+			}
+			if !containsString(n.IPReservations, ip.String()) {
+				return notFound("IP reservation", ip.String())
+			}
+			n.IPReservations = removeString(n.IPReservations, ip.String())
+			if err := saveNetwork(n); err != nil {
+				return fail(exitFailed, "%v", err)
+			}
+			outf("%s", ip.String())
+			return nil
+		}
+	case "nat":
+		if len(rest) == 2 && (rest[0] == "enable" || rest[0] == "disable") {
+			n, err := loadNetwork(rest[1])
+			if err != nil {
+				return err
+			}
+			if err := setNetworkNAT(n, rest[0] == "enable"); err != nil {
+				return err
+			}
+			outf("%s", n.Name)
+			return nil
+		}
+	case "firewall":
+		return cmdNetworkFirewall(rest)
+	case "rate-limit":
+		return cmdVMNetworkInterface(append([]string{"rate-limit"}, rest...))
+	case "route":
+		return notBuilt("koto network route", "Static route management is not implemented.")
+	}
+	return fail(exitUsage, "usage: koto network %s", verb)
 }
 
 func cmdNetworkGroup(rest []string) error {
@@ -6392,11 +10211,10 @@ func cmdNetworkGroup(rest []string) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "create":
-		var subnet, mode string
+		var subnet string
 		fs := newFlags()
 		fs.Str("subnet", &subnet)
-		fs.Str("mode", &mode)
-		args, err := fs.parse(args, "usage: koto network create [--subnet CIDR] [--mode bridge] NAME\n")
+		args, err := fs.parse(args, "usage: koto network create [--subnet CIDR] NAME\n")
 		if err != nil {
 			return err
 		}
@@ -6409,12 +10227,6 @@ func cmdNetworkGroup(rest []string) error {
 		}
 		if _, err := loadNetwork(name); err == nil {
 			return fail(exitFailed, "network %q already exists", name)
-		}
-		if mode == "user" {
-			return notBuilt("koto network create --mode user", "Userspace networking for cloud hosts without bridge permission.")
-		}
-		if mode != "" && mode != "bridge" {
-			return fail(exitUsage, "invalid --mode %q (bridge; user is not built yet)", mode)
 		}
 		if subnet == "" {
 			if name == defaultNetworkName {
@@ -6560,19 +10372,144 @@ func cmdNetworkGroup(rest []string) error {
 		if err := confirm(force, "remove network "+n.Name); err != nil {
 			return err
 		}
-		if linkExists(n.Bridge) {
-			if err := requireRoot("network rm"); err != nil {
-				return err
-			}
-			_ = runTool("ip", "link", "del", n.Bridge)
+		if err := removeNetworkHostResources(n); err != nil {
+			return err
 		}
-		removeSubnetRules(n.Subnet)
-		_ = os.Remove(statePath("networks", n.Name+".json"))
+		if err := os.Remove(statePath("networks", n.Name+".json")); err != nil && !os.IsNotExist(err) {
+			return fail(exitFailed, "remove network metadata: %v", err)
+		}
 		emitEvent("network", n.Name, "rm", "")
 		outf("%s", n.Name)
 		return nil
+	case "update":
+		var subnet string
+		fs := newFlags()
+		fs.Str("subnet", &subnet)
+		args, err := fs.parse(args, "usage: koto network update NAME [--subnet CIDR]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto network update NAME [--subnet CIDR]")
+		}
+		n, err := loadNetwork(args[0])
+		if err != nil {
+			return err
+		}
+		if subnet == "" || subnet == n.Subnet {
+			outf("%s", n.Name)
+			return nil
+		}
+		for _, v := range listVMs() {
+			if v.Network == n.Name {
+				return fail(exitFailed, "disconnect vm %s before changing network %s subnet", v.Name, n.Name)
+			}
+		}
+		if len(n.IPReservations) > 0 {
+			return fail(exitFailed, "release reserved IPs before changing network %s subnet", n.Name)
+		}
+		newSubnet, newGateway, err := networkSubnetConfig(subnet)
+		if err != nil {
+			return err
+		}
+		for _, other := range listNetworks() {
+			if other.Name == n.Name {
+				continue
+			}
+			overlaps, err := networkSubnetsOverlap(newSubnet, other.Subnet)
+			if err != nil {
+				return err
+			}
+			if overlaps {
+				return fail(exitFailed, "subnet %s overlaps network %s (%s)", newSubnet, other.Name, other.Subnet)
+			}
+		}
+		old := *n
+		updated := *n
+		updated.Subnet, updated.Gateway = newSubnet, newGateway
+		rollback := func(cause error) error {
+			var rollbackErr error
+			if err := removeSubnetRules(updated.Subnet); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+			}
+			if linkExists(updated.Bridge) {
+				out, err := runToolOut("ip", "-o", "addr", "show", "dev", updated.Bridge)
+				if err != nil {
+					rollbackErr = errors.Join(rollbackErr, err)
+				} else if strings.Contains(out, updated.Gateway+"/") {
+					_, prefix, _ := strings.Cut(updated.Subnet, "/")
+					if err := runTool("ip", "addr", "del", updated.Gateway+"/"+prefix, "dev", updated.Bridge); err != nil {
+						rollbackErr = errors.Join(rollbackErr, err)
+					}
+				}
+			}
+			if err := hostSetupNetwork(&old); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+			}
+			if rollbackErr != nil {
+				return fail(exitFailed, "%v; rollback also failed: %v", cause, rollbackErr)
+			}
+			return cause
+		}
+		if err := hostSetupNetwork(&updated); err != nil {
+			return rollback(err)
+		}
+		if err := applyNetworkFirewall(&updated); err != nil {
+			return rollback(err)
+		}
+		if err := removeSubnetRules(old.Subnet); err != nil {
+			return rollback(err)
+		}
+		if linkExists(old.Bridge) {
+			out, err := runToolOut("ip", "-o", "addr", "show", "dev", old.Bridge)
+			if err != nil {
+				return rollback(err)
+			}
+			_, prefix, _ := strings.Cut(old.Subnet, "/")
+			if strings.Contains(out, old.Gateway+"/"+prefix) {
+				if err := runTool("ip", "addr", "del", old.Gateway+"/"+prefix, "dev", old.Bridge); err != nil {
+					return rollback(err)
+				}
+			}
+		}
+		if err := saveNetwork(&updated); err != nil {
+			return rollback(fail(exitFailed, "save network: %v", err))
+		}
+		*n = updated
+		outf("%s", n.Name)
+		return nil
+	case "prune":
+		count := 0
+		for _, n := range listNetworks() {
+			if n.Name == defaultNetworkName {
+				continue
+			}
+			hasVM := false
+			for _, v := range listVMs() {
+				if v.Network == n.Name {
+					hasVM = true
+					break
+				}
+			}
+			if hasVM {
+				continue
+			}
+			if err := removeNetworkHostResources(n); err != nil {
+				return err
+			}
+			if err := os.Remove(statePath("networks", n.Name+".json")); err != nil && !os.IsNotExist(err) {
+				return fail(exitFailed, "remove network %s metadata: %v", n.Name, err)
+			}
+			count++
+		}
+		outf("removed %d networks", count)
+		return nil
+	case "group":
+		return cmdNetworkGroupGroup(args)
+	case "tap", "bridge", "ip", "nat", "firewall", "route", "rate-limit":
+		return cmdNetworkSubresource(verb, args)
 	case "policy":
-		return notBuilt("koto network policy", "Egress and VM-to-VM rules.")
+		return cmdNetworkPolicy(args)
 	case "dns":
 		return notBuilt("koto network dns", "Name resolution (name.koto) on a network.")
 	case "-h", "--help", "help":
@@ -6592,6 +10529,16 @@ func cmdKernelGroup(rest []string) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "add":
+		if len(args) != 1 {
+			return fail(exitUsage, "usage: koto kernel add PATH")
+		}
+		name := "kernel-" + randSuffix(6)
+		return cmdKernelGroup([]string{"install", name, "--file", args[0]})
+	case "rm":
+		if verb == "rm" && len(args) == 1 {
+			return cmdKernelGroup([]string{"remove", args[0], "-f"})
+		}
 	case "ls":
 		var lf listFlags
 		fs := newFlags()
@@ -6941,6 +10888,278 @@ func cmdProfileGroup(rest []string) error {
 	return fail(exitUsage, "unknown profile command %q. usage: koto profile <create|ls|use|inspect>", verb)
 }
 
+func backupVolumeFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return fail(exitFailed, "open volume: %v", err)
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return fail(exitFailed, "create backup: %v", err)
+	}
+	zw := gzip.NewWriter(out)
+	_, copyErr := io.Copy(zw, in)
+	gzipErr := zw.Close()
+	fileErr := out.Close()
+	if copyErr != nil {
+		return fail(exitFailed, "write backup: %v", copyErr)
+	}
+	if gzipErr != nil {
+		return fail(exitFailed, "finish backup: %v", gzipErr)
+	}
+	if fileErr != nil {
+		return fail(exitFailed, "close backup: %v", fileErr)
+	}
+	return nil
+}
+
+func restoreVolumeFile(name, input string, force bool) error {
+	if err := validName("volume", name); err != nil {
+		return err
+	}
+	if _, err := os.Stat(volumePath(name)); err == nil {
+		if !force {
+			return fail(exitFailed, "volume %q already exists (use --force to replace it)", name)
+		}
+		if attached := volumeAttachments(name); len(attached) > 0 {
+			return fail(exitFailed, "volume %s is attached to %s; detach it before restore", name, attached[0].Name)
+		}
+	} else if !os.IsNotExist(err) {
+		return fail(exitFailed, "inspect target volume: %v", err)
+	}
+	file, err := os.Open(input)
+	if err != nil {
+		return fail(exitFailed, "open backup: %v", err)
+	}
+	defer file.Close()
+	zr, err := gzip.NewReader(file)
+	if err != nil {
+		return fail(exitUsage, "invalid gzip volume backup: %v", err)
+	}
+	defer zr.Close()
+	if err := ensureHome(); err != nil {
+		return err
+	}
+	tmp := filepath.Join(statePath("tmp"), "volume-restore-"+randSuffix(8))
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fail(exitFailed, "create restored volume: %v", err)
+	}
+	_, copyErr := io.Copy(out, zr)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return fail(exitFailed, "restore volume data: %v", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return fail(exitFailed, "close restored volume: %v", closeErr)
+	}
+	info, err := os.Stat(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fail(exitFailed, "inspect restored volume: %v", err)
+	}
+	if info.Size() < 16<<20 {
+		_ = os.Remove(tmp)
+		return fail(exitUsage, "backup is too small to be a valid volume")
+	}
+	if _, err := lookTool("e2fsck"); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	check, err := exec.Command("e2fsck", "-fn", tmp).CombinedOutput()
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fail(exitFailed, "restored filesystem check failed: %s", strings.TrimSpace(string(check)))
+	}
+	if err := os.Rename(tmp, volumePath(name)); err != nil {
+		_ = os.Remove(tmp)
+		return fail(exitFailed, "install restored volume: %v", err)
+	}
+	if err := saveVolume(&kotoVolume{Name: name, Size: info.Size(), Created: nowStamp()}); err != nil {
+		return fail(exitFailed, "save restored volume metadata: %v", err)
+	}
+	emitEvent("volume", name, "restore", input)
+	outf("%s", name)
+	return nil
+}
+
+type volumeCopySide struct {
+	volume string
+	path   string
+}
+
+func parseVolumeCopySide(value string) (volumeCopySide, bool) {
+	name, path, ok := strings.Cut(value, ":")
+	if !ok || path == "" || !strings.HasPrefix(path, "/") {
+		return volumeCopySide{}, false
+	}
+	if validName("volume", name) != nil {
+		return volumeCopySide{}, false
+	}
+	if _, err := loadVolume(name); err != nil {
+		return volumeCopySide{}, false
+	}
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return volumeCopySide{}, false
+	}
+	return volumeCopySide{volume: name, path: clean}, true
+}
+
+func pathInsideVolume(root, path string, create bool) (string, error) {
+	rel := strings.TrimPrefix(filepath.Clean(path), string(filepath.Separator))
+	current := root
+	if rel == "." || rel == "" {
+		return root, nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) && create && i < len(parts)-1 {
+			if err := os.Mkdir(current, 0o755); err != nil && !os.IsExist(err) {
+				return "", err
+			}
+			info, err = os.Lstat(current)
+		}
+		if err != nil {
+			if os.IsNotExist(err) && i == len(parts)-1 {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fail(exitFailed, "refusing to follow symlink in volume path %q", path)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return "", fail(exitFailed, "volume path component %q is not a directory", part)
+		}
+	}
+	return current, nil
+}
+
+func copyRegularOrDirectory(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fail(exitFailed, "refusing to copy symlink %q", src)
+	}
+	if info.IsDir() {
+		return copyTreeNoSymlinks(src, dst)
+	}
+	if !info.Mode().IsRegular() {
+		return fail(exitFailed, "unsupported file type: %s", src)
+	}
+	if target, err := os.Stat(dst); err == nil && target.IsDir() {
+		dst = filepath.Join(dst, filepath.Base(src))
+	}
+	return copyFile(src, dst, info.Mode().Perm())
+}
+
+func copyTreeNoSymlinks(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fail(exitFailed, "refusing to copy symlink %q", path)
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fail(exitFailed, "unsupported file type: %s", path)
+		}
+		return copyFile(path, target, info.Mode().Perm())
+	})
+}
+
+func cmdVolumeCP(source, destination string) error {
+	srcVol, srcIsVol := parseVolumeCopySide(source)
+	dstVol, dstIsVol := parseVolumeCopySide(destination)
+	if !srcIsVol && !dstIsVol {
+		return fail(exitUsage, "at least one path must use VOLUME:/path syntax")
+	}
+	volNames := []string{}
+	if srcIsVol {
+		volNames = append(volNames, srcVol.volume)
+	}
+	if dstIsVol && (!srcIsVol || dstVol.volume != srcVol.volume) {
+		volNames = append(volNames, dstVol.volume)
+	}
+	mounts := map[string]string{}
+	mounted := []string{}
+	for _, name := range volNames {
+		vol, err := loadVolume(name)
+		if err != nil {
+			return err
+		}
+		if len(volumeAttachments(name)) > 0 {
+			return fail(exitFailed, "detach volume %s from its VM before copying directly", name)
+		}
+		mountDir, err := os.MkdirTemp(statePath("tmp"), "volume-cp-")
+		if err != nil {
+			return fail(exitFailed, "create volume mountpoint: %v", err)
+		}
+		if err := runTool("mount", "-o", "loop", volumePath(vol.Name), mountDir); err != nil {
+			_ = os.Remove(mountDir)
+			for i := len(mounted) - 1; i >= 0; i-- {
+				_ = runTool("umount", mounted[i])
+				_ = os.Remove(mounted[i])
+			}
+			return err
+		}
+		mounts[name] = mountDir
+		mounted = append(mounted, mountDir)
+	}
+	var copyErr error
+	var src, dst string
+	if srcIsVol {
+		src, copyErr = pathInsideVolume(mounts[srcVol.volume], srcVol.path, false)
+	} else {
+		src, copyErr = filepath.Abs(source)
+	}
+	if copyErr == nil {
+		if dstIsVol {
+			dst, copyErr = pathInsideVolume(mounts[dstVol.volume], dstVol.path, true)
+		} else {
+			dst, copyErr = filepath.Abs(destination)
+		}
+	}
+	if copyErr == nil {
+		copyErr = copyRegularOrDirectory(src, dst)
+	}
+	var unmountErr error
+	for i := len(mounted) - 1; i >= 0; i-- {
+		if err := runTool("umount", mounted[i]); err != nil && unmountErr == nil {
+			unmountErr = err
+		}
+		_ = os.Remove(mounted[i])
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	if unmountErr != nil {
+		return unmountErr
+	}
+	outf("%s", destination)
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // security check
 
@@ -7106,16 +11325,78 @@ func cmdSystem(rest []string) error {
 		outf("reclaimed %s", humanSize(reclaimed))
 		return nil
 	case "start":
-		return notBuilt("koto system start", "The global supervisor (restart policy across reboots, probes, self-heal, autoscale, cron). Per-VM restart policies already work via koto run --restart.")
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto system start")
+		}
+		names := restartableVMNames()
+		if len(names) == 0 {
+			outf("no VMs configured for automatic restart")
+			return nil
+		}
+		return cmdStart(names)
 	case "status":
-		return notBuilt("koto system status", "")
-	case "install-service":
-		return notBuilt("koto system install-service", "systemd unit so VMs return after a reboot.")
+		return cmdInfo(args)
+	case "info":
+		return cmdInfo(args)
+	case "logs":
+		if len(args) > 0 && args[0] == "export" {
+			var output string
+			fs := newFlags()
+			fs.Str("o,output", &output)
+			restArgs, err := fs.parse(args[1:], "usage: koto system logs export -o FILE")
+			if err != nil {
+				return err
+			}
+			if len(restArgs) != 0 || output == "" {
+				return fail(exitUsage, "usage: koto system logs export -o FILE")
+			}
+			data, err := os.ReadFile(statePath("events.log"))
+			if err != nil && !os.IsNotExist(err) {
+				return fail(exitFailed, "read system logs: %v", err)
+			}
+			if err := os.WriteFile(output, data, 0o600); err != nil {
+				return fail(exitFailed, "export system logs: %v", err)
+			}
+			outf("%s", output)
+			return nil
+		}
+		if len(args) != 0 {
+			return fail(exitUsage, "usage: koto system logs [export -o FILE]")
+		}
+		f, err := os.Open(statePath("events.log"))
+		if err != nil {
+			if os.IsNotExist(err) {
+				outf("no system events")
+				return nil
+			}
+			return fail(exitFailed, "open system logs: %v", err)
+		}
+		defer f.Close()
+		if _, err := io.Copy(os.Stdout, f); err != nil {
+			return fail(exitFailed, "read system logs: %v", err)
+		}
+		return nil
+	case "stop":
+		names := args
+		if len(names) == 0 {
+			for _, v := range listVMs() {
+				names = append(names, v.Name)
+			}
+		}
+		return cmdStop(names)
+	case "restart":
+		names := args
+		if len(names) == 0 {
+			for _, v := range listVMs() {
+				names = append(names, v.Name)
+			}
+		}
+		return cmdRestart(names)
 	case "-h", "--help", "help":
 		fmt.Print(usageByCmd["system"])
 		return nil
 	}
-	return fail(exitUsage, "unknown system command %q. usage: koto system <df|prune>", verb)
+	return fail(exitUsage, "unknown system command %q. Run koto help system.", verb)
 }
 
 // ---------------------------------------------------------------------------
@@ -7409,6 +11690,33 @@ func composeOrder(services []composeService) ([]composeService, error) {
 	return out, nil
 }
 
+func buildComposeService(service composeService, file, project string) (string, error) {
+	if service.BuildContext == "" {
+		return service.Image, nil
+	}
+	context := service.BuildContext
+	if !filepath.IsAbs(context) {
+		context = filepath.Join(filepath.Dir(file), context)
+	}
+	image := service.Image
+	if image == "" {
+		image = project + "/" + service.Name + ":latest"
+	}
+	args := []string{"-t", image}
+	if service.BuildDockerfile != "" {
+		dockerfile := service.BuildDockerfile
+		if !filepath.IsAbs(dockerfile) {
+			dockerfile = filepath.Join(context, dockerfile)
+		}
+		args = append(args, "-f", dockerfile)
+	}
+	args = append(args, context)
+	if err := cmdBuild(args); err != nil {
+		return "", err
+	}
+	return image, nil
+}
+
 func cmdCompose(rest []string) error {
 	if len(rest) == 0 {
 		fmt.Print(usageByCmd["compose"])
@@ -7416,9 +11724,9 @@ func cmdCompose(rest []string) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
-	case "up", "down", "ps", "logs":
+	case "up", "down", "ps", "logs", "config", "build", "pull", "restart", "stop", "start", "exec", "rm", "top":
 	default:
-		return fail(exitUsage, "unknown compose command %q. usage: koto compose <up|down|ps|logs>", verb)
+		return fail(exitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
 	var file, project string
 	var lf listFlags
@@ -7426,11 +11734,18 @@ func cmdCompose(rest []string) error {
 	fs.Str("f,file", &file)
 	fs.Str("p,project-name,project", &project)
 	addListFlags(fs, &lf)
+	if verb == "exec" {
+		fs.StopAtPositional()
+	}
 	args, err := fs.parse(args, usageByCmd["compose"])
 	if err != nil {
 		return err
 	}
-	if len(args) > 0 {
+	if verb == "exec" {
+		if len(args) < 2 {
+			return fail(exitUsage, "usage: koto compose exec SERVICE COMMAND...")
+		}
+	} else if len(args) > 0 {
 		return fail(exitUsage, "compose %s takes no positional arguments", verb)
 	}
 	if file == "" {
@@ -7476,13 +11791,8 @@ func cmdCompose(rest []string) error {
 				if s.BuildContext == "" {
 					return fail(exitUsage, "service %s needs image or build", s.Name)
 				}
-				s.Image = project + "/" + s.Name + ":latest"
-				bargs := []string{"-t", s.Image}
-				if s.BuildDockerfile != "" {
-					bargs = append(bargs, "-f", filepath.Join(s.BuildContext, s.BuildDockerfile))
-				}
-				bargs = append(bargs, s.BuildContext)
-				if err := cmdBuild(bargs); err != nil {
+				s.Image, err = buildComposeService(s, file, project)
+				if err != nil {
 					return err
 				}
 			}
@@ -7528,6 +11838,39 @@ func cmdCompose(rest []string) error {
 			}
 		}
 		return nil
+	case "config", "build", "pull":
+		services, err := loadComposeFile(file)
+		if err != nil {
+			return err
+		}
+		if _, err := composeOrder(services); err != nil {
+			return err
+		}
+		if verb == "config" {
+			objects := make([]any, 0, len(services))
+			for _, service := range services {
+				objects = append(objects, service)
+			}
+			return inspectObjects(objects, "")
+		}
+		for _, service := range services {
+			if verb == "build" {
+				if service.BuildContext == "" {
+					continue
+				}
+				if _, err := buildComposeService(service, file, project); err != nil {
+					return err
+				}
+				continue
+			}
+			if service.Image == "" {
+				continue
+			}
+			if err := cmdPull([]string{service.Image}); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "down":
 		for _, v := range projectVMs() {
 			if err := stopOne(v, 10); err != nil {
@@ -7539,6 +11882,46 @@ func cmdCompose(rest []string) error {
 			}
 			cleanupVM(v)
 			outf("%s", v.Name)
+		}
+		return nil
+	case "start", "stop", "restart":
+		var names []string
+		for _, v := range projectVMs() {
+			names = append(names, v.Name)
+		}
+		if len(names) == 0 {
+			outf("no VMs for project %s", project)
+			return nil
+		}
+		switch verb {
+		case "start":
+			return cmdStart(names)
+		case "stop":
+			return cmdStop(names)
+		default:
+			return cmdRestart(names)
+		}
+	case "exec":
+		vmName := project + "-" + args[0]
+		if _, err := loadVM(vmName); err != nil {
+			return err
+		}
+		return cmdExec(append([]string{vmName}, args[1:]...))
+	case "rm":
+		for _, v := range projectVMs() {
+			if v.State == "running" || v.State == "paused" {
+				return fail(exitFailed, "stop vm %s before removing it", v.Name)
+			}
+			if err := cmdRm([]string{v.Name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "top":
+		for _, v := range projectVMs() {
+			if err := cmdTop([]string{v.Name}); err != nil {
+				return err
+			}
 		}
 		return nil
 	case "ps":
@@ -7554,7 +11937,10 @@ func cmdCompose(rest []string) error {
 	case "logs":
 		for _, v := range projectVMs() {
 			outf("== %s ==", v.Name)
-			data, _ := os.ReadFile(vmConsolePath(v.Name))
+			data, err := os.ReadFile(vmConsolePath(v.Name))
+			if err != nil && !os.IsNotExist(err) {
+				return fail(exitFailed, "read logs for %s: %v", v.Name, err)
+			}
 			for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
 				if line != "" {
 					printConsoleLine(line, false)

@@ -9,6 +9,14 @@ Runs Firecracker microVMs on one Linux host with KVM.
 - Networks: VM IP addresses, published ports (-p), 127.0.0.1 forwarding
 - Tested with PostgreSQL 16, Redis 7 and nginx (alpine)
 
+## Release scope
+
+This is a **0.1.0 preview**, not a complete implementation of every command in
+the Docker-style v1 release reference. Core single-host VM lifecycle is
+implemented. Remaining reference commands are either routed to a clear
+`exit 2 / not built` response or are state-only or host-level placeholders
+until pinned Firecracker v1.18.0 behavior is verified.
+
 ## Not built yet (exit code 2)
 - koto up / koto down (koto.yml)
 - koto replica and scaling
