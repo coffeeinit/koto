@@ -8,7 +8,8 @@ koto runs Firecracker microVMs on one Linux host. It uses Docker-style commands.
 
 koto is a single binary. It has no cluster and no daemon.
 
-**Status:** 0.1.0 preview.
+**Status:** 0.1.0 preview. The core single-host runtime is implemented, but
+this release does not implement every command in the Docker-style v1 reference.
 
 ## What koto does
 

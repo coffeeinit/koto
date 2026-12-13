@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          VERSION="${RELEASE_TAG#v}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath \
+            -ldflags "-s -w -X main.kotoVersion=${VERSION}" \
+            -o dist/koto .
+          tar -C dist -czf "dist/koto-linux-amd64.tar.gz" koto
+          cd dist
+          sha256sum koto-linux-amd64.tar.gz koto > SHA256SUMS
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 &&
+            gh release edit "${GITHUB_REF_NAME}" \
+              --title "Koto ${GITHUB_REF_NAME}" \
+              --notes-file RELEASE.md ||
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "Koto ${GITHUB_REF_NAME}" \
+              --notes-file RELEASE.md
+
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/koto-linux-amd64.tar.gz \
+            dist/koto \
+            dist/SHA256SUMS \
+            --clobber
