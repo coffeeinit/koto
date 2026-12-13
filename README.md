@@ -1,57 +1,75 @@
-
+<p align="center">
+  <a href="https://github.com/coffeeinit/koto/actions">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/ci/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
+      <img alt="CI status" src="https://shieldcn.dev/github/ci/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
+    </picture>
+  </a>
+  <a href="https://github.com/coffeeinit/koto/releases">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
+      <img alt="Latest release" src="https://shieldcn.dev/github/release/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
+    </picture>
+  </a>
+  <a href="https://github.com/coffeeinit/koto">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
+      <img alt="License" src="https://shieldcn.dev/github/license/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
+    </picture>
+  </a>
+  <a href="https://github.com/coffeeinit/koto/stargazers">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/stars/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
+      <img alt="GitHub stars" src="https://shieldcn.dev/github/stars/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
+    </picture>
+  </a>
+  <a href="https://github.com/coffeeinit/koto/commits/main">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/last-commit/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
+      <img alt="Last commit" src="https://shieldcn.dev/github/last-commit/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
+    </picture>
+  </a>
+</p>
 
 <img width="1660" height="365" alt="koto-banner-dark" src="https://github.com/user-attachments/assets/bb1e6d07-3d16-4c94-ad36-365d6da8de40" />
 
-# koto
+<h3 align="center">Docker-style commands for Firecracker microVMs.<br/>One binary. One Linux host. No daemon.</h3>
 
-koto runs Firecracker microVMs on one Linux host. It uses Docker-style commands.
+<p align="center">
+  <a href="https://coffeeinit.github.io/koto/">Website</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#roadmap">Roadmap</a>
+</p>
 
-koto is a single binary. It has no cluster and no daemon.
+> **Status: 0.1.0 preview.** The core single-host runtime works. Some commands from the v1 reference are not built yet; they exit with code `2` and a clear message. See [Not built yet](#not-built-yet).
 
-**Status:** 0.1.0 preview. The core single-host runtime is implemented, but
-this release does not implement every command in the Docker-style v1 reference.
+## Why koto
 
-## What koto does
+Containers share the host kernel. MicroVMs do not. koto gives you the hardware isolation of [Firecracker](https://github.com/firecracker-microvm/firecracker) with the commands you already know from Docker.
 
-- Runs a VM from an image with one command.
-- Builds an image from a Dockerfile.
-- Stores data on ext4 volumes. The data stays when a VM is removed.
-- Publishes a VM port on the host with `-p`.
-- Gives each VM its own IP address on the `10.44.0.0/16` network.
-- Runs commands inside a VM with `exec`.
+- **Familiar.** `run`, `ps`, `logs`, `exec`, `cp`, `stats`, `volume`, `network`, `build`.
+- **Isolated.** Every workload gets its own kernel, read-only root and virtual disks.
+- **Small.** One static binary. No server process, no cluster, nothing to keep running.
+- **Persistent.** ext4 volumes keep your data when a VM is removed.
 
-## Tested with
+## Quick start
 
-- PostgreSQL 16
-- Redis 7
-- nginx (alpine)
-- Alpine Linux 3.20 (test image)
-
-## Requirements
-
-- Linux with `/dev/kvm`
-- Firecracker v1.18.0
-- An uncompressed x86_64 `vmlinux` kernel (ELF)
-- `iproute2`, `nftables`, `e2fsprogs`
-- `skopeo`, `umoci`, `squashfs-tools`
-- `buildah` (only for `koto build`)
-
-Check your host with:
+**1. Check your host**
 
 ```bash
 sudo koto doctor
 ```
 
-## Install
-
-Build the binary. It must be static, because it also runs as PID 1 inside each VM.
+**2. Build and install** (the binary must be static: it also runs as PID 1 inside each VM)
 
 ```bash
 CGO_ENABLED=0 go build -o koto .
 sudo install -m 0755 koto /usr/local/bin/koto
 ```
 
-## Set up the kernel
+**3. Install a kernel**
 
 ```bash
 sudo koto kernel install default --file ./vmlinux --version 6.1
@@ -59,21 +77,42 @@ sudo koto kernel use default
 sudo koto kernel verify default
 ```
 
-## First run
+**4. Run your first microVM**
 
 ```bash
 sudo koto os pull alpine:3.20
 sudo koto run --rm os/alpine:3.20 echo "hello from a microVM"
 ```
 
-## Run a server
+## Requirements
+
+| Need | Details |
+|---|---|
+| Host | Linux with `/dev/kvm`, x86_64 |
+| Firecracker | v1.18.0 |
+| Kernel | Uncompressed x86_64 `vmlinux` (ELF) |
+| Networking and disks | `iproute2`, `nftables`, `e2fsprogs` |
+| Images | `skopeo`, `umoci`, `squashfs-tools` |
+| Builds | `buildah` (only for `koto build`) |
+
+Tested with PostgreSQL 16, Redis 7, nginx (alpine) and Alpine Linux 3.20.
+
+## Guides
+
+<details>
+<summary><b>Run a server</b></summary>
 
 ```bash
 sudo koto run -d --name web --memory 128 -p 8080:80 nginx:alpine
 curl http://127.0.0.1:8080/
+sudo koto exec web nginx -v
+sudo koto logs web
 ```
 
-## Build an image from a Dockerfile
+</details>
+
+<details>
+<summary><b>Build an image from a Dockerfile</b></summary>
 
 Write the full image name in `FROM`:
 
@@ -87,7 +126,10 @@ Then build it:
 sudo koto build -t redis:7 ./myimage
 ```
 
-## Volumes
+</details>
+
+<details>
+<summary><b>Keep data with volumes</b></summary>
 
 ```bash
 sudo koto volume create --size 1g pgdata
@@ -98,7 +140,9 @@ sudo koto run -d --name db --memory 512 \
   -p 5432:5432 pg:16
 ```
 
-Some databases refuse a data folder that holds `lost+found`. Use a subfolder with `-e`.
+Some databases refuse a data folder that holds `lost+found`. Point `PGDATA` at a subfolder with `-e`, as above.
+
+</details>
 
 ## Commands
 
@@ -118,7 +162,7 @@ Some databases refuse a data folder that holds `lost+found`. Use a subfolder wit
 
 ### Not built yet
 
-These commands exit with code 2 and a message:
+These commands exit with code `2` and a message:
 
 - `init`, `convert`, `up`, `down`
 - `replica`, `deploy`, `rollout`
@@ -131,18 +175,28 @@ These commands exit with code 2 and a message:
 - Health probes (`--liveness`, `--readiness`, `--startup`)
 - Network mode `user`
 
-## Exit codes
+## How it works
 
-| Code | Meaning |
-|---|---|
-| 0 | ok |
-| 1 | failed |
-| 2 | usage error, or not built yet |
-| 3 | not found |
-| 4 | host problem |
-| 5 | build failed |
+```text
+ host                                    microVM (Firecracker)
++-------------------------+             +--------------------------------+
+| koto  (CLI, no daemon)  |   vsock     | /koto-init  (PID 1)            |
+|   images, volumes, nets |<----------->|   mounts disks, runs command   |
+|   state in KOTO_HOME    |   port 5000 |   agent: exec, cp, stats       |
++-------------------------+             +--------------------------------+
+        |                                  |  vda  read-only squashfs root
+        |  10.44.0.0/16 bridge, nftables   |  vdb  config disk
+        +----------------------------------+  vdc+ ext4 volumes
+```
 
-## Environment
+- The root file system is a read-only squashfs image.
+- Writable data lives on ext4 volumes. Each volume is a separate disk for the VM.
+- A small config disk gives the VM its command, user, environment and mounts.
+- `/koto-init` runs as PID 1. It mounts the disks, starts a vsock agent on port 5000 and runs your command.
+- `exec`, `cp` and `stats` talk to that agent.
+- Each VM gets its own IP on `10.44.0.0/16`. `-p host:guest` publishes a port on the host.
+
+## Configuration
 
 | Variable | Meaning |
 |---|---|
@@ -151,14 +205,14 @@ These commands exit with code 2 and a message:
 | `KOTO_TOKEN` | Registry token |
 | `KOTO_REGISTRY` | Default registry host |
 
-## How it works
-
-- The root file system is a read-only squashfs image.
-- Writable data is on ext4 volumes. Each volume is a separate disk for the VM.
-- A small config disk gives the VM its command, user, environment, and mounts.
-- `/koto-init` runs as PID 1 inside the VM. It mounts the disks, starts a vsock agent on port 5000, and runs your command.
-- `exec`, `cp`, and `stats` use the vsock agent.
-- State files are in `KOTO_HOME`.
+| Exit code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | failed |
+| 2 | usage error, or not built yet |
+| 3 | not found |
+| 4 | host problem |
+| 5 | build failed |
 
 ## Known issues
 
@@ -179,6 +233,16 @@ These commands exit with code 2 and a message:
 | 0.6.0 | Jobs, cron, autoscale |
 | 1.0.0 | Every command in the reference works, tests, code split into packages |
 
+## Docs
+
+- [Docker-style command list (v1)](koto-cli-docker-v1-release.md)
+- [Kubernetes-style command list (v2)](koto-cli-kubernetes-v2-release.md)
+- [Release notes](RELEASE.md)
+
+## Contributing
+
+Issues and pull requests are welcome. Run `go test ./...` before you open a PR, and run `sudo koto doctor` first if you hit a host problem.
+
 ## License
 
-Add a license before a public release.
+MIT 
