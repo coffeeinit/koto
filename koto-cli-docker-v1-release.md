@@ -8,7 +8,7 @@ Scope: microVM lifecycle, images, builds, networks, volumes, Firecracker configu
 
 1. A VM is one Firecracker microVM. All VM objects are under `koto vm`.
 2. Koto keeps the Firecracker API name for each object. Example: `machine-config`, `boot-source`, `network-interface`, `hotplug-memory`, `balloon`, `mmds`, `vsock`, `instance-info`.
-3. There is no `koto machine` group. Appendix H lists each old name and its new name.
+3. There is no `koto machine` group. Historical command-name mappings are in `docs/future-cli-notes.md`.
 4. Command lines hold command words and arguments only. Flags are listed in Appendix I.
 5. An alias calls one canonical command. Section 26 lists the aliases.
 6. `[agent]` means the command needs the guest agent. `[verify]` means the command depends on the pinned Firecracker release. Appendix J lists these tags.
@@ -125,7 +125,6 @@ koto vm cp <source> <destination>
 koto vm attach <name>
 koto vm console <name>
 koto vm debug <name>
-koto vm migrate <name>
 koto vm network ls <name>
 koto vm network add <name> <network>
 koto vm network remove <name> <network>
@@ -210,6 +209,11 @@ koto network policy ls
 koto network policy create <name>
 koto network policy update <name>
 koto network policy rm <name>
+koto network policy rule ls <name>
+koto network policy rule add <name> <rule>
+koto network policy rule rm <name> <rule-id>
+koto network policy attach <policy> <network>
+koto network policy detach <policy> <network>
 koto network dns
 koto network route ls
 koto network route add
@@ -508,6 +512,22 @@ koto vm network-interface rate-limit set <vm> <iface-id>
 koto vm network-interface rate-limit rm <vm> <iface-id>
 ```
 
+Rate-limit `set` accepts `--rx-bw` and `--tx-bw` in bytes per second (for
+example, `--rx-bw 2m`). At least one direction is required; changing one
+direction leaves the other unchanged. The equivalent `koto network rate-limit
+set <vm> <iface-id>` command accepts the same flags.
+
+Firewall rules use `allow|deny tcp|udp PORT [from SOURCE-CIDR]` and filter VM
+egress. The source CIDR defaults to the network subnet and must be contained
+within it. Deny rules take precedence; if any allow rule exists, unmatched new
+egress is denied. Established traffic is retained unless it matches a deny rule.
+
+Network policies are named egress rulesets. New policies default to deny and
+accept rules in the same syntax as firewall rules. Attach at most one policy to
+a network. `policy update` selects the default egress action; `policy rule add`
+and `policy rule rm` edit the ruleset, and changes are applied to attached
+networks immediately.
+
 ## 32. Drives, cache, I/O engine, and rate limits
 
 ```text
@@ -613,48 +633,6 @@ koto preset rm <name>
 | `cpu-template-helper` tool | `koto cpu-template *` | Added |
 | Jailer CLI flags | `koto jailer config set *` | Added |
 
-## Appendix G: Alias and duplicate rules (version 2)
-
-| Rule | Result |
-|---|---|
-| `koto logs`, `koto top`, `koto stats`, and `koto doctor` each appear once | Section 20 and 2 hold the canonical or alias form. Duplicates removed. |
-| `koto scale` (generic) | Calls the resource's own scale command. |
-| `koto vm env *` | Writes metadata. Does not use the guest agent. |
-| `koto vm shutdown` | Uses the guest agent when present. Falls back to `koto vm reboot` or `halt` behaviour when no agent exists. |
-
-## Appendix H: Old name to new name
-
-| Old name (v2) | New name (v3) |
-|---|---|
-| `koto machine inspect / info / metadata` | `koto vm instance-info / koto vm mmds show` |
-| `koto machine cpu, memory, cpu set, memory set` | `koto vm machine-config show / set` |
-| `koto machine smt, dirty-pages, huge-pages set` | `koto vm machine-config set (flags)` |
-| `koto machine patch` | `koto vm machine-config patch` |
-| `koto machine boot, boot set` | `koto vm boot-source show / set` |
-| `koto machine cpu-template set, cpu-config` | `koto vm cpu-config show / set` |
-| `koto machine memory-hotplug` | `koto vm hotplug-memory show / set` |
-| `koto machine balloon, balloon set, balloon hinting, reporting` | `koto vm balloon show / set / hinting / reporting` |
-| `koto machine entropy inspect / set` | `koto vm entropy show / set` |
-| `koto machine serial inspect / set` | `koto vm serial show / set` |
-| `koto machine logger set` | `koto vm logger set` |
-| `koto machine config show / diff / export / apply / validate` | `koto vm config show / diff / export / apply / validate` |
-| `koto machine vm-config show` | `koto vm config show` |
-| `koto machine api raw` | `koto vm api raw` |
-| `koto machine mmds config show / set` | `koto vm mmds config show / set` |
-| `koto machine action` | `koto vm action` |
-| `koto machine snapshot-type set` | `koto snapshot create (flag --type)` |
-| `koto machine version` | `koto firecracker version` |
-| `koto drive *` | `koto vm drive *` |
-| `koto network iface *` | `koto vm network-interface *` |
-| `koto vsock *` | `koto vm vsock *` |
-| `koto mmds *` | `koto vm mmds *` |
-| `koto vm log-level set` | `koto vm logger set` |
-| `koto vm memory-hotplug *` | `koto vm hotplug-memory *` |
-| `koto vm balloon stats` | `koto vm balloon statistics` |
-| `koto vm vsock inspect` | `koto vm vsock show` |
-| `koto vm entropy inspect` | `koto vm entropy show` |
-| `koto vm device ls` | `removed (not a Firecracker object)` |
-
 ## Appendix I: Flags
 
 Flags are not commands. Each row shows the command and its flags. Values are shown in the command text, not here.
@@ -669,6 +647,7 @@ Flags are not commands. Each row shows the command and its flags. Values are sho
 | `koto jailer config set` | `--exec-file` |
 | `koto metrics firecracker <vm>` | `--flush` |
 | `koto network group create <name>` | `--vms` |
+| `koto network policy update <name>` | `--default allow|deny` |
 | `koto network tap create <name>` | `--host-dev` |
 | `koto preset create <name>` | `--cpus`, `--memory`, `--rootfs-format` |
 | `koto system logs export` | `-o` |
@@ -693,7 +672,6 @@ Flags are not commands. Each row shows the command and its flags. Values are sho
 | `koto vm machine-config set <vm>` | `--vcpus` |
 | `koto vm metrics <name>` | `--interval`, `--watch` |
 | `koto vm metrics export <name>` | `-o` |
-| `koto vm migrate <name>` | `--to` |
 | `koto vm mmds config set <vm>` | `--ipv4`, `--version` |
 | `koto vm mmds set <name>` | `-f` |
 | `koto vm mmds set <vm>` | `-f` |
