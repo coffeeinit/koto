@@ -1,7 +1,11 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +27,45 @@ func TestParseSize(t *testing.T) {
 		if _, err := parseSize(bad); err == nil {
 			t.Errorf("parseSize(%q) should fail", bad)
 		}
+	}
+}
+
+func TestNetworkRateLimiterPayload(t *testing.T) {
+	payload, err := networkRateLimiterPayload("eth0", "2m", "1024", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload["iface_id"] != "eth0" {
+		t.Fatalf("iface_id = %v, want eth0", payload["iface_id"])
+	}
+	rx := payload["rx_rate_limiter"].(map[string]any)["bandwidth"].(map[string]any)
+	tx := payload["tx_rate_limiter"].(map[string]any)["bandwidth"].(map[string]any)
+	if rx["size"] != int64(2<<20) || rx["refill_time"] != 1000 {
+		t.Fatalf("unexpected RX bandwidth bucket: %+v", rx)
+	}
+	if tx["size"] != int64(1024) || tx["refill_time"] != 1000 {
+		t.Fatalf("unexpected TX bandwidth bucket: %+v", tx)
+	}
+
+	removed, err := networkRateLimiterPayload("eth0", "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, direction := range []string{"rx", "tx"} {
+		limiter := removed[direction+"_rate_limiter"].(map[string]any)
+		for _, bucketName := range []string{"bandwidth", "ops"} {
+			bucket := limiter[bucketName].(map[string]any)
+			if bucket["size"] != 0 || bucket["refill_time"] != 0 {
+				t.Fatalf("unexpected removal bucket %s/%s: %+v", direction, bucketName, bucket)
+			}
+		}
+	}
+
+	if _, err := networkRateLimiterPayload("eth0", "0", "", false); err == nil {
+		t.Fatal("zero bandwidth should be rejected")
+	}
+	if _, err := networkRateLimiterPayload("eth0", "", "", false); err == nil {
+		t.Fatal("missing bandwidth should be rejected")
 	}
 }
 
@@ -66,6 +109,206 @@ func TestValidName(t *testing.T) {
 		if err := validName("vm", bad); err == nil {
 			t.Errorf("%q should be invalid", bad)
 		}
+	}
+}
+
+func TestVMVsockPathFor(t *testing.T) {
+	vm := &kotoVM{Name: "web"}
+	if got, want := vmVsockPathFor(vm), vmVsockPath("web"); got != want {
+		t.Fatalf("default vsock path = %q, want %q", got, want)
+	}
+	vm.VsockPath = "/run/koto/web-vsock.sock"
+	if got := vmVsockPathFor(vm); got != vm.VsockPath {
+		t.Fatalf("custom vsock path = %q, want %q", got, vm.VsockPath)
+	}
+}
+
+func TestPortCommands(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	vm := &kotoVM{
+		Name: "web",
+		Ports: []portMap{
+			{Host: 8080, Guest: 80, Proto: "tcp"},
+			{Host: 8080, Guest: 80, Proto: "udp"},
+		},
+	}
+	if err := saveVM(vm); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := findPort("8080"); err == nil {
+		t.Fatal("port ID without protocol should be ambiguous")
+	}
+	if _, port, _, err := findPort("8080/tcp"); err != nil || port.Guest != 80 {
+		t.Fatalf("find TCP port = %+v, %v", port, err)
+	}
+	if err := cmdPortGroup([]string{"update", "8080/tcp", "8081:81/tcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdPortGroup([]string{"rm", "8080/udp"}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := loadVM("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Ports) != 1 || updated.Ports[0].Host != 8081 || updated.Ports[0].Guest != 81 || updated.Ports[0].Proto != "tcp" {
+		t.Fatalf("ports after update/rm = %+v", updated.Ports)
+	}
+}
+
+func TestNetworkSubnetConfig(t *testing.T) {
+	subnet, gateway, err := networkSubnetConfig("10.50.0.0/24")
+	if err != nil || subnet != "10.50.0.0/24" || gateway != "10.50.0.1" {
+		t.Fatalf("networkSubnetConfig = %q, %q, %v", subnet, gateway, err)
+	}
+	for _, invalid := range []string{"not-a-cidr", "10.0.0.0/31", "2001:db8::/64"} {
+		if _, _, err := networkSubnetConfig(invalid); err == nil {
+			t.Errorf("networkSubnetConfig(%q) should fail", invalid)
+		}
+	}
+}
+
+func TestNetworkSubnetsOverlap(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"10.50.0.0/16", "10.50.2.0/24", true},
+		{"10.50.0.0/24", "10.51.0.0/24", false},
+	}
+	for _, tt := range tests {
+		got, err := networkSubnetsOverlap(tt.a, tt.b)
+		if err != nil || got != tt.want {
+			t.Errorf("networkSubnetsOverlap(%q, %q) = %t, %v; want %t", tt.a, tt.b, got, err, tt.want)
+		}
+	}
+}
+
+func TestParseNetworkFirewallRule(t *testing.T) {
+	rule, err := parseNetworkFirewallRule("allow tcp 443", "10.44.0.0/16")
+	if err != nil || rule.Action != "allow" || rule.Protocol != "tcp" || rule.Port != 443 || rule.Source != "" {
+		t.Fatalf("default-source rule = %+v, %v", rule, err)
+	}
+	rule, err = parseNetworkFirewallRule("deny udp 53 from 10.44.2.5/32", "10.44.0.0/16")
+	if err != nil || rule.Source != "10.44.2.5/32" {
+		t.Fatalf("source-specific rule = %+v, %v", rule, err)
+	}
+	for _, invalid := range []string{
+		"permit tcp 443",
+		"allow icmp 443",
+		"allow tcp 0",
+		"allow udp 53 from 10.45.0.0/16",
+		"allow tcp 443 from 10.44.0.0/15",
+	} {
+		if _, err := parseNetworkFirewallRule(invalid, "10.44.0.0/16"); err == nil {
+			t.Errorf("parseNetworkFirewallRule(%q) should fail", invalid)
+		}
+	}
+}
+
+func TestNetworkPolicyCommands(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	if err := cmdNetworkPolicy([]string{"create", "web-egress"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdNetworkPolicy([]string{"rule", "add", "web-egress", "allow tcp 443"}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := loadNetworkPolicy("web-egress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Default != "deny" || len(policy.Rules) != 1 || policy.Rules[0].Port != 443 {
+		t.Fatalf("created policy = %+v", policy)
+	}
+	if err := cmdNetworkPolicy([]string{"update", "web-egress", "--default", "allow"}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err = loadNetworkPolicy("web-egress")
+	if err != nil || policy.Default != "allow" {
+		t.Fatalf("updated policy = %+v, %v", policy, err)
+	}
+	if err := cmdNetworkPolicy([]string{"rule", "rm", "web-egress", policy.Rules[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	policy, err = loadNetworkPolicy("web-egress")
+	if err != nil || len(policy.Rules) != 0 {
+		t.Fatalf("policy after rule removal = %+v, %v", policy, err)
+	}
+	if err := cmdNetworkPolicy([]string{"rm", "web-egress"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRestartableVMNames(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	for _, vm := range []*kotoVM{
+		{Name: "always", State: "exited", Restart: "always"},
+		{Name: "on-failure", State: "exited", Restart: "on-failure"},
+		{Name: "manual-stop", State: "exited", Restart: "always", StopRequested: true},
+		{Name: "disabled", State: "exited", Restart: "no"},
+		{Name: "running", State: "running", Restart: "always", PID: os.Getpid()},
+	} {
+		if err := saveVM(vm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := restartableVMNames()
+	if len(got) != 2 || got[0] != "always" || got[1] != "on-failure" {
+		t.Fatalf("restartableVMNames() = %v", got)
+	}
+}
+
+func TestImportSnapshotArchive(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	vm := &kotoVM{Name: "web", State: "exited", Image: "web:v1", CPUs: 2, MemoryMiB: 512}
+	if err := saveVM(vm); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := json.Marshal(snapshotMeta{VM: "web", Label: "before-release", Image: "web:v1", CPUs: 2, MemoryMiB: 512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "snapshot.tar")
+	out, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(out)
+	for name, data := range map[string][]byte{
+		"snapshot.json": meta,
+		"vmstate":       []byte("vm-state"),
+		"mem":           []byte("memory"),
+	} {
+		if err := tarAddBytes(tw, name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := importSnapshotArchive(file); err != nil {
+		t.Fatal(err)
+	}
+	imported := vmSnapDir("web", "before-release")
+	for _, name := range []string{"snapshot.json", "vmstate", "mem"} {
+		if !fileExists(filepath.Join(imported, name)) {
+			t.Errorf("imported snapshot is missing %s", name)
+		}
+	}
+}
+
+func TestComposeConfigAlias(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "compose.yml")
+	content := []byte("services:\n  web:\n    image: nginx:latest\n")
+	if err := os.WriteFile(file, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdCompose([]string{"config", "-f", file}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -422,5 +665,70 @@ func TestSplitCPSide(t *testing.T) {
 	_, _, g = splitCPSide("./index.html")
 	if g {
 		t.Error("host side misdetected")
+	}
+}
+
+func TestVMRootfsSet(t *testing.T) {
+	oldHome := os.Getenv("KOTO_HOME")
+	if err := os.Setenv("KOTO_HOME", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if oldHome == "" {
+			_ = os.Unsetenv("KOTO_HOME")
+		} else {
+			_ = os.Setenv("KOTO_HOME", oldHome)
+		}
+	})
+	if err := ensureHome(); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveImage(&kotoImage{Name: "alpine", Tag: "latest", ID: "alpine-id"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vmDir("web"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveVM(&kotoVM{Name: "web", State: "created", Image: "old:latest"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdVMRootfs([]string{"set", "web", "alpine:latest"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadVM("web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Image != "alpine:latest" {
+		t.Fatalf("image = %q; want alpine:latest", got.Image)
+	}
+}
+
+func TestBackupVolumeFile(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "volume.ext4")
+	data := bytes.Repeat([]byte("volume-data"), 1024)
+	if err := os.WriteFile(src, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "volume.ext4.gz")
+	if err := backupVolumeFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatal("backup contents differ from source volume")
 	}
 }
