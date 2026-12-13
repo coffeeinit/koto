@@ -4105,7 +4105,23 @@ func tarDir(w io.Writer, srcDir string) error {
 }
 
 func extractTar(r io.Reader, dest string) error {
-	tr := tar.NewReader(r)
+	br := bufio.NewReader(r)
+	magic, _ := br.Peek(4)
+	var tr *tar.Reader
+	switch {
+	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b: // gzip
+		gz, err := gzip.NewReader(br)
+		if err != nil {
+			return fail(exitFailed, "gzip: %v", err)
+		}
+		defer gz.Close()
+		tr = tar.NewReader(gz)
+	case len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 &&
+		magic[2] == 0x2f && magic[3] == 0xfd: // zstd
+		return fail(exitFailed, "zstd tarball not supported here; decompress it first")
+	default:
+		tr = tar.NewReader(br)
+	}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -5189,8 +5205,10 @@ func cmdPull(rest []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := lookTool("skopeo"); err != nil {
-		return err
+	for _, tool := range []string{"skopeo", "umoci"} {
+		if _, err := lookTool(tool); err != nil {
+			return err
+		}
 	}
 	if err := ensureHome(); err != nil {
 		return err
@@ -5201,6 +5219,7 @@ func cmdPull(rest []string) error {
 	}
 	defer os.RemoveAll(tmp)
 	outf("pulling %s", ref.String())
+
 	sargs := []string{"copy"}
 	if u, t, ok := registryCreds(ref.Registry); ok {
 		sargs = append(sargs, "--src-creds", u+":"+t)
@@ -5209,59 +5228,142 @@ func cmdPull(rest []string) error {
 	if err := runTool("skopeo", sargs...); err != nil {
 		return err
 	}
-	var index struct {
-		Manifests []struct {
-			Digest string `json:"digest"`
-		} `json:"manifests"`
+
+	// umoci handles gzip/zstd layers, whiteouts and multi-layer ordering.
+	// extractTar was failing here because Docker Hub layers are gzipped.
+	bundle := filepath.Join(tmp, "bundle")
+	if err := runTool("umoci", "unpack", "--image", tmp+":pull", bundle); err != nil {
+		return err
 	}
-	if err := readJSON(filepath.Join(tmp, "index.json"), &index); err != nil || len(index.Manifests) == 0 {
-		return fail(exitFailed, "pulled layout has no manifest")
-	}
-	var manifest struct {
-		Layers []struct {
-			Digest string `json:"digest"`
-		} `json:"layers"`
-	}
-	if err := readJSON(ociBlob(tmp, index.Manifests[0].Digest), &manifest); err != nil || len(manifest.Layers) == 0 {
-		return fail(exitFailed, "pulled manifest has no layers (is this a koto image?)")
-	}
-	unpack := filepath.Join(tmp, "unpack")
-	if err := os.MkdirAll(unpack, 0o700); err != nil {
-		return fail(exitFailed, "%v", err)
-	}
-	lf, err := os.Open(ociBlob(tmp, manifest.Layers[0].Digest))
+
+	img, err := imageFromBundle(ref, bundle)
 	if err != nil {
-		return fail(exitFailed, "%v", err)
+		return err
 	}
-	defer lf.Close()
-	if err := extractTar(lf, unpack); err != nil {
-		return fail(exitFailed, "unpack: %v", err)
-	}
-	var img kotoImage
-	if err := readJSON(filepath.Join(unpack, "image.json"), &img); err != nil {
-		return fail(exitFailed, "pulled image has no image.json (is this a koto image?)")
-	}
-	digest, err := sha256File(filepath.Join(unpack, "rootfs.squashfs"))
+
+	digest, err := sha256File(img.rootfs())
 	if err != nil {
 		return fail(exitFailed, "verify: %v", err)
 	}
-	if digest != img.Digest {
-		return fail(exitFailed, "digest mismatch: rootfs is %s, recorded %s", digest, img.Digest)
+	img.Digest = digest
+	if st, err := os.Stat(img.rootfs()); err == nil {
+		img.Size = st.Size()
 	}
-	img.Name, img.Registry, img.Tag = ref.Repo, ref.Registry, ref.Tag
+	if err := saveImage(img); err != nil {
+		return fail(exitFailed, "%v", err)
+	}
+	emitEvent("image", img.ref().String(), "pull", "digest "+shortDigest(digest))
+	outf("%s  %s…  %s", img.ref().String(), shortDigest(digest), humanSize(img.Size))
+	return nil
+}
+
+// imageFromBundle turns an unpacked OCI image into a koto image.
+//
+// Two cases, decided by looking at what umoci produced in bundle/rootfs:
+//
+//  1. koto-native image (produced by koto push): the layer contained
+//     image.json + rootfs.squashfs. Use those as-is.
+//  2. Standard OCI/Docker image (docker.io/alpine etc.): bundle/rootfs
+//     is a full rootfs. Synthesize a koto image record from
+//     bundle/config.json, inject /koto-init, and pack the rootfs into
+//     squashfs (zstd), same as the build pipeline does.
+func imageFromBundle(ref imageRef, bundle string) (*kotoImage, error) {
+	rootfs := filepath.Join(bundle, "rootfs")
+	kotoJSON := filepath.Join(rootfs, "image.json")
+	kotoRootfs := filepath.Join(rootfs, "rootfs.squashfs")
+
+	img := &kotoImage{
+		Name:     ref.Repo,
+		Registry: ref.Registry,
+		Tag:      ref.Tag,
+		Created:  nowStamp(),
+	}
+
+	// Case 1: koto-native image.
+	if fileExists(kotoJSON) && fileExists(kotoRootfs) {
+		if err := readJSON(kotoJSON, img); err != nil {
+			return nil, fail(exitFailed, "pulled image has a bad image.json: %v", err)
+		}
+		recorded := img.Digest
+		actual, err := sha256File(kotoRootfs)
+		if err != nil {
+			return nil, fail(exitFailed, "verify: %v", err)
+		}
+		if recorded != "" && recorded != actual {
+			return nil, fail(exitFailed, "digest mismatch: rootfs is %s, recorded %s", actual, recorded)
+		}
+		img.Name, img.Registry, img.Tag = ref.Repo, ref.Registry, ref.Tag
+		img.Digest = actual
+
+		_ = os.RemoveAll(img.dir())
+		if err := os.MkdirAll(img.dir(), 0o700); err != nil {
+			return nil, fail(exitFailed, "%v", err)
+		}
+		if err := copyFile(kotoRootfs, img.rootfs(), 0o600); err != nil {
+			return nil, fail(exitFailed, "%v", err)
+		}
+		return img, nil
+	}
+
+	// Case 2: standard OCI/Docker image.
+	if !fileExists(filepath.Join(rootfs, "bin")) &&
+		!fileExists(filepath.Join(rootfs, "usr")) {
+		return nil, fail(exitFailed, "pulled image has no recognizable rootfs (no bin/ or usr/ inside)")
+	}
+	if _, err := lookTool("mksquashfs"); err != nil {
+		return nil, err
+	}
+
+	var ociCfg struct {
+		Config struct {
+			Env          []string            `json:"Env"`
+			Entrypoint   []string            `json:"Entrypoint"`
+			Cmd          []string            `json:"Cmd"`
+			WorkingDir   string              `json:"WorkingDir"`
+			User         string              `json:"User"`
+			Labels       map[string]string   `json:"Labels"`
+			ExposedPorts map[string]struct{} `json:"ExposedPorts"`
+			StopSignal   string              `json:"StopSignal"`
+		} `json:"config"`
+	}
+	_ = readJSON(filepath.Join(bundle, "config.json"), &ociCfg)
+
+	img.Config = imageConfig{
+		Env:        ociCfg.Config.Env,
+		Entrypoint: ociCfg.Config.Entrypoint,
+		Cmd:        ociCfg.Config.Cmd,
+		User:       ociCfg.Config.User,
+		WorkingDir: ociCfg.Config.WorkingDir,
+		Labels:     ociCfg.Config.Labels,
+		StopSignal: ociCfg.Config.StopSignal,
+	}
+	for p := range ociCfg.Config.ExposedPorts {
+		img.Config.Exposed = append(img.Config.Exposed, p)
+	}
+	sort.Strings(img.Config.Exposed)
+
 	_ = os.RemoveAll(img.dir())
 	if err := os.MkdirAll(img.dir(), 0o700); err != nil {
-		return fail(exitFailed, "%v", err)
+		return nil, fail(exitFailed, "%v", err)
 	}
-	if err := copyFile(filepath.Join(unpack, "rootfs.squashfs"), img.rootfs(), 0o600); err != nil {
-		return fail(exitFailed, "%v", err)
+
+	// Guest needs /koto-init at the rootfs so it can boot as PID 1.
+	if err := copyFile(selfPath(), filepath.Join(rootfs, "koto-init"), 0o755); err != nil {
+		return nil, fail(exitFailed, "install koto-init: %v", err)
 	}
-	if err := saveImage(&img); err != nil {
-		return fail(exitFailed, "%v", err)
+
+	tmpSq := filepath.Join(bundle, "rootfs.squashfs.tmp")
+	if err := runTool("mksquashfs", rootfs, tmpSq,
+		"-comp", "zstd", "-noappend", "-no-progress"); err != nil {
+		return nil, err
 	}
-	emitEvent("image", img.ref().String(), "pull", "digest verified")
-	outf("%s  %s…  %s", img.ref().String(), shortDigest(img.Digest), humanSize(img.Size))
-	return nil
+	if err := os.Rename(tmpSq, img.rootfs()); err != nil {
+		// tmp and state paths may be on different filesystems.
+		if err := copyFile(tmpSq, img.rootfs(), 0o600); err != nil {
+			return nil, fail(exitFailed, "%v", err)
+		}
+	}
+	return img, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -5512,7 +5614,11 @@ func cmdRun(rest []string, start bool) error {
 	if err != nil {
 		return err
 	}
-	command := mergeCommand(img, args[1:])
+	userCmd := args[1:]
+	if len(userCmd) > 0 && userCmd[0] == "--" {
+		userCmd = userCmd[1:]
+	}
+	command := mergeCommand(img, userCmd)
 	if len(command) == 0 {
 		return fail(exitUsage, "no command: the image has no CMD/ENTRYPOINT and no COMMAND was given")
 	}
@@ -5606,7 +5712,7 @@ func cmdRun(rest []string, start bool) error {
 	v := &kotoVM{
 		Name: name, Hostname: hostname, Image: img.ref().String(),
 		State: "created", CPUs: cpus, MemoryMiB: memMiB,
-		Env: mergeEnv(img.Config.Env, env), Command: args[1:],
+		Env: mergeEnv(img.Config.Env, env), Command: command,
 		Labels: labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
 		Network: network, Restart: restart, AutoRemove: autoRemove,
 		CreatedAt: nowStamp(), MAC: macFor(name),
@@ -5691,6 +5797,24 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
+func waitVMState(name, want string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		v, err := loadVM(name)
+		if err != nil {
+			return err
+		}
+		if v.State == want {
+			return nil
+		}
+		if v.State == "exited" {
+			return fail(exitFailed, "vm %s exited before reaching %s (see: koto logs %s)", name, want, name)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fail(exitFailed, "vm %s did not reach %s within %s", name, want, timeout)
+}
+
 // ---------------------------------------------------------------------------
 // start / stop / restart / kill / pause / unpause / wait / rm / rename
 
@@ -5711,6 +5835,9 @@ func cmdStart(rest []string) error {
 			return fail(exitFailed, "vm %s is already running", name)
 		}
 		if err := startVM(v, false); err != nil {
+			return err
+		}
+		if err := waitVMState(name, "running", 10*time.Second); err != nil {
 			return err
 		}
 		outf("%s", name)
@@ -7091,7 +7218,14 @@ func cmdExec(rest []string) error {
 	if err != nil {
 		return err
 	}
-	code, err := agentExec(v, args[1:], envs, workdir)
+	command := args[1:]
+	if len(command) > 0 && command[0] == "--" {
+		command = command[1:]
+	}
+	if len(command) == 0 {
+		return fail(exitUsage, "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...")
+	}
+	code, err := agentExec(v, command, envs, workdir)
 	if err != nil {
 		return err
 	}
