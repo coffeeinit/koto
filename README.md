@@ -1,3 +1,7 @@
+
+
+<img width="1660" height="365" alt="koto-banner-dark" src="https://github.com/user-attachments/assets/bb1e6d07-3d16-4c94-ad36-365d6da8de40" />
+
 # koto
 
 koto runs Firecracker microVMs on one Linux host. It uses Docker-style commands.
