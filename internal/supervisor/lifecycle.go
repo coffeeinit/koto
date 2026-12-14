@@ -1,0 +1,275 @@
+package supervisor
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/yourorg/koto/internal/cli"
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/fc"
+	"github.com/yourorg/koto/internal/guestagent"
+	"github.com/yourorg/koto/internal/image"
+	"github.com/yourorg/koto/internal/state"
+	"github.com/yourorg/koto/internal/util"
+	"github.com/yourorg/koto/internal/vm"
+)
+
+// guestSignal sends a signal to the workload through the guest agent.
+func guestSignal(v *vm.KotoVM, sig string) error {
+	return guestagent.Signal(v, sig)
+}
+
+// StopOne stops one VM. It sends the image stop signal, waits up to timeout
+// seconds, then kills the Firecracker process.
+func StopOne(v *vm.KotoVM, timeout int) error {
+	if v.State == "created" || v.State == "exited" {
+		return nil
+	}
+	img, err := image.ResolveImage(v.Image)
+	if err != nil {
+		return err
+	}
+	if v.State == "paused" {
+		_ = fc.NewClient(vm.APIPath(v.Name)).SetState("Resumed")
+	}
+	v.StopRequested = true
+	_ = vm.Save(v)
+	sig := img.Config.StopSignal
+	if sig == "" {
+		sig = "SIGTERM"
+	}
+	_ = guestSignal(v, sig)
+	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
+	for time.Now().Before(deadline) {
+		v, err = vm.Load(v.Name)
+		if err != nil {
+			return err
+		}
+		if v.State == "exited" {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	KillProcess(v)
+	for i := 0; i < 15; i++ {
+		v, _ = vm.Load(v.Name)
+		if v == nil || v.State == "exited" {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return nil
+}
+
+// WaitVMState polls until the VM reaches want, or fails when it exits first.
+func WaitVMState(name, want string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if v.State == want {
+			return nil
+		}
+		if v.State == "exited" {
+			return errs.Fail(errs.ExitFailed, "vm %s exited before reaching %s (see: koto logs %s)", name, want, name)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return errs.Fail(errs.ExitFailed, "vm %s did not reach %s within %s", name, want, timeout)
+}
+
+// CmdStart implements koto start NAME...
+func CmdStart(rest []string) error {
+	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["start"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto start NAME...")
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if v.State == "running" || v.State == "paused" {
+			return errs.Fail(errs.ExitFailed, "vm %s is already running", name)
+		}
+		if err := StartVM(v, false); err != nil {
+			return err
+		}
+		if err := WaitVMState(name, "running", 10*time.Second); err != nil {
+			return err
+		}
+		util.Outf("%s", name)
+	}
+	return nil
+}
+
+// CmdStop implements koto stop [-t SECONDS] NAME...
+func CmdStop(rest []string) error {
+	timeout := 10
+	fs := cli.NewFlags()
+	fs.Int("t,time", &timeout)
+	args, err := fs.Parse(rest, cli.UsageByCmd["stop"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto stop [-t SECONDS] NAME...")
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if err := StopOne(v, timeout); err != nil {
+			return err
+		}
+		state.EmitEvent("vm", name, "stop", "")
+		util.Outf("%s", name)
+	}
+	return nil
+}
+
+// CmdRestart implements koto restart [-t SECONDS] NAME...
+func CmdRestart(rest []string) error {
+	timeout := 10
+	fs := cli.NewFlags()
+	fs.Int("t,time", &timeout)
+	args, err := fs.Parse(rest, cli.UsageByCmd["restart"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto restart NAME...")
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if err := StopOne(v, timeout); err != nil {
+			return err
+		}
+		v, err = vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if err := StartVM(v, false); err != nil {
+			return err
+		}
+		state.EmitEvent("vm", name, "restart", "")
+		util.Outf("%s", name)
+	}
+	return nil
+}
+
+// CmdKill implements koto kill [-s SIGNAL] NAME...
+func CmdKill(rest []string) error {
+	sig := "KILL"
+	fs := cli.NewFlags()
+	fs.Str("s,signal", &sig)
+	args, err := fs.Parse(rest, cli.UsageByCmd["kill"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto kill [-s SIGNAL] NAME...")
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if v.State != "running" && v.State != "paused" {
+			return errs.Fail(errs.ExitFailed, "vm %s is not running", name)
+		}
+		v.StopRequested = true
+		_ = vm.Save(v)
+		if v.State == "paused" {
+			_ = fc.NewClient(vm.APIPath(name)).SetState("Resumed")
+		}
+		if err := guestSignal(v, sig); err != nil {
+			KillProcess(v)
+		}
+		state.EmitEvent("vm", name, "kill", sig)
+		util.Outf("%s", name)
+	}
+	return nil
+}
+
+// CmdPause implements koto pause NAME...
+func CmdPause(rest []string) error { return pauseUnpause(rest, true) }
+
+// CmdUnpause implements koto unpause NAME...
+func CmdUnpause(rest []string) error { return pauseUnpause(rest, false) }
+
+func pauseUnpause(rest []string, pause bool) error {
+	usage, verb, want, next := cli.UsageByCmd["pause"], "pause", "running", "paused"
+	if !pause {
+		usage, verb, want, next = cli.UsageByCmd["unpause"], "unpause", "paused", "running"
+	}
+	args, err := cli.NewFlags().Parse(rest, usage)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto %s NAME...", verb)
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if v.State != want {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s, not %s", name, v.State, want)
+		}
+		fcState := "Resumed"
+		if pause {
+			fcState = "Paused"
+		}
+		if err := fc.NewClient(vm.APIPath(name)).SetState(fcState); err != nil {
+			return err
+		}
+		v.State = next
+		_ = vm.Save(v)
+		state.EmitEvent("vm", name, verb, "")
+		util.Outf("%s", name)
+	}
+	return nil
+}
+
+// CmdWait implements koto wait NAME... It blocks until each VM exits and prints its exit code.
+func CmdWait(rest []string) error {
+	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["wait"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto wait NAME...")
+	}
+	for _, name := range args {
+		for {
+			v, err := vm.Load(name)
+			if err != nil {
+				return err
+			}
+			if v.State == "exited" {
+				code := 0
+				if v.ExitCode != nil {
+					code = *v.ExitCode
+				}
+				util.Outf("%d", code)
+				break
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+// Unused helper kept so fmt stays referenced when messages are trimmed later.
+var _ = fmt.Sprint

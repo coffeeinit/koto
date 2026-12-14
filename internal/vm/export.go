@@ -1,0 +1,251 @@
+package vm
+
+import (
+	"archive/tar"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/yourorg/koto/internal/cli"
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/image"
+	"github.com/yourorg/koto/internal/network"
+	"github.com/yourorg/koto/internal/util"
+	"github.com/yourorg/koto/internal/volume"
+)
+
+// ExportCmd implements koto vm export NAME -o FILE. The tar holds vm.json, the volumes and the image.
+func ExportCmd(rest []string) error {
+	var output string
+	fs := cli.NewFlags()
+	fs.Str("o,output", &output)
+	args, err := fs.Parse(rest, "usage: koto vm export NAME -o FILE\n")
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 || output == "" {
+		return errs.Fail(errs.ExitUsage, "usage: koto vm export NAME -o FILE")
+	}
+	v, err := Load(args[0])
+	if err != nil {
+		return err
+	}
+	if v.State == "running" || v.State == "paused" {
+		return errs.Fail(errs.ExitFailed, "stop vm %s before exporting", v.Name)
+	}
+	img, err := image.ResolveImage(v.Image)
+	if err != nil {
+		return err
+	}
+	out, err := os.Create(output)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	defer out.Close()
+	tw := tar.NewWriter(out)
+	if err := util.TarAddFile(tw, "vm.json", JSONPath(v.Name)); err != nil {
+		return errs.Fail(errs.ExitFailed, "export: %v", err)
+	}
+	for _, m := range v.Mounts {
+		if m.Volume != "" {
+			if err := util.TarAddFile(tw, "volumes/"+m.Volume+".ext4", volume.Path(m.Volume)); err != nil {
+				return errs.Fail(errs.ExitFailed, "export volume %s: %v", m.Volume, err)
+			}
+		}
+	}
+	err = filepath.WalkDir(img.Dir(), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(img.Dir(), p)
+		if err != nil {
+			return err
+		}
+		return util.TarAddFile(tw, "image/"+rel, p)
+	})
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "export image: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		return errs.Fail(errs.ExitFailed, "export: %v", err)
+	}
+	stateEvent("vm", v.Name, "export", output)
+	util.Outf("%s", output)
+	return nil
+}
+
+// ImportCmd implements koto vm import FILE [--name NEW].
+func ImportCmd(rest []string) error {
+	var newName string
+	fs := cli.NewFlags()
+	fs.Str("name", &newName)
+	args, err := fs.Parse(rest, "usage: koto vm import FILE [--name NEW]\n")
+	if err != nil {
+		return err
+	}
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto vm import FILE [--name NEW]")
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return errs.Fail(errs.ExitUsage, "import: %v", err)
+	}
+	defer f.Close()
+	tmp := stateJoin("tmp", "import-"+util.RandSuffix(8))
+	if err := ensureDir(tmp); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	defer os.RemoveAll(tmp)
+	if err := util.ExtractTar(f, tmp); err != nil {
+		return errs.Fail(errs.ExitFailed, "import: %v", err)
+	}
+	var v KotoVM
+	if err := util.ReadJSON(filepath.Join(tmp, "vm.json"), &v); err != nil {
+		return errs.Fail(errs.ExitFailed, "import: archive has no vm.json")
+	}
+	if newName != "" {
+		if err := util.ValidName("vm", newName); err != nil {
+			return err
+		}
+		v.Name = newName
+	}
+	if util.FileExists(JSONPath(v.Name)) {
+		return errs.Fail(errs.ExitFailed, "vm %q already exists (use --name)", v.Name)
+	}
+	v.State = "exited"
+	v.PID, v.FCPID = 0, 0
+	v.StopRequested = false
+	if err := ensureDir(Dir(v.Name)); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	if err := Save(&v); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	volEntries, _ := os.ReadDir(filepath.Join(tmp, "volumes"))
+	for _, e := range volEntries {
+		name := strings.TrimSuffix(e.Name(), ".ext4")
+		if util.FileExists(volume.Path(name)) {
+			return errs.Fail(errs.ExitFailed, "volume %q already exists on this host", name)
+		}
+		if err := util.CopyFile(filepath.Join(tmp, "volumes", e.Name()), volume.Path(name), 0o600); err != nil {
+			return errs.Fail(errs.ExitFailed, "import volume: %v", err)
+		}
+		st, _ := os.Stat(volume.Path(name))
+		_ = volume.Save(&volume.Volume{Name: name, Size: st.Size(), Created: util.NowStamp()})
+	}
+	imgDir := filepath.Join(tmp, "image")
+	if util.FileExists(filepath.Join(imgDir, "image.json")) {
+		var img image.Image
+		if err := util.ReadJSON(filepath.Join(imgDir, "image.json"), &img); err == nil {
+			if _, err := image.LoadImage(img.Ref()); err != nil {
+				if err := util.CopyTree(imgDir, img.Dir()); err != nil {
+					return errs.Fail(errs.ExitFailed, "import image: %v", err)
+				}
+			}
+		}
+	}
+	stateEvent("vm", v.Name, "import", args[0])
+	util.Outf("%s", v.Name)
+	return nil
+}
+
+// CloneCmd implements koto vm clone SOURCE DEST. Volumes are copied as new volumes named DEST-VOLUME.
+func CloneCmd(rest []string) error {
+	if len(rest) != 2 {
+		return errs.Fail(errs.ExitUsage, "usage: koto vm clone SOURCE DEST")
+	}
+	src, err := Load(rest[0])
+	if err != nil {
+		return err
+	}
+	if src.State == "running" || src.State == "paused" {
+		return errs.Fail(errs.ExitFailed, "stop vm %s before cloning", src.Name)
+	}
+	if err := util.ValidName("vm", rest[1]); err != nil {
+		return err
+	}
+	if util.FileExists(JSONPath(rest[1])) {
+		return errs.Fail(errs.ExitFailed, "vm %q already exists", rest[1])
+	}
+	dst := *src
+	dst.Name = rest[1]
+	dst.Hostname = rest[1]
+	dst.State = "created"
+	dst.PID = 0
+	dst.FCPID = 0
+	dst.StopRequested = false
+	dst.ExitCode = nil
+	dst.StartedAt = ""
+	dst.FinishedAt = ""
+	dst.CreatedAt = util.NowStamp()
+	dst.MAC = MacFor(dst.Name)
+	dst.IP = ""
+	var created []string
+	fail := func(e error) error {
+		for _, name := range created {
+			_ = volume.Remove(name)
+		}
+		return e
+	}
+	for i := range dst.Mounts {
+		oldVolume := dst.Mounts[i].Volume
+		if oldVolume == "" {
+			continue
+		}
+		original, err := volume.Load(oldVolume)
+		if err != nil {
+			return fail(err)
+		}
+		for _, attached := range VolumeAttachments(oldVolume) {
+			if attached.Name != src.Name && (attached.State == "running" || attached.State == "paused") {
+				return fail(errs.Fail(errs.ExitFailed, "volume %s is attached to running vm %s", oldVolume, attached.Name))
+			}
+		}
+		newVolume := dst.Name + "-" + oldVolume
+		if err := util.ValidName("volume", newVolume); err != nil {
+			return fail(errs.Fail(errs.ExitUsage, "cannot clone volume %s as %s: %v", oldVolume, newVolume, err))
+		}
+		if util.FileExists(volume.Path(newVolume)) {
+			return fail(errs.Fail(errs.ExitFailed, "volume %q already exists", newVolume))
+		}
+		if err := util.CopyFile(volume.Path(oldVolume), volume.Path(newVolume), 0o600); err != nil {
+			return fail(errs.Fail(errs.ExitFailed, "clone volume %s: %v", oldVolume, err))
+		}
+		created = append(created, newVolume)
+		cloneVol := *original
+		cloneVol.Name = newVolume
+		cloneVol.Created = util.NowStamp()
+		if err := volume.Save(&cloneVol); err != nil {
+			return fail(errs.Fail(errs.ExitFailed, "save cloned volume %s: %v", newVolume, err))
+		}
+		dst.Mounts[i].Volume = newVolume
+	}
+	var n *network.Network
+	if dst.Network != "" && dst.Network != "none" {
+		n, err = network.Load(dst.Network)
+		if err != nil {
+			return fail(err)
+		}
+		dst.IP, err = network.NextFreeIP(n, usedIPs(n.Name))
+		if err != nil {
+			return fail(err)
+		}
+		n.Members = util.AppendUnique(n.Members, dst.Name)
+	}
+	if err := ensureDir(Dir(dst.Name)); err != nil {
+		return fail(errs.Fail(errs.ExitFailed, "%v", err))
+	}
+	if err := Save(&dst); err != nil {
+		_ = os.RemoveAll(Dir(dst.Name))
+		return fail(errs.Fail(errs.ExitFailed, "%v", err))
+	}
+	if n != nil {
+		if err := network.Save(n); err != nil {
+			_ = os.RemoveAll(Dir(dst.Name))
+			return fail(errs.Fail(errs.ExitFailed, "save network membership: %v", err))
+		}
+	}
+	stateEvent("vm", dst.Name, "clone", src.Name)
+	util.Outf("%s", dst.Name)
+	return nil
+}

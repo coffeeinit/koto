@@ -1,3 +1,3 @@
-module koto
+module github.com/yourorg/koto
 
-go 1.26.8
+go 1.22

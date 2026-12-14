@@ -1,0 +1,92 @@
+package guestagent
+
+import (
+	"fmt"
+	"os"
+	"text/tabwriter"
+
+	"github.com/yourorg/koto/internal/agentproto"
+	"github.com/yourorg/koto/internal/cli"
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/util"
+	"github.com/yourorg/koto/internal/vm"
+)
+
+// CmdStats implements koto stats [--json] NAME...
+func CmdStats(rest []string) error {
+	var lf cli.ListFlags
+	fs := cli.NewFlags()
+	cli.AddListFlags(fs, &lf)
+	args, err := fs.Parse(rest, cli.UsageByCmd["stats"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto stats NAME...")
+	}
+	var rows []map[string]any
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		c, err := Dial(v)
+		if err != nil {
+			return err
+		}
+		resp, err := c.Request(agentproto.Msg{Op: "stats"})
+		c.Close()
+		if err != nil {
+			return err
+		}
+		s := resp.Stats
+		if s == nil {
+			return errs.Fail(errs.ExitFailed, "guest returned no stats")
+		}
+		rows = append(rows, map[string]any{
+			"Name": v.Name,
+			"CPU":  fmt.Sprintf("%.1f%%", s.CPUPercent),
+			"Mem":  fmt.Sprintf("%s / %s", util.HumanSize(int64(s.MemUsed)), util.HumanSize(int64(s.MemTotal))),
+			"Disk": fmt.Sprintf("%s / %s", util.HumanSize(int64(s.DiskRead)), util.HumanSize(int64(s.DiskWrite))),
+			"Net":  fmt.Sprintf("%s / %s", util.HumanSize(int64(s.NetRX)), util.HumanSize(int64(s.NetTX))),
+		})
+	}
+	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "CPU", Header: "CPU"}, {Key: "Mem", Header: "MEM"}, {Key: "Disk", Header: "DISK R/W"}, {Key: "Net", Header: "NET RX/TX"}}
+	return cli.RenderRows(rows, cols, lf, "Name")
+}
+
+// CmdTop implements koto top NAME... It lists the processes of the guest.
+func CmdTop(rest []string) error {
+	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["top"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto top NAME...")
+	}
+	for _, name := range args {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		c, err := Dial(v)
+		if err != nil {
+			return err
+		}
+		resp, err := c.Request(agentproto.Msg{Op: "top"})
+		c.Close()
+		if err != nil {
+			return err
+		}
+		if len(args) > 1 {
+			util.Outf("%s:", name)
+		}
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 3, ' ', 0)
+		fmt.Fprintln(w, "PID\tPPID\tUSER\tTIME\tCOMMAND")
+		for _, p := range resp.Procs {
+			fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%s\n", p.PID, p.PPID, p.User, p.Time, p.Command)
+		}
+		_ = w.Flush()
+	}
+	return nil
+}
