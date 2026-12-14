@@ -1,0 +1,97 @@
+package image
+
+import (
+	"io/fs"
+	"path/filepath"
+	"sort"
+
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/state"
+	"github.com/yourorg/koto/internal/util"
+)
+
+// ImageConfig is the runtime config stored with an image.
+type ImageConfig struct {
+	Env        []string          `json:"Env,omitempty"`
+	Cmd        []string          `json:"Cmd,omitempty"`
+	Entrypoint []string          `json:"Entrypoint,omitempty"`
+	User       string            `json:"User,omitempty"`
+	WorkingDir string            `json:"WorkingDir,omitempty"`
+	Exposed    []string          `json:"Exposed,omitempty"`
+	StopSignal string            `json:"StopSignal,omitempty"`
+	Volumes    []string          `json:"Volumes,omitempty"`
+	Labels     map[string]string `json:"Labels,omitempty"`
+}
+
+// HistoryStep is one build step and its size.
+type HistoryStep struct {
+	Step string `json:"Step"`
+	Size int64  `json:"Size"`
+}
+
+// Image is one koto image on disk.
+type Image struct {
+	Name     string        `json:"Name"` // repo/name, no registry
+	Registry string        `json:"Registry,omitempty"`
+	Tag      string        `json:"Tag"`
+	ID       string        `json:"ID"`
+	Digest   string        `json:"Digest"` // sha256 of rootfs.squashfs
+	Size     int64         `json:"Size"`
+	Created  string        `json:"Created"`
+	Config   ImageConfig   `json:"Config"`
+	History  []HistoryStep `json:"History,omitempty"`
+}
+
+// Ref returns the image name as an ImageRef.
+func (i *Image) Ref() ImageRef {
+	return ImageRef{Registry: i.Registry, Repo: i.Name, Tag: i.Tag}
+}
+
+// Dir returns the folder that holds image.json and rootfs.squashfs.
+func (i *Image) Dir() string {
+	return state.StatePath("images", i.Ref().DirKey(), i.Tag)
+}
+
+// Rootfs returns the path of the squashfs root filesystem.
+func (i *Image) Rootfs() string { return filepath.Join(i.Dir(), "rootfs.squashfs") }
+
+// LoadImage reads an image record by reference.
+func LoadImage(ref ImageRef) (*Image, error) {
+	var img Image
+	if err := util.ReadJSON(filepath.Join(state.StatePath("images", ref.DirKey(), ref.Tag), "image.json"), &img); err != nil {
+		return nil, errs.NotFound("image", ref.String())
+	}
+	return &img, nil
+}
+
+// ResolveImage accepts name or name:tag (default tag latest).
+func ResolveImage(s string) (*Image, error) {
+	ref, err := ParseImageRef(s)
+	if err != nil {
+		return nil, err
+	}
+	return LoadImage(ref)
+}
+
+// SaveImage writes image.json into the image folder.
+func SaveImage(img *Image) error {
+	return util.WriteJSON(filepath.Join(img.Dir(), "image.json"), img)
+}
+
+// ListImages returns every image record, sorted by name.
+func ListImages() []*Image {
+	var out []*Image
+	root := state.StatePath("images")
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Name() != "image.json" {
+			return nil
+		}
+		var img Image
+		if util.ReadJSON(p, &img) == nil {
+			out = append(out, &img)
+		}
+		return nil
+	})
+	sort.Slice(out, func(a, b int) bool { return out[a].Ref().String() < out[b].Ref().String() })
+	return out
+}

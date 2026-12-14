@@ -1,0 +1,210 @@
+package network
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/yourorg/koto/internal/cli"
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/util"
+)
+
+// subresource implements tap, bridge, ip, nat, firewall, route and rate-limit.
+func subresource(verb string, rest []string, h Hooks) error {
+	switch verb {
+	case "tap", "bridge":
+		return tapBridgeCmd(verb, rest)
+	case "ip":
+		return ipCmd(rest, h)
+	case "nat":
+		if len(rest) == 2 && (rest[0] == "enable" || rest[0] == "disable") {
+			n, err := Load(rest[1])
+			if err != nil {
+				return err
+			}
+			if err := SetNAT(n, rest[0] == "enable"); err != nil {
+				return err
+			}
+			util.Outf("%s", n.Name)
+			return nil
+		}
+	case "firewall":
+		return FirewallCmd(rest, h)
+	case "rate-limit":
+		if h.RateLimit == nil {
+			return errs.Fail(errs.ExitHost, "network rate-limit needs the VM package hooks")
+		}
+		return h.RateLimit(rest)
+	case "route":
+		return errs.NotBuilt("koto network route", "Static route management is not implemented.")
+	}
+	return errs.Fail(errs.ExitUsage, "usage: koto network %s", verb)
+}
+
+// tapBridgeCmd implements koto network tap|bridge ls|create|rm.
+func tapBridgeCmd(verb string, rest []string) error {
+	if len(rest) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto network %s <create|ls|rm>", verb)
+	}
+	if rest[0] == "ls" {
+		if verb == "tap" {
+			entries, err := os.ReadDir("/sys/class/net")
+			if err != nil {
+				return errs.Fail(errs.ExitHost, "list interfaces: %v", err)
+			}
+			for _, entry := range entries {
+				if util.FileExists(filepath.Join("/sys/class/net", entry.Name(), "tun_flags")) {
+					util.Outf("%s", entry.Name())
+				}
+			}
+			return nil
+		}
+		out, err := util.RunToolOut("ip", "-o", "link", "show", "type", "bridge")
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.SplitN(line, ":", 3)
+			if len(fields) >= 2 {
+				util.Outf("%s", strings.TrimSpace(strings.Split(fields[1], "@")[0]))
+			}
+		}
+		return nil
+	}
+	if rest[0] == "create" {
+		var hostDev string
+		fs := cli.NewFlags()
+		fs.Str("host-dev", &hostDev)
+		args, err := fs.Parse(rest[1:], "usage: koto network "+verb+" create NAME")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || len(args[0]) > 15 {
+			return errs.Fail(errs.ExitUsage, "usage: koto network %s create NAME (interface name max 15 characters)", verb)
+		}
+		name := args[0]
+		if err := util.ValidName("interface", name); err != nil {
+			return err
+		}
+		if linkExists(name) {
+			return errs.Fail(errs.ExitFailed, "interface %q already exists", name)
+		}
+		if err := util.RequireRoot("network " + verb + " create"); err != nil {
+			return err
+		}
+		if _, err := util.LookTool("ip"); err != nil {
+			return err
+		}
+		if verb == "tap" {
+			if err := util.RunTool("ip", "tuntap", "add", "dev", name, "mode", "tap"); err != nil {
+				return err
+			}
+			if hostDev != "" {
+				if !linkExists(hostDev) {
+					_ = util.RunTool("ip", "link", "del", name)
+					return errs.NotFound("host interface", hostDev)
+				}
+				if err := util.RunTool("ip", "link", "set", name, "master", hostDev); err != nil {
+					_ = util.RunTool("ip", "link", "del", name)
+					return err
+				}
+			}
+		} else {
+			if err := util.RunTool("ip", "link", "add", name, "type", "bridge"); err != nil {
+				return err
+			}
+		}
+		if err := util.RunTool("ip", "link", "set", name, "up"); err != nil {
+			_ = util.RunTool("ip", "link", "del", name)
+			return err
+		}
+		util.Outf("%s", name)
+		return nil
+	}
+	if rest[0] == "rm" && len(rest) == 2 {
+		name := rest[1]
+		if !linkExists(name) {
+			return errs.NotFound("interface", name)
+		}
+		for _, n := range List() {
+			if n.Bridge == name {
+				return errs.Fail(errs.ExitFailed, "%s is used by network %s", name, n.Name)
+			}
+		}
+		if err := util.RequireRoot("network " + verb + " rm"); err != nil {
+			return err
+		}
+		if err := util.RunTool("ip", "link", "del", name); err != nil {
+			return err
+		}
+		util.Outf("%s", name)
+		return nil
+	}
+	return errs.Fail(errs.ExitUsage, "usage: koto network %s <create|ls|rm>", verb)
+}
+
+// ipCmd implements koto network ip ls|alloc|release.
+func ipCmd(rest []string, h Hooks) error {
+	if len(rest) == 2 && rest[0] == "ls" {
+		n, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		for _, v := range vmsOf(h) {
+			if v.Network == n.Name {
+				util.Outf("%s %s", v.Name, v.IP)
+			}
+		}
+		return nil
+	}
+	if len(rest) == 2 && rest[0] == "alloc" {
+		n, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		used := []string{}
+		for _, v := range vmsOf(h) {
+			if v.Network == n.Name && v.IP != "" {
+				used = append(used, v.IP)
+			}
+		}
+		ip, err := NextFreeIP(n, used)
+		if err != nil {
+			return err
+		}
+		n.IPReservations = append(n.IPReservations, ip)
+		if err := Save(n); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", ip)
+		return nil
+	}
+	if len(rest) == 3 && rest[0] == "release" {
+		n, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		ip := net.ParseIP(rest[2])
+		_, subnet, perr := net.ParseCIDR(n.Subnet)
+		if ip == nil || perr != nil || !subnet.Contains(ip) {
+			return errs.Fail(errs.ExitUsage, "%q is not an address in network %s", rest[2], n.Name)
+		}
+		for _, v := range vmsOf(h) {
+			if v.Network == n.Name && v.IP == ip.String() {
+				return errs.Fail(errs.ExitFailed, "address %s is assigned to vm %s", ip, v.Name)
+			}
+		}
+		if !util.ContainsString(n.IPReservations, ip.String()) {
+			return errs.NotFound("IP reservation", ip.String())
+		}
+		n.IPReservations = util.RemoveString(n.IPReservations, ip.String())
+		if err := Save(n); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", ip.String())
+		return nil
+	}
+	return errs.Fail(errs.ExitUsage, "usage: koto network ip <ls|alloc|release>")
+}

@@ -1,0 +1,119 @@
+package main
+
+import (
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/events"
+	"github.com/yourorg/koto/internal/guestagent"
+	"github.com/yourorg/koto/internal/image"
+	"github.com/yourorg/koto/internal/jailer"
+	"github.com/yourorg/koto/internal/network"
+	"github.com/yourorg/koto/internal/snapshot"
+	"github.com/yourorg/koto/internal/state"
+	"github.com/yourorg/koto/internal/supervisor"
+	"github.com/yourorg/koto/internal/vm"
+)
+
+// vmCmds gives the VM package the functions that live in other packages.
+// It is the only place where those packages are joined to the vm package.
+func vmCmds() vm.Cmds {
+	return vm.Cmds{
+		StartVM:   supervisor.StartVM,
+		Start:     supervisor.CmdStart,
+		Stop:      supervisor.CmdStop,
+		Restart:   supervisor.CmdRestart,
+		Kill:      supervisor.CmdKill,
+		Pause:     supervisor.CmdPause,
+		Unpause:   supervisor.CmdUnpause,
+		Wait:      supervisor.CmdWait,
+		ForceKill: supervisor.KillProcess,
+		Exec:      guestagent.CmdExec,
+		CP:        guestagent.CmdCP,
+		Stats:     guestagent.CmdStats,
+		Top:       guestagent.CmdTop,
+		Health:    guestagent.CmdHealth,
+		Events: func(rest []string) error {
+			return events.CommandAt(state.StatePath("events.log"), rest)
+		},
+		Snapshot: func(rest []string) error { return snapshot.Group(rest, snapshotHooks()) },
+		Jailer:   func(rest []string) error { return jailer.Group(rest, jailerHooks()) },
+	}
+}
+
+// snapshotHooks gives the snapshot package the VM records and the restore network setup.
+func snapshotHooks() snapshot.Hooks {
+	return snapshot.Hooks{
+		Load: func(name string) (*snapshot.VMInfo, error) {
+			v, err := vm.Load(name)
+			if err != nil {
+				return nil, err
+			}
+			return &snapshot.VMInfo{
+				Name: v.Name, State: v.State, Image: v.Image,
+				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP,
+			}, nil
+		},
+		Names: func() []string {
+			var out []string
+			for _, v := range vm.List() {
+				out = append(out, v.Name)
+			}
+			return out
+		},
+		PrepareRestore: prepareRestore,
+	}
+}
+
+// prepareRestore brings up the host network of a stopped VM before its supervisor starts.
+func prepareRestore(name string) error {
+	v, err := vm.Load(name)
+	if err != nil {
+		return err
+	}
+	if v.Network == "none" {
+		return nil
+	}
+	n, err := network.Load(v.Network)
+	if err != nil {
+		return err
+	}
+	if err := network.HostSetup(n); err != nil {
+		return err
+	}
+	if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
+		return err
+	}
+	ports, err := network.PortsUp(v.Ports, v.IP, n)
+	if err != nil {
+		return err
+	}
+	v.Ports = ports
+	return vm.Save(v)
+}
+
+// jailerHooks gives the jailer package the VM check and the start and stop commands.
+func jailerHooks() jailer.Hooks {
+	return jailer.Hooks{
+		Exists: func(name string) error {
+			_, err := vm.Load(name)
+			return err
+		},
+		Start: supervisor.CmdStart,
+		Stop:  supervisor.CmdStop,
+	}
+}
+
+// imageDeps gives the image package the VM names and images it needs for prune and rmi.
+func imageDeps() image.Deps {
+	return image.Deps{
+		VMs: func() []image.VMRef {
+			var out []image.VMRef
+			for _, v := range vm.List() {
+				out = append(out, image.VMRef{Name: v.Name, Image: v.Image})
+			}
+			return out
+		},
+	}
+}
+
+// keep errs referenced for future wiring helpers
+var _ = errs.ExitOK

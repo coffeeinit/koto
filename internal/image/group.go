@@ -1,0 +1,462 @@
+package image
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/yourorg/koto/internal/cli"
+	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/state"
+	"github.com/yourorg/koto/internal/util"
+)
+
+// ImageGroup implements koto image <verb>.
+func ImageGroup(rest []string, deps Deps) error {
+	if len(rest) == 0 {
+		fmt.Print(cli.UsageByCmd["image"])
+		return nil
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "ls", "list":
+		return ImagesCmd(args)
+	case "inspect":
+		if len(args) == 0 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image inspect IMAGE...")
+		}
+		var objs []any
+		for _, a := range args {
+			img, err := ResolveImage(a)
+			if err != nil {
+				return err
+			}
+			objs = append(objs, img)
+		}
+		return cli.InspectObjects(objs, "")
+	case "verify":
+		return verifyImage(args)
+	case "prune":
+		return pruneImages(args, deps)
+	case "tag":
+		return TagCmd(args)
+	case "rm":
+		return RmiCmd(args, deps)
+	case "pull":
+		return PullCmd(args)
+	case "push":
+		return PushCmd(args)
+	case "history":
+		return historyCmd(args)
+	case "diff":
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image diff IMAGE-A IMAGE-B")
+		}
+		a, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		b, err := ResolveImage(args[1])
+		if err != nil {
+			return err
+		}
+		util.Outf("%s -> %s: %s", a.Ref().String(), b.Ref().String(), util.HumanSize(b.Size-a.Size))
+		return nil
+	case "export":
+		var output string
+		fs := cli.NewFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.Parse(args, "usage: koto image export IMAGE -o FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || output == "" {
+			return errs.Fail(errs.ExitUsage, "usage: koto image export IMAGE -o FILE")
+		}
+		img, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		return ExportImageArchive(img, output)
+	case "import":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image import FILE")
+		}
+		return LoadCmd(args)
+	case "save":
+		return SaveCmd(args)
+	case "load":
+		return LoadCmd(args)
+	case "mount", "unmount":
+		return mountImage(verb, args)
+	case "convert":
+		return errs.NotBuilt("koto image convert", "OCI image conversion is not built; use koto build with a Dockerfile.")
+	case "instances":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image instances IMAGE")
+		}
+		img, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		for _, v := range deps.vms() {
+			if v.Image == img.Ref().String() {
+				util.Outf("%s", v.Name)
+			}
+		}
+		return nil
+	case "config", "inspect-config", "size", "digest", "ref", "layers":
+		return imageField(verb, args)
+	case "label", "unlabel", "annotate":
+		return imageLabel(verb, args)
+	case "promote", "deprecate":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+		}
+		img, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if img.Config.Labels == nil {
+			img.Config.Labels = map[string]string{}
+		}
+		img.Config.Labels["koto."+verb] = util.NowStamp()
+		if err := SaveImage(img); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", img.Ref().String())
+		return nil
+	case "cat", "ls-files":
+		return imageFileCmd(verb, args)
+	case "export-rootfs":
+		var output string
+		fs := cli.NewFlags()
+		fs.Str("o,output", &output)
+		args, err := fs.Parse(args, "usage: koto image export-rootfs IMAGE -o FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 || output == "" {
+			return errs.Fail(errs.ExitUsage, "usage: koto image export-rootfs IMAGE -o FILE")
+		}
+		img, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if err := util.CopyFile(img.Rootfs(), output, 0o600); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", output)
+		return nil
+	case "rebuild":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image rebuild IMAGE")
+		}
+		return errs.Fail(errs.ExitUsage, "koto image rebuild is not supported for immutable imported squashfs images")
+	case "cache":
+		if len(args) == 2 && args[0] == "clear" {
+			return errs.Fail(errs.ExitFailed, "koto image cache clear IMAGE is not built for squashfs image cache")
+		}
+		return errs.Fail(errs.ExitUsage, "usage: koto image cache clear IMAGE")
+	case "-h", "--help", "help":
+		fmt.Print(cli.UsageByCmd["image"])
+		return nil
+	}
+	return errs.Fail(errs.ExitUsage, "unknown image command %q. usage: koto image <inspect|verify|prune>", verb)
+}
+
+func verifyImage(args []string) error {
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image verify IMAGE")
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	ok := true
+	digest, err := util.SHA256File(img.Rootfs())
+	if err != nil || digest != img.Digest {
+		util.Logf("FAIL  rootfs sha256 does not match the recorded digest")
+		ok = false
+	} else {
+		util.Outf("ok  rootfs sha256 matches")
+	}
+	kernel := kernelPathFn()
+	if util.FileExists(kernel) {
+		util.Outf("ok  kernel present")
+	} else {
+		util.Logf("FAIL  kernel missing (%s); run koto kernel install", kernel)
+		ok = false
+	}
+	if _, err := util.LookTool("unsquashfs"); err != nil {
+		return err
+	}
+	out, err := util.RunToolOut("unsquashfs", "-l", img.Rootfs())
+	if err != nil {
+		return err
+	}
+	hasInit := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasSuffix(strings.TrimSpace(line), "/koto-init") {
+			hasInit = true
+		}
+	}
+	if hasInit {
+		util.Outf("ok  /koto-init present")
+	} else {
+		util.Logf("FAIL  /koto-init missing from the rootfs")
+		ok = false
+	}
+	if !ok {
+		return errs.Fail(errs.ExitFailed, "image %s failed verification", img.Ref().String())
+	}
+	return nil
+}
+
+func pruneImages(args []string, deps Deps) error {
+	var force bool
+	fs := cli.NewFlags()
+	fs.Bool("f,force", &force)
+	args, err := fs.Parse(args, "usage: koto image prune [-f]\n")
+	if err != nil {
+		return err
+	}
+	if len(args) > 0 {
+		return errs.Fail(errs.ExitUsage, "image prune takes no arguments")
+	}
+	used := map[string]bool{}
+	for _, v := range deps.vms() {
+		used[v.Image] = true
+		if ref, err := ParseImageRef(v.Image); err == nil {
+			used[ref.Repo+":"+ref.Tag] = true
+			used[ref.String()] = true
+		}
+	}
+	var unused []*Image
+	var reclaimed int64
+	for _, img := range ListImages() {
+		if !used[img.Ref().String()] && !used[img.Name+":"+img.Tag] {
+			unused = append(unused, img)
+			reclaimed += img.Size
+		}
+	}
+	if len(unused) == 0 {
+		util.Outf("nothing to prune")
+		return nil
+	}
+	if err := util.Confirm(force, fmt.Sprintf("remove %d unused images (%s)", len(unused), util.HumanSize(reclaimed))); err != nil {
+		return err
+	}
+	for _, img := range unused {
+		if err := os.RemoveAll(img.Dir()); err != nil {
+			return errs.Fail(errs.ExitFailed, "remove %s: %v", img.Ref().String(), err)
+		}
+		state.EmitEvent("image", img.Ref().String(), "prune", "")
+		util.Outf("%s", img.Ref().String())
+	}
+	util.Outf("reclaimed %s", util.HumanSize(reclaimed))
+	return nil
+}
+
+// TagCmd implements koto tag SRC DST.
+func TagCmd(rest []string) error {
+	if len(rest) != 2 {
+		return errs.Fail(errs.ExitUsage, "usage: koto tag SRC DST")
+	}
+	src, err := ResolveImage(rest[0])
+	if err != nil {
+		return err
+	}
+	dstRef, err := ParseImageRef(rest[1])
+	if err != nil {
+		return err
+	}
+	if _, err := LoadImage(dstRef); err == nil {
+		return errs.Fail(errs.ExitFailed, "image %s already exists", dstRef.String())
+	}
+	dst := &Image{}
+	*dst = *src
+	dst.Name, dst.Registry, dst.Tag = dstRef.Repo, dstRef.Registry, dstRef.Tag
+	if err := util.CopyTree(src.Dir(), dst.Dir()); err != nil {
+		return errs.Fail(errs.ExitFailed, "tag: %v", err)
+	}
+	if err := SaveImage(dst); err != nil {
+		return errs.Fail(errs.ExitFailed, "tag: %v", err)
+	}
+	state.EmitEvent("image", dst.Ref().String(), "tag", "from "+src.Ref().String())
+	util.Outf("%s", dst.Ref().String())
+	return nil
+}
+
+// RmiCmd implements koto rmi [-f] IMAGE...
+func RmiCmd(rest []string, deps Deps) error {
+	var force bool
+	fs := cli.NewFlags()
+	fs.Bool("f,force", &force)
+	args, err := fs.Parse(rest, cli.UsageByCmd["rmi"])
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto rmi [-f] IMAGE...")
+	}
+	for _, a := range args {
+		img, err := ResolveImage(a)
+		if err != nil {
+			return err
+		}
+		for _, v := range deps.vms() {
+			if v.Image == img.Ref().String() || v.Image == img.Name+":"+img.Tag {
+				if !force {
+					return errs.Fail(errs.ExitFailed, "image %s is used by vm %s (use -f to force)", img.Ref().String(), v.Name)
+				}
+			}
+		}
+		if err := util.Confirm(force, "remove image "+img.Ref().String()); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(img.Dir()); err != nil {
+			return errs.Fail(errs.ExitFailed, "rmi: %v", err)
+		}
+		state.EmitEvent("image", img.Ref().String(), "delete", "")
+		util.Outf("%s", img.Ref().String())
+	}
+	return nil
+}
+
+func historyCmd(args []string) error {
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image history IMAGE")
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	rows := []map[string]any{}
+	for n, h := range img.History {
+		rows = append(rows, map[string]any{"Step": n, "Command": h.Step, "Size": util.HumanSize(h.Size)})
+	}
+	if len(rows) == 0 {
+		util.Outf("<none>")
+		return nil
+	}
+	return cli.RenderRows(rows, []cli.Column{{Key: "Step", Header: "STEP"}, {Key: "Command", Header: "COMMAND"}, {Key: "Size", Header: "SIZE"}}, cli.ListFlags{}, "Step")
+}
+
+func mountImage(verb string, args []string) error {
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	mountDir := filepath.Join(state.StatePath("tmp"), "image-"+img.ID)
+	if verb == "mount" {
+		if err := os.MkdirAll(mountDir, 0o700); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		if err := util.RunTool("mount", "-t", "squashfs", "-o", "loop,ro", img.Rootfs(), mountDir); err != nil {
+			return err
+		}
+		util.Outf("%s", mountDir)
+		return nil
+	}
+	if err := util.RunTool("umount", mountDir); err != nil {
+		return err
+	}
+	_ = os.Remove(mountDir)
+	util.Outf("%s", mountDir)
+	return nil
+}
+
+func imageField(verb string, args []string) error {
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	switch verb {
+	case "config", "inspect-config":
+		return cli.InspectObjects([]any{img.Config}, "")
+	case "size":
+		util.Outf("%s", util.HumanSize(img.Size))
+	case "digest":
+		util.Outf("%s", img.Digest)
+	case "ref":
+		util.Outf("%s", img.Ref().String())
+	case "layers":
+		for _, h := range img.History {
+			util.Outf("%s", h.Step)
+		}
+	}
+	return nil
+}
+
+func imageLabel(verb string, args []string) error {
+	if len(args) < 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE [KEY=VALUE]", verb)
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	if img.Config.Labels == nil {
+		img.Config.Labels = map[string]string{}
+	}
+	if verb == "unlabel" {
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto image unlabel IMAGE KEY")
+		}
+		delete(img.Config.Labels, args[1])
+	} else if len(args) == 2 {
+		k, v, ok := strings.Cut(args[1], "=")
+		if !ok {
+			return errs.Fail(errs.ExitUsage, "invalid metadata %q (want KEY=VALUE)", args[1])
+		}
+		img.Config.Labels[k] = v
+	} else {
+		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE KEY=VALUE", verb)
+	}
+	if err := SaveImage(img); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	util.Outf("%s", img.Ref().String())
+	return nil
+}
+
+func imageFileCmd(verb string, args []string) error {
+	if len(args) != 2 {
+		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE PATH", verb)
+	}
+	img, err := ResolveImage(args[0])
+	if err != nil {
+		return err
+	}
+	p, err := util.LookTool("unsquashfs")
+	if err != nil {
+		return err
+	}
+	if verb == "cat" {
+		tmp := state.StatePath("tmp", "image-cat-"+util.RandSuffix(6))
+		if err := util.RunTool(p, "-d", tmp, "-q", img.Rootfs(), strings.TrimPrefix(args[1], "/")); err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		data, err := os.ReadFile(filepath.Join(tmp, strings.TrimPrefix(args[1], "/")))
+		if err != nil {
+			return errs.Fail(errs.ExitNotFound, "path %q not found in %s", args[1], img.Ref().String())
+		}
+		_, err = os.Stdout.Write(data)
+		return err
+	}
+	out, err := util.RunToolOut(p, "-ll", img.Rootfs(), strings.TrimPrefix(args[1], "/"))
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
+	return nil
+}
