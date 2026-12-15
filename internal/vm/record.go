@@ -11,6 +11,8 @@ import (
 
 	"github.com/yourorg/koto/internal/config"
 	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/fc"
+	"github.com/yourorg/koto/internal/jailer"
 	"github.com/yourorg/koto/internal/network"
 	"github.com/yourorg/koto/internal/state"
 	"github.com/yourorg/koto/internal/util"
@@ -18,52 +20,159 @@ import (
 
 // VMMount is one volume or host folder attached to a VM.
 type VMMount struct {
-	Volume   string `json:"Volume,omitempty"`   // koto volume name
-	HostPath string `json:"HostPath,omitempty"` // host folder, packed at start
-	Dest     string `json:"Dest"`
-	RO       bool   `json:"RO,omitempty"`
+	DriveID     string          `json:"DriveID,omitempty"`
+	Volume      string          `json:"Volume,omitempty"`   // koto volume name
+	HostPath    string          `json:"HostPath,omitempty"` // host folder, packed at start
+	PathOnHost  string          `json:"PathOnHost,omitempty"`
+	Dest        string          `json:"Dest"`
+	FSType      string          `json:"FSType,omitempty"` // ext4 | squashfs | raw
+	RO          bool            `json:"RO,omitempty"`
+	IOEngine    string          `json:"IOEngine,omitempty"`
+	CacheType   string          `json:"CacheType,omitempty"`
+	NumQueues   int             `json:"NumQueues,omitempty"`
+	BlkSize     int             `json:"BlkSize,omitempty"`
+	Discard     bool            `json:"Discard,omitempty"`
+	ImageFormat string          `json:"ImageFormat,omitempty"`
+	DmbSizeMiB  int             `json:"DmbSizeMiB,omitempty"`
+	PartUUID    string          `json:"PartUUID,omitempty"`
+	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
 }
 
 // TmpfsMount is a memory-backed folder inside the guest.
 type TmpfsMount struct {
 	Path      string `json:"Path"`
 	SizeBytes int64  `json:"SizeBytes,omitempty"`
+	Mode      string `json:"Mode,omitempty"`
+}
+
+// VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0-dev).
+type VMPmemConfig struct {
+	ID         string `json:"ID"`
+	PathOnHost string `json:"PathOnHost"`
+	RootDevice bool   `json:"RootDevice,omitempty"`
+	ReadOnly   bool   `json:"ReadOnly,omitempty"`
+}
+
+// VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0-dev).
+type VMPassthroughConfig struct {
+	ID         string `json:"ID"`
+	Type       string `json:"Type,omitempty"`
+	HostDevice string `json:"HostDevice,omitempty"`
+	PCIAddress string `json:"PCIAddress,omitempty"`
+	IOMMUGroup string `json:"IOMMUGroup,omitempty"`
+	MSIVectors int    `json:"MSIVectors,omitempty"`
+	BarSizeMiB int    `json:"BarSizeMiB,omitempty"`
+}
+
+// BalloonConfig stores balloon settings persisted on the VM record.
+type BalloonConfig struct {
+	TargetMiB             int  `json:"TargetMiB"`
+	DeflateOnOOM          bool `json:"DeflateOnOOM"`
+	StatsPollingIntervalS int  `json:"StatsPollingIntervalS,omitempty"`
+	FreePageReporting     bool `json:"FreePageReporting,omitempty"`
+	FreePageHinting       bool `json:"FreePageHinting,omitempty"`
+}
+
+// MemoryHotplugConfig stores virtio-mem hotplug bounds persisted on the VM record.
+type MemoryHotplugConfig struct {
+	TotalSizeMiB int `json:"TotalSizeMiB"`
+	SlotSizeMiB  int `json:"SlotSizeMiB,omitempty"`
+	BlockSizeMiB int `json:"BlockSizeMiB,omitempty"`
+}
+
+// EntropyConfig stores virtio-rng settings persisted on the VM record.
+type EntropyConfig struct {
+	Enabled     bool            `json:"Enabled"`
+	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
+}
+
+// SerialConfig stores serial console settings persisted on the VM record.
+type SerialConfig struct {
+	OutPath     string          `json:"OutPath,omitempty"`
+	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
+}
+
+// MMDSConfig stores MMDS settings persisted on the VM record.
+type MMDSConfig struct {
+	Enabled        bool     `json:"Enabled,omitempty"`
+	Version        string   `json:"Version,omitempty"` // V1|V2
+	IPv4Address    string   `json:"IPv4Address,omitempty"`
+	Interfaces     []string `json:"Interfaces,omitempty"`
+	ImdsCompat     bool     `json:"ImdsCompat,omitempty"`
+	DisableHostGet bool     `json:"DisableHostGet,omitempty"`
+}
+
+// EnclaveConfig stores Firecracker enclave configuration (v1.19.0-dev).
+type EnclaveConfig struct {
+	Enabled bool           `json:"Enabled"`
+	Config  map[string]any `json:"Config,omitempty"`
 }
 
 // KotoVM is the record of one microVM. The JSON names are part of the v1 contract.
 type KotoVM struct {
-	Name          string            `json:"Name"`
-	Hostname      string            `json:"Hostname"`
-	Image         string            `json:"Image"`
-	State         string            `json:"State"` // created|running|paused|exited
-	CPUs          int               `json:"CPUs"`
-	MemoryMiB     int               `json:"MemoryMiB"`
-	Env           []string          `json:"Env,omitempty"`
-	Command       []string          `json:"Command,omitempty"`
-	Labels        map[string]string `json:"Labels,omitempty"`
-	Annotations   map[string]string `json:"Annotations,omitempty"`
-	Kernel        string            `json:"Kernel,omitempty"`
-	BootArgs      string            `json:"BootArgs,omitempty"`
-	VsockPath     string            `json:"VsockPath,omitempty"`
-	HealthCheck   string            `json:"HealthCheck,omitempty"`
-	Protected     bool              `json:"Protected,omitempty"`
-	Locked        bool              `json:"Locked,omitempty"`
-	Preset        string            `json:"Preset,omitempty"`
-	Ports         []network.PortMap `json:"Ports,omitempty"`
-	Mounts        []VMMount         `json:"Mounts,omitempty"`
-	Tmpfs         []TmpfsMount      `json:"Tmpfs,omitempty"`
-	Network       string            `json:"Network"`
-	IP            string            `json:"IP,omitempty"`
-	MAC           string            `json:"MAC,omitempty"`
-	Restart       string            `json:"Restart"`
-	AutoRemove    bool              `json:"AutoRemove,omitempty"`
-	PID           int               `json:"PID,omitempty"`   // supervisor pid
-	FCPID         int               `json:"FCPID,omitempty"` // firecracker pid
-	ExitCode      *int              `json:"ExitCode,omitempty"`
-	StopRequested bool              `json:"StopRequested,omitempty"`
-	CreatedAt     string            `json:"CreatedAt"`
-	StartedAt     string            `json:"StartedAt,omitempty"`
-	FinishedAt    string            `json:"FinishedAt,omitempty"`
+	Name             string                `json:"Name"`
+	Hostname         string                `json:"Hostname"`
+	Image            string                `json:"Image"`
+	State            string                `json:"State"` // created|running|paused|exited
+	CPUs             int                   `json:"CPUs"`
+	MemoryMiB        int                   `json:"MemoryMiB"`
+	SMT              bool                  `json:"SMT,omitempty"`
+	CPUTemplate      string                `json:"CPUTemplate,omitempty"`
+	CustomCPUConfig  *fc.CpuConfig         `json:"CustomCPUConfig,omitempty"`
+	HugePages        string                `json:"HugePages,omitempty"`
+	TrackDirtyPages  bool                  `json:"TrackDirtyPages,omitempty"`
+	PCIeHotplugPorts int                   `json:"PCIeHotplugPorts,omitempty"`
+	Env              []string              `json:"Env,omitempty"`
+	Command          []string              `json:"Command,omitempty"`
+	Entrypoint       []string              `json:"Entrypoint,omitempty"`
+	User             string                `json:"User,omitempty"`
+	WorkingDir       string                `json:"WorkingDir,omitempty"`
+	StopSignal       string                `json:"StopSignal,omitempty"`
+	StopTimeout      int                   `json:"StopTimeout,omitempty"`
+	Labels           map[string]string     `json:"Labels,omitempty"`
+	Annotations      map[string]string     `json:"Annotations,omitempty"`
+	Kernel           string                `json:"Kernel,omitempty"`
+	Initrd           string                `json:"Initrd,omitempty"`
+	BootArgs         string                `json:"BootArgs,omitempty"`
+	InitPath         string                `json:"InitPath,omitempty"`
+	VsockPath        string                `json:"VsockPath,omitempty"`
+	VsockDmbMiB      int                   `json:"VsockDmbMiB,omitempty"`
+	HealthCheck      string                `json:"HealthCheck,omitempty"`
+	Protected        bool                  `json:"Protected,omitempty"`
+	Locked           bool                  `json:"Locked,omitempty"`
+	Preset           string                `json:"Preset,omitempty"`
+	Ports            []network.PortMap     `json:"Ports,omitempty"`
+	Mounts           []VMMount             `json:"Mounts,omitempty"`
+	Tmpfs            []TmpfsMount          `json:"Tmpfs,omitempty"`
+	Pmem             []VMPmemConfig        `json:"Pmem,omitempty"`
+	Passthrough      []VMPassthroughConfig `json:"Passthrough,omitempty"`
+	Balloon          *BalloonConfig        `json:"Balloon,omitempty"`
+	MemoryHotplug    *MemoryHotplugConfig  `json:"MemoryHotplug,omitempty"`
+	Entropy          *EntropyConfig        `json:"Entropy,omitempty"`
+	Serial           *SerialConfig         `json:"Serial,omitempty"`
+	MMDS             *MMDSConfig           `json:"MMDS,omitempty"`
+	Enclave          *EnclaveConfig        `json:"Enclave,omitempty"`
+	Jailer           *jailer.Spec          `json:"Jailer,omitempty"`
+	SeccompMode      string                `json:"SeccompMode,omitempty"`   // advanced | basic | off
+	SeccompFilter    string                `json:"SeccompFilter,omitempty"` // path to custom filter JSON/BPF
+	Network          string                `json:"Network"`
+	IP               string                `json:"IP,omitempty"`
+	MAC              string                `json:"MAC,omitempty"`
+	DNS              []string              `json:"DNS,omitempty"`
+	Egress           string                `json:"Egress,omitempty"` // nat | none | restricted
+	EgressAllow      []string              `json:"EgressAllow,omitempty"`
+	EgressDeny       []string              `json:"EgressDeny,omitempty"`
+	InboundAllow     []string              `json:"InboundAllow,omitempty"`
+	IsolateLocalhost *bool                 `json:"IsolateLocalhost,omitempty"`
+	Restart          string                `json:"Restart"`
+	AutoRemove       bool                  `json:"AutoRemove,omitempty"`
+	PID              int                   `json:"PID,omitempty"`   // supervisor pid
+	FCPID            int                   `json:"FCPID,omitempty"` // firecracker pid
+	ExitCode         *int                  `json:"ExitCode,omitempty"`
+	StopRequested    bool                  `json:"StopRequested,omitempty"`
+	CreatedAt        string                `json:"CreatedAt"`
+	StartedAt        string                `json:"StartedAt,omitempty"`
+	FinishedAt       string                `json:"FinishedAt,omitempty"`
 }
 
 // Dir returns the folder of one VM.

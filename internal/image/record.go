@@ -31,15 +31,18 @@ type HistoryStep struct {
 
 // Image is one koto image on disk.
 type Image struct {
-	Name     string        `json:"Name"` // repo/name, no registry
-	Registry string        `json:"Registry,omitempty"`
-	Tag      string        `json:"Tag"`
-	ID       string        `json:"ID"`
-	Digest   string        `json:"Digest"` // sha256 of rootfs.squashfs
-	Size     int64         `json:"Size"`
-	Created  string        `json:"Created"`
-	Config   ImageConfig   `json:"Config"`
-	History  []HistoryStep `json:"History,omitempty"`
+	Name         string        `json:"Name"` // repo/name, no registry
+	Registry     string        `json:"Registry,omitempty"`
+	Tag          string        `json:"Tag"`
+	ID           string        `json:"ID"`
+	Digest       string        `json:"Digest"` // sha256 of rootfs.squashfs or rootfs.ext4
+	Size         int64         `json:"Size"`
+	Kernel       string        `json:"Kernel,omitempty"`       // paired vmlinux path or named kernel
+	RootfsFormat string        `json:"RootfsFormat,omitempty"` // squashfs or ext4
+	Created      string        `json:"Created"`
+	Config       ImageConfig   `json:"Config"`
+	History      []HistoryStep `json:"History,omitempty"`
+	Layers       []HistoryStep `json:"Layers,omitempty"`
 }
 
 // Ref returns the image name as an ImageRef.

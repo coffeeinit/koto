@@ -1,4 +1,4 @@
-VERSION    ?= dev
+VERSION    ?= 1.0.0
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME)
 BIN        := bin/koto

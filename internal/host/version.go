@@ -14,7 +14,7 @@ import (
 )
 
 // KotoVersion is the release version. The build sets it with -ldflags at the top level.
-var KotoVersion = "0.1.0"
+var KotoVersion = "1.0.0"
 
 // VersionCmd implements koto version [--json].
 func VersionCmd(rest []string) error {

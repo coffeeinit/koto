@@ -1,6 +1,6 @@
 // Package yamlx parses the block-style YAML subset used by koto.yml and compose files.
 // It supports nested maps, lists of scalars, lists of maps, inline [a, b] lists,
-// quoted strings and comments. It does not support {} maps or anchors.
+// inline {} empty maps, quoted strings and comments.
 package yamlx
 
 import (
@@ -20,7 +20,7 @@ func lines(data []byte) ([]yline, error) {
 	for n, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimRight(raw, " \t\r")
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || trimmed == "---" {
 			continue
 		}
 		indent := 0
@@ -99,7 +99,7 @@ func parseMap(ls []yline, indent int) (map[string]any, []yline, error) {
 		if !ok {
 			return nil, nil, errs.Fail(errs.ExitUsage, "yaml: expected key: value, got %q", line.text)
 		}
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		k, v = unquoteKey(strings.TrimSpace(k)), strings.TrimSpace(v)
 		if v != "" {
 			m[k] = parseScalar(v)
 			continue
@@ -125,6 +125,13 @@ func parseMap(ls []yline, indent int) (map[string]any, []yline, error) {
 	return m, ls, nil
 }
 
+func unquoteKey(k string) string {
+	if len(k) >= 2 && ((k[0] == '\'' && k[len(k)-1] == '\'') || (k[0] == '"' && k[len(k)-1] == '"')) {
+		return k[1 : len(k)-1]
+	}
+	return k
+}
+
 func parseList(ls []yline, indent int) ([]any, []yline, error) {
 	var out []any
 	for len(ls) > 0 && ls[0].indent == indent && (ls[0].text == "-" || strings.HasPrefix(ls[0].text, "- ")) {
@@ -148,7 +155,7 @@ func parseList(ls []yline, indent int) ([]any, []yline, error) {
 		if isMapItem {
 			m := map[string]any{}
 			k, v, _ := strings.Cut(item, ":")
-			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			k, v = unquoteKey(strings.TrimSpace(k)), strings.TrimSpace(v)
 			if v != "" {
 				m[k] = parseScalar(v)
 			} else if len(ls) > 0 && ls[0].indent > indent {
@@ -181,11 +188,27 @@ func parseList(ls []yline, indent int) ([]any, []yline, error) {
 
 func parseScalar(s string) any {
 	s = strings.TrimSpace(s)
+	if s == "{}" {
+		return map[string]any{}
+	}
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		inner := strings.TrimSpace(s[1 : len(s)-1])
+		m := map[string]any{}
+		if inner != "" {
+			for _, part := range splitTopLevel(inner, ',') {
+				k, v, ok := strings.Cut(part, ":")
+				if ok {
+					m[unquoteKey(strings.TrimSpace(k))] = parseScalar(v)
+				}
+			}
+		}
+		return m
+	}
 	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
 		inner := strings.TrimSpace(s[1 : len(s)-1])
 		var out []any
 		if inner != "" {
-			for _, part := range strings.Split(inner, ",") {
+			for _, part := range splitTopLevel(inner, ',') {
 				out = append(out, parseScalar(part))
 			}
 		}
@@ -200,6 +223,40 @@ func parseScalar(s string) any {
 		return body
 	}
 	return s
+}
+
+func splitTopLevel(s string, sep byte) []string {
+	var parts []string
+	inS, inD := false, false
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\'':
+			if !inD {
+				inS = !inS
+			}
+		case '"':
+			if !inS {
+				inD = !inD
+			}
+		case '[', '{':
+			if !inS && !inD {
+				depth++
+			}
+		case ']', '}':
+			if !inS && !inD && depth > 0 {
+				depth--
+			}
+		default:
+			if s[i] == sep && !inS && !inD && depth == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
 }
 
 // Map returns v as a map, or an empty map.
@@ -222,6 +279,34 @@ func Str(v any) string {
 func Int(v any) int {
 	n, _ := strconv.Atoi(Str(v))
 	return n
+}
+
+// IntOk returns v as an int and whether parsing succeeded.
+func IntOk(v any) (int, bool) {
+	s := strings.TrimSpace(Str(v))
+	if s == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+// Bool returns v as a bool, or false.
+func Bool(v any) bool {
+	b, _ := BoolOk(v)
+	return b
+}
+
+// BoolOk returns v as a bool and whether it was explicitly set.
+func BoolOk(v any) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(Str(v))) {
+	case "true", "yes", "on":
+		return true, true
+	case "false", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // List returns v as a list. A single string becomes a one-item list.

@@ -16,7 +16,7 @@ import (
 
 // Version and BuildTime are set with -ldflags by the Makefile.
 var (
-	Version   = "dev"
+	Version   = "0.15.0"
 	BuildTime = "unknown"
 )
 

@@ -7,6 +7,7 @@ import (
 	"github.com/yourorg/koto/internal/image"
 	"github.com/yourorg/koto/internal/jailer"
 	"github.com/yourorg/koto/internal/network"
+	"github.com/yourorg/koto/internal/security"
 	"github.com/yourorg/koto/internal/snapshot"
 	"github.com/yourorg/koto/internal/state"
 	"github.com/yourorg/koto/internal/supervisor"
@@ -115,5 +116,41 @@ func imageDeps() image.Deps {
 	}
 }
 
+// securityHooks connects koto security check with active VMs and network isolation rules.
+func securityHooks() security.Hooks {
+	return security.Hooks{
+		VMs: func() []security.VMView {
+			var out []security.VMView
+			for _, v := range vm.List() {
+				var ports []string
+				for _, p := range v.Ports {
+					ports = append(ports, p.String())
+				}
+				out = append(out, security.VMView{
+					Name:          v.Name,
+					State:         v.State,
+					JailerEnabled: v.Jailer != nil && v.Jailer.Enabled,
+					SeccompMode:   v.SeccompMode,
+					ExposedPorts:  ports,
+				})
+			}
+			return out
+		},
+		Networks: func() []security.NetworkView {
+			var out []security.NetworkView
+			for _, n := range network.List() {
+				out = append(out, security.NetworkView{
+					Name:             n.Name,
+					IsolateLocalhost: network.EffectiveIsolateLocalhost(n),
+					Outbound:         network.EffectiveOutbound(n),
+					InboundDefault:   network.EffectiveInboundDefault(n),
+				})
+			}
+			return out
+		},
+	}
+}
+
 // keep errs referenced for future wiring helpers
 var _ = errs.ExitOK
+

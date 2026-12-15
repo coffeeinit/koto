@@ -1,6 +1,7 @@
 package image
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,27 +37,61 @@ func RemoveInRootfs(root string, remove, keep []string) {
 	}
 }
 
-// EnsureGuestDirs creates the folders that the guest needs at boot.
+// EnsureGuestDirs creates the folders that the guest needs at boot without
+// overwriting user symlinks like /init -> /sbin/tini.
 func EnsureGuestDirs(root string) {
-	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root"} {
+	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root", "workspace"} {
 		_ = os.MkdirAll(filepath.Join(root, d), 0o755)
 	}
 	_ = os.Chmod(filepath.Join(root, "tmp"), 0o1777)
 }
 
 // PackRootfs installs /koto-init and packs the read-only squashfs (zstd).
-// It returns the digest and size of the squashfs file.
+// It leaves any existing /init (e.g. /sbin/tini symlink) untouched.
 func PackRootfs(rootDir, outFile string) (string, int64, error) {
+	return PackRootfsWithComp(rootDir, outFile, "zstd")
+}
+
+// PackRootfsWithComp installs /koto-init and packs a read-only squashfs image with the chosen compression.
+func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
+	if comp == "" {
+		comp = "zstd"
+	}
+	if comp != "zstd" && comp != "gzip" && comp != "xz" && comp != "lz4" {
+		return "", 0, errs.Fail(errs.ExitUsage, "invalid squashfs_comp %q (want zstd, gzip, xz, or lz4)", comp)
+	}
 	if err := util.CopyFile(util.SelfPath(), filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
 	}
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
 	}
-	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", "zstd", "-noappend", "-no-progress", "-quiet")
+	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "mksquashfs: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
+	return rootfsDigestAndSize(outFile)
+}
+
+// PackRootfsExt4 installs /koto-init and packs an ext4 rootfs image.
+func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error) {
+	if err := util.CopyFile(util.SelfPath(), filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
+		return "", 0, errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
+	}
+	if _, err := util.LookTool("mkfs.ext4"); err != nil {
+		return "", 0, err
+	}
+	neededMiB := int(util.DirSize(rootDir)>>20) + 64
+	if sizeMiB > neededMiB {
+		neededMiB = sizeMiB
+	}
+	if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", rootDir, outFile, fmt.Sprintf("%dM", neededMiB)); err != nil {
+		return "", 0, err
+	}
+	return rootfsDigestAndSize(outFile)
+}
+
+func rootfsDigestAndSize(outFile string) (string, int64, error) {
 	digest, err := util.SHA256File(outFile)
 	if err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "digest: %v", err)
@@ -83,7 +118,7 @@ type OCIConfig struct {
 	} `json:"config"`
 }
 
-// ConfigFromOCI maps an OCI config to an ImageConfig.
+// ConfigFromOCI maps an OCI config to an ImageConfig, preserving Labels (e.g. template.*).
 func ConfigFromOCI(c OCIConfig) ImageConfig {
 	ic := ImageConfig{
 		Env:        c.Config.Env,

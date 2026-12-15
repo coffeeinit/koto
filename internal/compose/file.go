@@ -13,19 +13,18 @@ import (
 
 // service is one entry under services: in a compose file.
 type service struct {
-	Name            string
-	Image           string
-	BuildContext    string
-	BuildDockerfile string
-	Command         []string
-	Env             []string
-	Ports           []string
-	Volumes         []string
-	CPUs            int
-	Memory          string
-	Restart         string
-	Labels          map[string]string
-	DependsOn       []string
+	Name         string
+	Image        string
+	BuildContext string
+	Command      []string
+	Env          []string
+	Ports        []string
+	Volumes      []string
+	CPUs         int
+	Memory       string
+	Restart      string
+	Labels       map[string]string
+	DependsOn    []string
 }
 
 // loadFile reads a compose file and returns its services sorted by name.
@@ -51,7 +50,6 @@ func loadFile(path string) ([]service, error) {
 			s.BuildContext = b
 		case map[string]any:
 			s.BuildContext = yamlx.Str(b["context"])
-			s.BuildDockerfile = yamlx.Str(b["dockerfile"])
 		}
 		switch c := sm["command"].(type) {
 		case string:

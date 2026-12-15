@@ -47,10 +47,26 @@ func Group(rest []string, h Hooks) error {
 }
 
 func createNetwork(args []string) error {
-	var subnet string
+	var subnet, driver, gateway, outbound, inbound, bridge string
+	var allowLocalhost bool
+	var mtu int
+	var dns, outAllow, outDeny, inAllow []string
+
 	fs := cli.NewFlags()
 	fs.Str("subnet", &subnet)
-	args, err := fs.Parse(args, "usage: koto network create [--subnet CIDR] NAME\n")
+	fs.Str("gateway", &gateway)
+	fs.Str("driver", &driver)
+	fs.Str("bridge", &bridge)
+	fs.Int("mtu", &mtu)
+	fs.Slice("dns", &dns)
+	fs.Str("outbound", &outbound)
+	fs.Slice("outbound-allow", &outAllow)
+	fs.Slice("outbound-deny", &outDeny)
+	fs.Str("inbound", &inbound)
+	fs.Slice("inbound-allow", &inAllow)
+	fs.Bool("allow-localhost", &allowLocalhost)
+
+	args, err := fs.Parse(args, "usage: koto network create [--subnet CIDR] [--driver nat|isolated|bridged] [--outbound nat|none|restricted] [--inbound deny|allow] [--allow-localhost] NAME\n")
 	if err != nil {
 		return err
 	}
@@ -71,16 +87,65 @@ func createNetwork(args []string) error {
 			return errs.Fail(errs.ExitUsage, "--subnet is required for new networks (e.g. --subnet 10.50.0.0/24)")
 		}
 	}
-	normal, gateway, err := SubnetConfig(subnet)
+	normal, defaultGW, err := SubnetConfig(subnet)
 	if err != nil {
 		return err
 	}
-	n := &Network{
-		Name: name, Subnet: normal, Gateway: gateway,
-		Mode: "bridge", Bridge: bridgeNameFor(name), Created: util.NowStamp(),
+	if gateway == "" {
+		gateway = defaultGW
 	}
-	if err := HostSetup(n); err != nil {
+	if driver == "" {
+		driver = "nat"
+	}
+	if driver != "nat" && driver != "isolated" && driver != "bridged" {
+		return errs.Fail(errs.ExitUsage, "invalid --driver %q (nat|isolated|bridged)", driver)
+	}
+	if outbound == "" {
+		if driver == "isolated" {
+			outbound = "none"
+		} else if len(outAllow) > 0 {
+			outbound = "restricted"
+		} else {
+			outbound = "nat"
+		}
+	}
+	if outbound != "nat" && outbound != "none" && outbound != "restricted" {
+		return errs.Fail(errs.ExitUsage, "invalid --outbound %q (nat|none|restricted)", outbound)
+	}
+	if inbound == "" {
+		inbound = "deny"
+	}
+	if inbound != "deny" && inbound != "allow" {
+		return errs.Fail(errs.ExitUsage, "invalid --inbound %q (deny|allow)", inbound)
+	}
+	if bridge == "" {
+		bridge = bridgeNameFor(name)
+	}
+	n := &Network{
+		Name:             name,
+		Driver:           driver,
+		Subnet:           normal,
+		Gateway:          gateway,
+		Mode:             "bridge",
+		Bridge:           bridge,
+		MTU:              mtu,
+		DNS:              dns,
+		NATDisabled:      outbound == "none",
+		IsolateLocalhost: !allowLocalhost,
+		Outbound:         outbound,
+		OutboundAllow:    outAllow,
+		OutboundDeny:     outDeny,
+		InboundDefault:   inbound,
+		InboundAllow:     inAllow,
+		Created:          util.NowStamp(),
+	}
+	if _, err := BuildNetPolicyScript(n); err != nil {
 		return err
+	}
+	if os.Geteuid() == 0 {
+		if err := HostSetup(n); err != nil {
+			return err
+		}
 	}
 	if err := Save(n); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -103,14 +168,20 @@ func listNetworks(args []string) error {
 	}
 	var rows []map[string]any
 	for _, n := range List() {
+		drv := n.Driver
+		if drv == "" {
+			drv = n.Mode
+		}
 		rows = append(rows, map[string]any{
-			"Name": n.Name, "Subnet": n.Subnet, "Gateway": n.Gateway,
-			"Mode": n.Mode, "Bridge": n.Bridge, "Members": len(n.Members),
+			"Name": n.Name, "Driver": drv, "Subnet": n.Subnet, "Gateway": n.Gateway,
+			"Bridge": n.Bridge, "Outbound": EffectiveOutbound(n), "Inbound": EffectiveInboundDefault(n),
+			"LocalhostIso": EffectiveIsolateLocalhost(n), "Members": len(n.Members),
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Subnet", Header: "SUBNET"}, {Key: "Gateway", Header: "GATEWAY"},
-		{Key: "Mode", Header: "MODE"}, {Key: "Bridge", Header: "BRIDGE"}, {Key: "Members", Header: "MEMBERS"},
+		{Key: "Name", Header: "NAME"}, {Key: "Driver", Header: "DRIVER"}, {Key: "Subnet", Header: "SUBNET"},
+		{Key: "Bridge", Header: "BRIDGE"}, {Key: "Outbound", Header: "OUTBOUND"}, {Key: "Inbound", Header: "INBOUND"},
+		{Key: "LocalhostIso", Header: "ISOLATE-LOCALHOST"}, {Key: "Members", Header: "MEMBERS"},
 	}
 	return cli.RenderRows(rows, cols, lf, "Name")
 }

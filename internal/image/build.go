@@ -1,9 +1,7 @@
 package image
 
 import (
-	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -13,7 +11,7 @@ import (
 	"github.com/yourorg/koto/internal/util"
 )
 
-// BuildGroup implements koto build, including koto build cache ls|prune.
+// BuildGroup implements koto build / koto image build and koto build cache ls|prune.
 func BuildGroup(rest []string) error {
 	if len(rest) > 0 && rest[0] == "cache" {
 		if len(rest) == 1 {
@@ -23,7 +21,7 @@ func BuildGroup(rest []string) error {
 		case "ls":
 			entries, _ := os.ReadDir(state.StatePath("tmp"))
 			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), "build-") {
+				if strings.HasPrefix(e.Name(), "kotobuild-") {
 					util.Outf("%s", e.Name())
 				}
 			}
@@ -32,7 +30,7 @@ func BuildGroup(rest []string) error {
 			entries, _ := os.ReadDir(state.StatePath("tmp"))
 			count := 0
 			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), "build-") {
+				if strings.HasPrefix(e.Name(), "kotobuild-") {
 					_ = os.RemoveAll(filepath.Join(state.StatePath("tmp"), e.Name()))
 					count++
 				}
@@ -46,21 +44,28 @@ func BuildGroup(rest []string) error {
 	return Build(rest)
 }
 
-// Build implements koto build [flags] [CONTEXT].
+// Build implements `koto build` / `koto image build` strictly from `koto.yml`.
+// It only builds and stores microVM images (rootfs + paired vmlinux + layers) and never starts a VM.
 func Build(rest []string) error {
-	var dockerfile, tag, target string
-	var buildArgs []string
+	var ymlFile, tag, fsFormat string
+	var labels, stripPaths []string
 	var noCache bool
 	fs := cli.NewFlags()
-	fs.Str("f,file", &dockerfile)
+	fs.Str("f,file", &ymlFile)
 	fs.Str("t,tag", &tag)
-	fs.Str("target", &target)
-	fs.Slice("build-arg", &buildArgs)
+	fs.Str("fs,format,rootfs-format", &fsFormat)
+	fs.Slice("label,l", &labels)
+	fs.Slice("strip", &stripPaths)
 	fs.Bool("no-cache", &noCache)
-	fs.Plan("railpack", "Building straight from a git URL with Railpack is planned after v1.")
 	args, err := fs.Parse(rest, cli.UsageByCmd["build"])
 	if err != nil {
 		return err
+	}
+	if fsFormat != "" {
+		fsFormat = strings.ToLower(fsFormat)
+		if fsFormat != "squashfs" && fsFormat != "ext4" {
+			return errs.Fail(errs.ExitUsage, "invalid --fs/--format %q (squashfs or ext4)", fsFormat)
+		}
 	}
 	contextDir := "."
 	if len(args) > 1 {
@@ -69,159 +74,211 @@ func Build(rest []string) error {
 	if len(args) == 1 {
 		contextDir = args[0]
 	}
-	if strings.Contains(contextDir, "://") || strings.HasPrefix(contextDir, "github.com/") {
-		return errs.NotBuilt("building from a git URL", "koto build github.com/OWNER/REPO --railpack is planned after v1.")
-	}
 	contextDir, err = filepath.Abs(contextDir)
 	if err != nil {
 		return errs.Fail(errs.ExitUsage, "bad context: %v", err)
 	}
-	var y *KotoYML
-	if util.FileExists(filepath.Join(contextDir, "koto.yml")) {
-		y, err = LoadKotoYML(filepath.Join(contextDir, "koto.yml"))
+
+	if ymlFile == "" {
+		for _, cand := range []string{"koto.yml", "koto.yaml"} {
+			p := filepath.Join(contextDir, cand)
+			if util.FileExists(p) {
+				ymlFile = p
+				break
+			}
+		}
+	}
+	if ymlFile == "" || !util.FileExists(ymlFile) {
+		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (Koto builds microVM images strictly from koto.yml; use koto pull for prebuilt OCI images)", contextDir)
+	}
+	lower := strings.ToLower(ymlFile)
+	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
+		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: Koto builds exclusively from koto.yml YAML recipes (no Dockerfile)", ymlFile)
+	}
+
+	y, err := LoadKotoYML(ymlFile)
+	if err != nil {
+		return err
+	}
+	for _, s := range y.Unused {
+		util.Logf("warning: koto.yml section %q is not used during image build; ignoring it", s)
+	}
+	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths)
+}
+
+func resolveYMLKernelRef(y *KotoYML, kName string) string {
+	if y == nil || kName == "" {
+		return kName
+	}
+	for _, k := range y.Kernels {
+		if k.Name == kName && k.Path != "" {
+			return k.Path
+		}
+	}
+	return kName
+}
+
+func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
+	if y == nil || target == "" {
+		return YMLImage{}, false
+	}
+	reqRef, _ := ParseImageRef(target)
+	for _, yi := range y.Images {
+		yiRef, _ := ParseImageRef(yi.Name)
+		if yi.Name == target || yiRef.String() == reqRef.String() || yiRef.Repo == reqRef.Repo && (target == yi.Name || reqRef.Tag == yiRef.Tag) {
+			return yi, true
+		}
+	}
+	return YMLImage{}, false
+}
+
+func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string) error {
+	defaultFS := fsFormatCLI
+	if defaultFS == "" {
+		defaultFS = "squashfs"
+	}
+	if len(y.Images) == 0 {
+		// Support legacy `version: 1` koto.yml single-image builds using source.image
+		if y.SourceImage != "" {
+			imgName := tag
+			if imgName == "" && y.Name != "" {
+				imgName = y.Name
+				if y.Tag != "" {
+					imgName += ":" + y.Tag
+				}
+			}
+			ref, err := ParseImageRef(imgName)
+			if err != nil {
+				return err
+			}
+			steps := StepsFromLegacyYML(y)
+			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{})
+		}
+		return errs.Fail(errs.ExitUsage, "%s defines no images: section (or top-level from:) to build", ymlPath)
+	}
+
+	var selected []YMLImage
+	if tag == "" {
+		selected = append(selected, y.Images...)
+	} else {
+		if match, ok := findYMLImage(y, tag); ok {
+			selected = append(selected, match)
+		} else {
+			return errs.NotFound("koto.yml image", tag)
+		}
+	}
+
+	for _, yi := range selected {
+		imgTag := yi.Name
+		if tag != "" && len(selected) == 1 {
+			imgTag = tag
+		}
+		ref, err := ParseImageRef(imgTag)
 		if err != nil {
 			return err
 		}
-		for _, s := range y.Unused {
-			util.Logf("warning: koto.yml section %q is used by features that are not built yet; ignoring it", s)
+		imgCtx := contextDir
+		if yi.Context != "" {
+			if filepath.IsAbs(yi.Context) {
+				imgCtx = yi.Context
+			} else {
+				imgCtx = filepath.Join(filepath.Dir(ymlPath), yi.Context)
+			}
 		}
-	}
-	if dockerfile == "" {
-		if y != nil && y.BuildDockerfile != "" {
-			dockerfile = filepath.Join(contextDir, y.BuildDockerfile)
-		} else {
-			dockerfile = filepath.Join(contextDir, "Dockerfile")
+		// CLI --format overrides koto.yml format; otherwise koto.yml format:/rootfs_format: overrides default squashfs.
+		imgFS := defaultFS
+		if fsFormatCLI == "" && yi.RootfsFormat != "" {
+			imgFS = yi.RootfsFormat
 		}
-	}
-	if !util.FileExists(dockerfile) {
-		return errs.Fail(errs.ExitUsage, "no Dockerfile at %s. koto build needs a Dockerfile; koto convert (prebuilt images) is not built yet.", dockerfile)
-	}
-	if tag == "" && y != nil && y.Name != "" {
-		tag = y.Name
-		if y.Tag != "" {
-			tag += ":" + y.Tag
+		var sizeMiB int
+		if yi.Size != "" {
+			if sz, err := util.ParseSize(yi.Size); err == nil {
+				sizeMiB = int(sz >> 20)
+			}
 		}
-	}
-	if tag == "" {
-		return errs.Fail(errs.ExitUsage, "no image name: use -t NAME:TAG or set name/tag in koto.yml")
-	}
-	ref, err := ParseImageRef(tag)
-	if err != nil {
-		return err
-	}
-	if target == "" && y != nil {
-		target = y.BuildTarget
-	}
+		kRef := resolveYMLKernelRef(y, yi.Kernel)
+		if kRef == "" {
+			kRef = resolveYMLKernelRef(y, y.SourceKernel)
+		}
 
-	// host tools
-	builder := ""
-	for _, b := range []string{"docker", "buildah"} {
-		if p, err := exec.LookPath(b); err == nil {
-			builder = p
-			break
+		steps := StepsFromYMLImage(yi)
+		if len(steps) == 0 {
+			return errs.Fail(errs.ExitUsage, "image %s in %s has no build steps (set from/packages/copy/symlinks/run/steps)", yi.Name, ymlPath)
 		}
-	}
-	if builder == "" {
-		return errs.Fail(errs.ExitHost, "missing tool: koto build needs docker or buildah on the host (plus skopeo, umoci, mksquashfs); run koto doctor")
-	}
-	for _, t := range []string{"skopeo", "umoci", "mksquashfs"} {
-		if _, err := util.LookTool(t); err != nil {
+		util.Outf("building microVM image %s (%s) from %s (koto.yml)", ref.String(), imgFS, ymlPath)
+		if err := buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
+			SizeMiB:      sizeMiB,
+			SquashfsComp: yi.SquashfsComp,
+		}); err != nil {
 			return err
 		}
 	}
-	if err := state.EnsureHome(); err != nil {
-		return err
-	}
-	tmp := state.StatePath("tmp", "build-"+util.RandSuffix(8))
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	buildTag := "koto-build-" + util.RandSuffix(8)
-	defer func() {
-		_ = os.RemoveAll(tmp)
-		if strings.HasSuffix(builder, "docker") {
-			_ = exec.Command(builder, "rmi", buildTag).Run()
-		}
-	}()
-
-	util.Outf("building %s from %s", ref.String(), dockerfile)
-	bargs := []string{"build"}
-	if strings.HasSuffix(builder, "buildah") {
-		bargs = []string{"bud"}
-	}
-	if noCache {
-		bargs = append(bargs, "--no-cache")
-	}
-	if target != "" {
-		bargs = append(bargs, "--target", target)
-	}
-	for _, ba := range buildArgs {
-		bargs = append(bargs, "--build-arg", ba)
-	}
-	bargs = append(bargs, "-t", buildTag, "-f", dockerfile, contextDir)
-	bcmd := exec.Command(builder, bargs...)
-	bcmd.Stdout, bcmd.Stderr = os.Stderr, os.Stderr
-	if err := bcmd.Run(); err != nil {
-		return errs.Fail(errs.ExitBuild, "build failed: %v", err)
-	}
-
-	util.Outf("unpacking layers")
-	ociDir := filepath.Join(tmp, "oci")
-	srcRef := "docker-daemon:" + buildTag + ":latest"
-	if strings.HasSuffix(builder, "buildah") {
-		srcRef = "containers-storage:localhost/" + buildTag + ":latest"
-	}
-	if err := util.RunTool("skopeo", "copy", srcRef, "oci:"+ociDir+":work"); err != nil {
-		return err
-	}
-	cfgOut, err := util.RunToolOut("skopeo", "inspect", "--config", "oci:"+ociDir+":work")
-	if err != nil {
-		return err
-	}
-	var oc OCIConfig
-	if err := json.Unmarshal([]byte(cfgOut), &oc); err != nil {
-		return errs.Fail(errs.ExitBuild, "cannot read image config: %v", err)
-	}
-	bundle := filepath.Join(tmp, "bundle")
-	if err := util.RunTool("umoci", "unpack", "--image", ociDir+":work", bundle); err != nil {
-		return err
-	}
-	rootDir := filepath.Join(bundle, "rootfs")
-	if y != nil && len(y.FilterRemove) > 0 {
-		util.Outf("stripping %s", strings.Join(y.FilterRemove, " "))
-		RemoveInRootfs(rootDir, y.FilterRemove, y.FilterKeep)
-	}
-	EnsureGuestDirs(rootDir)
-	util.Outf("installing /koto-init")
-	util.Outf("packing squashfs (zstd)")
-	squash := filepath.Join(tmp, "rootfs.squashfs")
-	digest, size, err := PackRootfs(rootDir, squash)
-	if err != nil {
-		return err
-	}
-	ic := ConfigFromOCI(oc)
-	ApplyYMLRuntime(&ic, y)
-	img := &Image{
-		Name: ref.Repo, Registry: ref.Registry, Tag: ref.Tag,
-		ID: util.ShortDigest(digest), Digest: digest, Size: size,
-		Created: util.NowStamp(), Config: ic,
-		History: []HistoryStep{
-			{Step: "dockerfile build", Size: util.DirSize(rootDir)},
-			{Step: "filter + /koto-init", Size: 0},
-			{Step: "pack squashfs (zstd)", Size: size},
-		},
-	}
-	_ = os.RemoveAll(img.Dir())
-	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := util.CopyFile(squash, img.Rootfs(), 0o600); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := SaveImage(img); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	state.EmitEvent("image", img.Ref().String(), "build", "")
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))
 	return nil
+}
+
+// EnsureImageForRun checks whether imageArg is available in the local Koto image store.
+// If not cached locally, it builds the image from ymlPath (or ./koto.yml if matching images.<name> exists)
+// or otherwise pulls it from an OCI registry using Koto's pure-Go OCI v2 client.
+func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
+	if pullPolicy == "" {
+		pullPolicy = "missing"
+	}
+	if pullPolicy != "missing" && pullPolicy != "always" && pullPolicy != "never" {
+		return nil, errs.Fail(errs.ExitUsage, "invalid --pull %q (missing|always|never)", pullPolicy)
+	}
+
+	lookupLocal := func() (*Image, bool) {
+		if img, err := ResolveImage(imageArg); err == nil {
+			return img, true
+		}
+		if pullRef, err := ResolvePullRef(imageArg); err == nil {
+			if img, err := LoadImage(pullRef); err == nil {
+				return img, true
+			}
+		}
+		return nil, false
+	}
+
+	if pullPolicy != "always" {
+		if img, ok := lookupLocal(); ok {
+			return img, nil
+		}
+		if pullPolicy == "never" {
+			return nil, errs.NotFound("image", imageArg)
+		}
+	}
+
+	// Missing locally (or --pull always): check koto.yml first so local image recipes build cleanly.
+	resolvedYML := ymlPath
+	if resolvedYML == "" {
+		for _, cand := range []string{"koto.yml", "koto.yaml"} {
+			if util.FileExists(cand) {
+				resolvedYML = cand
+				break
+			}
+		}
+	}
+	if resolvedYML != "" && util.FileExists(resolvedYML) {
+		if y, err := LoadKotoYML(resolvedYML); err == nil {
+			if _, ok := findYMLImage(y, imageArg); ok {
+				util.Outf("image %s not present locally; building from %s...", imageArg, resolvedYML)
+				if berr := Build([]string{"-f", resolvedYML, "-t", imageArg, filepath.Dir(resolvedYML)}); berr != nil {
+					return nil, berr
+				}
+				if img, ok := lookupLocal(); ok {
+					return img, nil
+				}
+			}
+		}
+	}
+
+	// Otherwise pull from OCI registry via Koto's pure-Go HTTP v2 client.
+	util.Outf("image %s not present locally; pulling from OCI registry...", imageArg)
+	if perr := PullCmd([]string{imageArg}); perr != nil {
+		return nil, perr
+	}
+	if img, ok := lookupLocal(); ok {
+		return img, nil
+	}
+	return nil, errs.NotFound("image", imageArg)
 }

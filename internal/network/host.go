@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/yourorg/koto/internal/errs"
@@ -16,7 +17,121 @@ func linkExists(name string) bool {
 	return err == nil
 }
 
-// HostSetup creates the bridge, the nftables tables and the NAT rules for a network.
+func netInputChain(n *Network) string  { return "kin_" + strings.ReplaceAll(n.Name, ".", "_") }
+func netOutputChain(n *Network) string { return "kout_" + strings.ReplaceAll(n.Name, ".", "_") }
+
+// parsePolicyEndpoint parses "CIDR[:PORT[/proto]]" into nftables match fragments.
+func parsePolicyEndpoint(spec string) (cidr string, proto string, port int, err error) {
+	hostPart, portPart, hasPort := strings.Cut(spec, ":")
+	if _, ipnet, perr := net.ParseCIDR(hostPart); perr == nil && ipnet.IP.To4() != nil {
+		cidr = ipnet.String()
+	} else if ip := net.ParseIP(hostPart); ip != nil && ip.To4() != nil {
+		cidr = ip.String() + "/32"
+	} else {
+		return "", "", 0, errs.Fail(errs.ExitUsage, "invalid network policy CIDR/IP %q", hostPart)
+	}
+	if hasPort && portPart != "" {
+		pStr, pr, _ := strings.Cut(portPart, "/")
+		if pr == "" {
+			pr = "tcp"
+		}
+		if pr != "tcp" && pr != "udp" {
+			return "", "", 0, errs.Fail(errs.ExitUsage, "invalid protocol %q in %q (tcp|udp)", pr, spec)
+		}
+		p, perr := strconv.Atoi(pStr)
+		if perr != nil || p < 1 || p > 65535 {
+			return "", "", 0, errs.Fail(errs.ExitUsage, "invalid port %q in %q", pStr, spec)
+		}
+		proto, port = pr, p
+	}
+	return cidr, proto, port, nil
+}
+
+// BuildNetPolicyScript generates the nftables commands enforcing localhost isolation,
+// inbound access rules, and outbound egress controls for network n.
+func BuildNetPolicyScript(n *Network) (string, error) {
+	inChain := netInputChain(n)
+	outChain := netOutputChain(n)
+	var b strings.Builder
+
+	// Host input chain: isolate host localhost & host sockets from guest bridge by default.
+	b.WriteString(fmt.Sprintf("add chain inet koto %s\nflush chain inet koto %s\n", inChain, inChain))
+	b.WriteString(fmt.Sprintf("add rule inet koto %s ct state established,related accept\n", inChain))
+	if EffectiveIsolateLocalhost(n) {
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr 127.0.0.0/8 drop comment \"koto-isolate-loopback\"\n", inChain))
+		b.WriteString(fmt.Sprintf("add rule inet koto %s fib daddr type local drop comment \"koto-isolate-host-local\"\n", inChain))
+	}
+
+	// Outbound/forward chain for traffic originating from or destined to n.Subnet.
+	b.WriteString(fmt.Sprintf("add chain inet koto %s\nflush chain inet koto %s\n", outChain, outChain))
+	b.WriteString(fmt.Sprintf("add rule inet koto %s ct state established,related accept\n", outChain))
+	if EffectiveIsolateLocalhost(n) {
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr 127.0.0.0/8 drop comment \"koto-fwd-no-loopback\"\n", outChain))
+	}
+
+	// Same-bridge VM-to-VM traffic follows InboundDefault unless allowed
+	if EffectiveInboundDefault(n) == "allow" {
+		b.WriteString(fmt.Sprintf("add rule inet koto %s iifname \"%s\" oifname \"%s\" accept\n", outChain, n.Bridge, n.Bridge))
+	}
+
+	// Explicit inbound allow rules (CIDR[:PORT[/proto]]) into n.Subnet
+	for _, spec := range n.InboundAllow {
+		cidr, proto, port, err := parsePolicyEndpoint(spec)
+		if err != nil {
+			return "", err
+		}
+		if proto != "" && port > 0 {
+			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s %s dport %d accept\n", outChain, cidr, n.Subnet, proto, port))
+		} else {
+			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s accept\n", outChain, cidr, n.Subnet))
+		}
+	}
+	// DNAT'd published ports (ct status dnat) are explicitly allowed inbound
+	b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s ct status dnat accept\n", outChain, n.Subnet))
+
+	// Explicit outbound deny rules take precedence
+	for _, spec := range n.OutboundDeny {
+		cidr, proto, port, err := parsePolicyEndpoint(spec)
+		if err != nil {
+			return "", err
+		}
+		if proto != "" && port > 0 {
+			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s %s dport %d drop\n", outChain, n.Subnet, cidr, proto, port))
+		} else {
+			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s drop\n", outChain, n.Subnet, cidr))
+		}
+	}
+
+	// Outbound policy: none | restricted | nat
+	switch EffectiveOutbound(n) {
+	case "none":
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" drop comment \"koto-egress-none\"\n", outChain, n.Subnet, n.Bridge))
+	case "restricted":
+		for _, spec := range n.OutboundAllow {
+			cidr, proto, port, err := parsePolicyEndpoint(spec)
+			if err != nil {
+				return "", err
+			}
+			if proto != "" && port > 0 {
+				b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" ip daddr %s %s dport %d accept\n", outChain, n.Subnet, n.Bridge, cidr, proto, port))
+			} else {
+				b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" ip daddr %s accept\n", outChain, n.Subnet, n.Bridge, cidr))
+			}
+		}
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" drop comment \"koto-egress-restricted-drop\"\n", outChain, n.Subnet, n.Bridge))
+	case "nat":
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" accept comment \"koto-egress-nat\"\n", outChain, n.Subnet, n.Bridge))
+	}
+
+	if EffectiveInboundDefault(n) == "deny" {
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s drop comment \"koto-inbound-deny\"\n", outChain, n.Subnet))
+	} else {
+		b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s accept comment \"koto-inbound-allow\"\n", outChain, n.Subnet))
+	}
+	return b.String(), nil
+}
+
+// HostSetup creates the bridge, nftables tables, localhost isolation, and inbound/outbound policies for a network.
 // It is safe to run more than once.
 func HostSetup(n *Network) error {
 	if err := util.RequireRoot("network setup"); err != nil {
@@ -33,6 +148,9 @@ func HostSetup(n *Network) error {
 			return err
 		}
 	}
+	if n.MTU > 0 {
+		_ = util.RunTool("ip", "link", "set", "dev", n.Bridge, "mtu", strconv.Itoa(n.MTU))
+	}
 	_, prefix, _ := strings.Cut(n.Subnet, "/")
 	out, _ := util.RunToolOut("ip", "-o", "addr", "show", "dev", n.Bridge)
 	if !strings.Contains(out, n.Gateway+"/"+prefix) {
@@ -44,44 +162,72 @@ func HostSetup(n *Network) error {
 		return err
 	}
 
-	// Allow forwarding between the host and the VMs.
+	// Forwarding needed for routed guest traffic when outbound NAT/restricted is enabled;
+	// keep global route_localnet untouched (disabled) so host localhost stays isolated.
 	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644)
-	// Allow the host to reach forwarded ports on 127.0.0.1.
-	_ = os.WriteFile("/proc/sys/net/ipv4/conf/all/route_localnet", []byte("1"), 0o644)
+	if EffectiveIsolateLocalhost(n) {
+		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet", []byte("0"), 0o644)
+	}
 
 	base := `add table ip koto
 add chain ip koto prerouting { type nat hook prerouting priority dstnat; policy accept; }
 add chain ip koto output { type nat hook output priority dstnat; policy accept; }
 add chain ip koto postrouting { type nat hook postrouting priority srcnat; policy accept; }
 add table inet koto
+add chain inet koto input { type filter hook input priority -1; policy accept; }
 add chain inet koto forward { type filter hook forward priority -1; policy accept; }
 `
 	if err := util.RunToolIn(base, "nft", "-f", "-"); err != nil {
 		return err
 	}
 
-	fwd, _ := util.RunToolOut("nft", "list", "table", "inet", "koto")
-	if !strings.Contains(fwd, n.Subnet) {
-		rules := fmt.Sprintf("add rule inet koto forward ip saddr %s accept\nadd rule inet koto forward ip daddr %s accept\n", n.Subnet, n.Subnet)
+	script, err := BuildNetPolicyScript(n)
+	if err != nil {
+		return err
+	}
+	if err := util.RunToolIn(script, "nft", "-f", "-"); err != nil {
+		return err
+	}
+
+	inChain := netInputChain(n)
+	inOut, _ := util.RunToolOut("nft", "list", "chain", "inet", "koto", "input")
+	inComment := fmt.Sprintf(`"koto-in-%s"`, n.Name)
+	if !strings.Contains(inOut, inComment) {
+		if err := util.RunTool("nft", "insert", "rule", "inet", "koto", "input",
+			"iifname", n.Bridge, "jump", inChain, "comment", inComment); err != nil {
+			return err
+		}
+	}
+
+	outChain := netOutputChain(n)
+	fwd, _ := util.RunToolOut("nft", "list", "chain", "inet", "koto", "forward")
+	fwdComment := fmt.Sprintf(`"koto-net-%s"`, n.Name)
+	if !strings.Contains(fwd, fwdComment) {
+		rules := fmt.Sprintf(
+			"add rule inet koto forward ip saddr %s jump %s comment %s\nadd rule inet koto forward ip daddr %s jump %s comment %s\n",
+			n.Subnet, outChain, fwdComment, n.Subnet, outChain, fwdComment,
+		)
 		if err := util.RunToolIn(rules, "nft", "-f", "-"); err != nil {
 			return err
 		}
 	}
 
-	if !n.NATDisabled {
-		nat, _ := util.RunToolOut("nft", "list", "table", "ip", "koto")
-		if !strings.Contains(nat, n.Subnet) {
+	// Manage NAT masquerade rule cleanly according to EffectiveOutbound(n)
+	natOut, _ := util.RunToolOut("nft", "-a", "list", "chain", "ip", "koto", "postrouting")
+	hasMasq := strings.Contains(natOut, "ip saddr "+n.Subnet) && strings.Contains(natOut, "masquerade")
+	if EffectiveOutbound(n) != "none" {
+		if !hasMasq {
 			rule := fmt.Sprintf("add rule ip koto postrouting ip saddr %s oifname != \"%s\" masquerade\n", n.Subnet, n.Bridge)
 			if err := util.RunToolIn(rule, "nft", "-f", "-"); err != nil {
 				return err
 			}
 		}
-		// Traffic from the host's 127.0.0.1 must also be masqueraded,
-		// or the VM replies to an address the host cannot route back to.
-		if !strings.Contains(nat, "127.0.0.0/8") {
-			rule := fmt.Sprintf("add rule ip koto postrouting ip saddr 127.0.0.0/8 oifname \"%s\" masquerade\n", n.Bridge)
-			if err := util.RunToolIn(rule, "nft", "-f", "-"); err != nil {
-				return err
+	} else if hasMasq {
+		for _, line := range strings.Split(natOut, "\n") {
+			if strings.Contains(line, "ip saddr "+n.Subnet) && strings.Contains(line, "masquerade") {
+				if match := nftHandleRe.FindStringSubmatch(line); match != nil {
+					_ = util.RunTool("nft", "delete", "rule", "ip", "koto", "postrouting", "handle", match[1])
+				}
 			}
 		}
 	}
@@ -108,7 +254,7 @@ func VMNetDown(tap string) {
 	}
 }
 
-// RemoveSubnetRules deletes every nftables rule that mentions a subnet.
+// RemoveSubnetRules deletes every nftables rule that mentions a subnet or network jump comment.
 func RemoveSubnetRules(subnet string) error {
 	for _, table := range []string{"inet", "ip"} {
 		out, err := util.RunToolOut("nft", "-a", "list", "table", table, "koto")
@@ -127,7 +273,7 @@ func RemoveSubnetRules(subnet string) error {
 					chain = fields[1]
 				}
 			}
-			if strings.HasPrefix(chain, "kfw_") {
+			if strings.HasPrefix(chain, "kfw_") || strings.HasPrefix(chain, "kin_") || strings.HasPrefix(chain, "kout_") {
 				continue
 			}
 			if strings.Contains(line, subnet) {
@@ -142,7 +288,7 @@ func RemoveSubnetRules(subnet string) error {
 	return nil
 }
 
-// RemoveNetworkHostResources deletes the firewall, the subnet rules and the bridge of a network.
+// RemoveNetworkHostResources deletes the firewall, policy chains, subnet rules and the bridge of a network.
 func RemoveNetworkHostResources(n *Network) error {
 	if err := util.RequireRoot("network cleanup"); err != nil {
 		return err
@@ -152,6 +298,11 @@ func RemoveNetworkHostResources(n *Network) error {
 	}
 	if err := RemoveSubnetRules(n.Subnet); err != nil {
 		return err
+	}
+	for _, chainName := range []string{netInputChain(n), netOutputChain(n)} {
+		if _, err := util.RunToolOut("nft", "list", "chain", "inet", "koto", chainName); err == nil {
+			_ = util.RunTool("nft", "delete", "chain", "inet", "koto", chainName)
+		}
 	}
 	if linkExists(n.Bridge) {
 		if err := util.RunTool("ip", "link", "del", n.Bridge); err != nil {
@@ -167,27 +318,19 @@ func SetNAT(n *Network, enabled bool) error {
 		return err
 	}
 	if enabled {
-		wasDisabled := n.NATDisabled
 		n.NATDisabled = false
+		if n.Outbound == "none" {
+			n.Outbound = "nat"
+		}
 		if err := HostSetup(n); err != nil {
-			n.NATDisabled = wasDisabled
 			return err
 		}
 	} else {
-		out, err := util.RunToolOut("nft", "-a", "list", "chain", "ip", "koto", "postrouting")
-		if err != nil {
+		n.NATDisabled = true
+		n.Outbound = "none"
+		if err := HostSetup(n); err != nil {
 			return err
 		}
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, "ip saddr "+n.Subnet) && strings.Contains(line, "masquerade") {
-				if match := nftHandleRe.FindStringSubmatch(line); match != nil {
-					if err := util.RunTool("nft", "delete", "rule", "ip", "koto", "postrouting", "handle", match[1]); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		n.NATDisabled = true
 	}
 	if err := Save(n); err != nil {
 		return errs.Fail(errs.ExitFailed, "save network NAT state: %v", err)

@@ -72,7 +72,7 @@ func runInit() int {
 
 // readConfig mounts the config drive and reads koto.json. Missing values get defaults.
 func readConfig() agentproto.GuestConfig {
-	cfg := agentproto.GuestConfig{Hostname: "koto", DNS: []string{"1.1.1.1"}}
+	cfg := agentproto.GuestConfig{Hostname: "koto"}
 	_ = os.MkdirAll("/run/koto", 0o700)
 	if err := syscall.Mount("/dev/vdb", "/run/koto", "ext4", syscall.MS_RDONLY, ""); err == nil {
 		if err := readJSONFile("/run/koto/koto.json", &cfg); err != nil {
@@ -107,22 +107,34 @@ func mountGuestMounts(cfg agentproto.GuestConfig) {
 		}
 		var err error
 		if m.FSType == "tmpfs" {
-			opts := "mode=0755"
+			mode := m.Mode
+			if mode == "" {
+				if m.Path == "/tmp" {
+					mode = "1777"
+				} else {
+					mode = "0755"
+				}
+			}
+			opts := "mode=" + mode
 			if m.SizeBytes > 0 {
 				opts += fmt.Sprintf(",size=%d", m.SizeBytes)
 			}
 			err = syscall.Mount("tmpfs", m.Path, "tmpfs", 0, opts)
 		} else {
 			flags := uintptr(0)
-			if m.RO {
+			fstype := m.FSType
+			if fstype == "" {
+				fstype = "ext4"
+			}
+			if m.RO || fstype == "squashfs" {
 				flags |= syscall.MS_RDONLY
 			}
-			err = syscall.Mount(m.Device, m.Path, "ext4", flags, "")
+			err = syscall.Mount(m.Device, m.Path, fstype, flags, "")
 		}
 		if err != nil {
-			guestLogf("mount %s at %s failed: %v", m.Device, m.Path, err)
+			guestLogf("mount %s at %s (%s) failed: %v", m.Device, m.Path, m.FSType, err)
 		} else {
-			guestLogf("mounted %s at %s (ro=%v)", m.Device, m.Path, m.RO)
+			guestLogf("mounted %s at %s (fstype=%s ro=%v)", m.Device, m.Path, m.FSType, m.RO)
 		}
 	}
 }

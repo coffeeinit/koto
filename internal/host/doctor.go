@@ -50,21 +50,20 @@ func DoctorCmd(rest []string) error {
 	check(kvm, "/dev/kvm accessible", "")
 	fcVer := fc.Version()
 	check(fcVer != "", "firecracker", " "+fcVer)
+	_, jailerErr := exec.LookPath("jailer")
+	warn(jailerErr == nil, "jailer (chroot + seccomp + cgroups sandbox)", "")
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
 	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
 		_, err := exec.LookPath(t)
 		check(err == nil, "tool "+t, "")
 	}
-	for _, t := range []string{"skopeo", "umoci", "mksquashfs", "unsquashfs"} {
+	for _, t := range []string{"mksquashfs", "unsquashfs"} {
 		_, err := exec.LookPath(t)
-		warn(err == nil, "tool "+t+" (images)", "")
+		warn(err == nil, "tool "+t+" (microVM rootfs & squashfs volumes)", "")
 	}
-	_, dockerErr := exec.LookPath("docker")
-	_, buildahErr := exec.LookPath("buildah")
-	warn(dockerErr == nil || buildahErr == nil, "docker or buildah (build)", "")
 	for _, t := range []string{"e2fsck", "resize2fs", "dumpe2fs"} {
 		_, err := exec.LookPath(t)
-		warn(err == nil, "tool "+t+" (volumes)", "")
+		warn(err == nil, "tool "+t+" (ext4 volumes)", "")
 	}
 	warn(os.Geteuid() == 0, "running as root (needed to start VMs)", "")
 	_, bridgeErr := util.RunToolOut("ip", "link", "show", errs.DefaultBridge)

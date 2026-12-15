@@ -1,6 +1,9 @@
 package errs
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // ExitError carries an exit code and a message to main.
 type ExitError struct {
@@ -13,6 +16,22 @@ func (e ExitError) Error() string {
 		return e.Msg
 	}
 	return fmt.Sprintf("exit %d", e.Code)
+}
+
+// CodeOf extracts the process exit code from err (0 for nil or HelpError, 1 for plain errors).
+func CodeOf(err error) int {
+	if err == nil {
+		return ExitOK
+	}
+	var he HelpError
+	if errors.As(err, &he) {
+		return ExitOK
+	}
+	var ee ExitError
+	if errors.As(err, &ee) {
+		return ee.Code
+	}
+	return ExitFailed
 }
 
 // Fail returns an ExitError with a formatted message.

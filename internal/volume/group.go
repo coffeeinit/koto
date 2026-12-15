@@ -72,56 +72,145 @@ func Group(rest []string, h Hooks) error {
 }
 
 func createCmd(args []string) error {
-	var size string
+	var size, format, seed, label, mkfsOpts string
+	var readOnly bool
 	fs := cli.NewFlags()
 	fs.Str("size", &size)
-	args, err := fs.Parse(args, "usage: koto volume create [--size 1g] NAME\n")
+	fs.Str("format,fs", &format)
+	fs.Str("seed", &seed)
+	fs.Str("label", &label)
+	fs.Str("mkfs-opts", &mkfsOpts)
+	fs.Bool("read-only,ro", &readOnly)
+	args, err := fs.Parse(args, "usage: koto volume create [--size 1g] [--format ext4|squashfs|raw] [--seed DIR] [--label LABEL] [--mkfs-opts OPTS] [--read-only] NAME\n")
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume create [--size 1g] NAME")
+		return errs.Fail(errs.ExitUsage, "usage: koto volume create [--size 1g] [--format ext4|squashfs|raw] [--seed DIR] NAME")
 	}
 	name := args[0]
 	if err := util.ValidName("volume", name); err != nil {
 		return err
 	}
+	if format == "" {
+		format = "ext4"
+	}
+	format = strings.ToLower(format)
+	if format != "ext4" && format != "squashfs" && format != "raw" {
+		return errs.Fail(errs.ExitUsage, "invalid --format %q (want ext4, squashfs, or raw)", format)
+	}
 	if util.FileExists(Path(name)) {
 		return errs.Fail(errs.ExitFailed, "volume %q already exists", name)
 	}
-	if size == "" {
-		size = "1g"
-	}
-	bytesN, err := util.ParseSize(size)
-	if err != nil {
-		return err
-	}
-	if bytesN < 16<<20 {
-		return errs.Fail(errs.ExitUsage, "volume size must be at least 16MiB")
-	}
-	if _, err := util.LookTool("mkfs.ext4"); err != nil {
-		return err
+	if seed != "" {
+		st, err := os.Stat(seed)
+		if err != nil || !st.IsDir() {
+			return errs.Fail(errs.ExitUsage, "--seed %q must be an existing directory", seed)
+		}
 	}
 	if err := state.EnsureHome(); err != nil {
 		return err
 	}
-	f, err := os.Create(Path(name))
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := f.Truncate(bytesN); err != nil {
+
+	outPath := PathFor(name, format)
+	var bytesN int64
+
+	switch format {
+	case "squashfs":
+		if seed == "" {
+			return errs.Fail(errs.ExitUsage, "squashfs volumes require --seed DIR to pack read-only contents")
+		}
+		if _, err := util.LookTool("mksquashfs"); err != nil {
+			return err
+		}
+		readOnly = true
+		if err := util.RunTool("mksquashfs", seed, outPath, "-comp", "zstd", "-noappend", "-no-progress", "-quiet"); err != nil {
+			_ = os.Remove(outPath)
+			return err
+		}
+		if st, err := os.Stat(outPath); err == nil {
+			bytesN = st.Size()
+		}
+	case "raw":
+		if size == "" {
+			size = "1g"
+		}
+		bytesN, err = util.ParseSize(size)
+		if err != nil {
+			return err
+		}
+		if bytesN < 1<<20 {
+			return errs.Fail(errs.ExitUsage, "raw volume size must be at least 1MiB")
+		}
+		f, err := os.Create(outPath)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		if err := f.Truncate(bytesN); err != nil {
+			f.Close()
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
 		f.Close()
+	case "ext4":
+		if size == "" {
+			if seed != "" {
+				needed := (util.DirSize(seed) >> 20) + 64
+				if needed < 64 {
+					needed = 64
+				}
+				size = fmt.Sprintf("%dM", needed)
+			} else {
+				size = "1g"
+			}
+		}
+		bytesN, err = util.ParseSize(size)
+		if err != nil {
+			return err
+		}
+		if bytesN < 16<<20 {
+			return errs.Fail(errs.ExitUsage, "volume size must be at least 16MiB")
+		}
+		if _, err := util.LookTool("mkfs.ext4"); err != nil {
+			return err
+		}
+		f, err := os.Create(outPath)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		if err := f.Truncate(bytesN); err != nil {
+			f.Close()
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		f.Close()
+		mkArgs := []string{"-q", "-F"}
+		if label != "" {
+			mkArgs = append(mkArgs, "-L", label)
+		}
+		if seed != "" {
+			mkArgs = append(mkArgs, "-d", seed)
+		}
+		if mkfsOpts != "" {
+			mkArgs = append(mkArgs, strings.Fields(mkfsOpts)...)
+		}
+		mkArgs = append(mkArgs, outPath)
+		if err := util.RunTool("mkfs.ext4", mkArgs...); err != nil {
+			_ = os.Remove(outPath)
+			return err
+		}
+	}
+
+	if err := Save(&Volume{
+		Name:     name,
+		Format:   format,
+		Label:    label,
+		Seed:     seed,
+		ReadOnly: readOnly,
+		Size:     bytesN,
+		Created:  util.NowStamp(),
+	}); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	f.Close()
-	if err := util.RunTool("mkfs.ext4", "-q", "-F", Path(name)); err != nil {
-		_ = os.Remove(Path(name))
-		return err
-	}
-	if err := Save(&Volume{Name: name, Size: bytesN, Created: util.NowStamp()}); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	state.EmitEvent("volume", name, "create", util.HumanSize(bytesN))
+	state.EmitEvent("volume", name, "create", format+" "+util.HumanSize(bytesN))
 	util.Outf("%s", name)
 	return nil
 }
@@ -145,12 +234,17 @@ func lsCmd(args []string, h Hooks) error {
 			break
 		}
 		rows = append(rows, map[string]any{
-			"Name": vol.Name, "Size": util.HumanSize(vol.Size),
-			"Used": util.HumanSize(UsedBytes(vol.Name)), "AttachedTo": attached, "Mount": mount,
+			"Name":       vol.Name,
+			"Format":     vol.EffectiveFormat(),
+			"Size":       util.HumanSize(vol.Size),
+			"Used":       util.HumanSize(UsedBytes(vol.Name)),
+			"AttachedTo": attached,
+			"Mount":      mount,
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Size", Header: "SIZE"}, {Key: "Used", Header: "USED"},
+		{Key: "Name", Header: "NAME"}, {Key: "Format", Header: "FORMAT"},
+		{Key: "Size", Header: "SIZE"}, {Key: "Used", Header: "USED"},
 		{Key: "AttachedTo", Header: "ATTACHED TO"}, {Key: "Mount", Header: "MOUNT"},
 	}
 	return cli.RenderRows(rows, cols, lf, "Name")
@@ -168,7 +262,9 @@ func inspectCmd(args []string, h Hooks) error {
 		}
 		free, ok := FreeBytes(name)
 		freeStr := "unknown (dumpe2fs missing)"
-		if ok {
+		if vol.EffectiveFormat() != "ext4" {
+			freeStr = "0B (" + vol.EffectiveFormat() + ")"
+		} else if ok {
 			freeStr = util.HumanSize(free)
 		}
 		var attached []string
@@ -199,8 +295,12 @@ func attachCmd(args []string, h Hooks) error {
 	if len(args) != 2 || mount == "" || !strings.HasPrefix(mount, "/") {
 		return errs.Fail(errs.ExitUsage, "usage: koto volume attach NAME VM --mount /PATH [--read-only]")
 	}
-	if _, err := Load(args[0]); err != nil {
+	vol, err := Load(args[0])
+	if err != nil {
 		return err
+	}
+	if vol.ReadOnly || vol.EffectiveFormat() == "squashfs" {
+		readOnly = true
 	}
 	if h.Attach == nil {
 		return errs.Fail(errs.ExitHost, "volume attach needs the VM package hooks")
@@ -236,6 +336,9 @@ func resizeCmd(args []string, h Hooks) error {
 	vol, err := Load(args[0])
 	if err != nil {
 		return err
+	}
+	if vol.EffectiveFormat() != "ext4" {
+		return errs.Fail(errs.ExitUsage, "resize is only supported for ext4 volumes (got %s)", vol.EffectiveFormat())
 	}
 	newSize, err := util.ParseSize(size)
 	if err != nil {
@@ -301,10 +404,18 @@ func CloneVolume(src, dstName string, h Hooks) error {
 			return errs.Fail(errs.ExitFailed, "volume %s is attached to running vm %s; stop it first for a consistent clone", source.Name, other.Name)
 		}
 	}
-	if err := util.CopyFile(Path(source.Name), Path(dstName), 0o600); err != nil {
+	dstPath := PathFor(dstName, source.EffectiveFormat())
+	if err := util.CopyFile(Path(source.Name), dstPath, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "clone: %v", err)
 	}
-	if err := Save(&Volume{Name: dstName, Size: source.Size, Created: util.NowStamp()}); err != nil {
+	if err := Save(&Volume{
+		Name:     dstName,
+		Format:   source.EffectiveFormat(),
+		Label:    source.Label,
+		ReadOnly: source.ReadOnly,
+		Size:     source.Size,
+		Created:  util.NowStamp(),
+	}); err != nil {
 		_ = Remove(dstName)
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -321,8 +432,13 @@ func checkCmd(args []string) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, "usage: koto volume check NAME")
 	}
-	if _, err := Load(args[0]); err != nil {
+	vol, err := Load(args[0])
+	if err != nil {
 		return err
+	}
+	if vol.EffectiveFormat() != "ext4" {
+		util.Outf("%s: %s volume (%s)", vol.Name, vol.EffectiveFormat(), util.HumanSize(vol.Size))
+		return nil
 	}
 	p, err := util.LookTool("e2fsck")
 	if err != nil {
@@ -354,6 +470,9 @@ func formatCmd(args []string, h Hooks) error {
 	vol, err := Load(args[0])
 	if err != nil {
 		return err
+	}
+	if vol.EffectiveFormat() != "ext4" {
+		return errs.Fail(errs.ExitUsage, "cannot re-format read-only %s volume %s", vol.EffectiveFormat(), vol.Name)
 	}
 	if att := AttachedTo(h, vol.Name); len(att) > 0 {
 		return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", vol.Name, att[0].Name)
@@ -420,7 +539,7 @@ func backupCmd(args []string, h Hooks) error {
 		}
 	}
 	if output == "" {
-		output = vol.Name + ".ext4.gz"
+		output = vol.Name + "." + vol.EffectiveFormat() + ".gz"
 	}
 	srcAbs, srcErr := filepath.Abs(Path(vol.Name))
 	dstAbs, dstErr := filepath.Abs(output)
@@ -488,7 +607,15 @@ func mountCmd(verb string, args []string) error {
 		if err := os.MkdirAll(mountDir, 0o700); err != nil {
 			return errs.Fail(errs.ExitFailed, "create mountpoint: %v", err)
 		}
-		if err := util.RunTool("mount", "-t", "ext4", "-o", "loop", Path(vol.Name), mountDir); err != nil {
+		fstype := vol.EffectiveFormat()
+		if fstype == "raw" {
+			return errs.Fail(errs.ExitUsage, "raw volume %s has no formatted filesystem to mount on host", vol.Name)
+		}
+		opts := "loop"
+		if vol.ReadOnly || fstype == "squashfs" {
+			opts = "loop,ro"
+		}
+		if err := util.RunTool("mount", "-t", fstype, "-o", opts, Path(vol.Name), mountDir); err != nil {
 			return err
 		}
 		util.Outf("%s", mountDir)

@@ -101,6 +101,10 @@ func NetworkAttach(netName, vmName string, connect bool) error {
 
 // VolumeAttach mounts a volume into a VM at dest.
 func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
+	vol, err := volume.Load(volName)
+	if err != nil {
+		return err
+	}
 	v, err := Load(vmName)
 	if err != nil {
 		return err
@@ -113,14 +117,16 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 			return errs.Fail(errs.ExitFailed, "something is already mounted at %s in %s", dest, v.Name)
 		}
 	}
-	if !readOnly {
+	fsType := vol.EffectiveFormat()
+	ro := readOnly || vol.ReadOnly || fsType == "squashfs"
+	if !ro {
 		for _, other := range VolumeAttachments(volName) {
 			if other.Name != v.Name && (other.State == "running" || other.State == "paused") {
 				return errs.Fail(errs.ExitFailed, "volume %s is attached to running vm %s (ext4 is single-writer; use --read-only to share)", volName, other.Name)
 			}
 		}
 	}
-	v.Mounts = append(v.Mounts, VMMount{Volume: volName, Dest: dest, RO: readOnly})
+	v.Mounts = append(v.Mounts, VMMount{Volume: volName, Dest: dest, FSType: fsType, RO: ro})
 	if err := saveOrFail(v); err != nil {
 		return err
 	}

@@ -42,19 +42,14 @@ func pull(name string) error {
 	if err != nil {
 		return err
 	}
-	for _, t := range []string{"skopeo", "umoci", "mksquashfs"} {
-		if _, err := util.LookTool(t); err != nil {
-			return err
-		}
+	if _, err := util.LookTool("mksquashfs"); err != nil {
+		return err
 	}
-	src := ref.String()
-	if ref.Registry == "" {
-		if strings.Contains(ref.Repo, "/") {
-			src = "docker.io/" + ref.Repo + ":" + ref.Tag
-		} else {
-			src = "docker.io/library/" + ref.Repo + ":" + ref.Tag
-		}
+	pullRef := ref
+	if pullRef.Registry == "" {
+		pullRef.Registry = "docker.io"
 	}
+	src := pullRef.String()
 	if err := state.EnsureHome(); err != nil {
 		return err
 	}
@@ -63,13 +58,9 @@ func pull(name string) error {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	defer os.RemoveAll(tmp)
-	util.Outf("pulling %s", src)
-	if err := util.RunTool("skopeo", "copy", "docker://"+src, "oci:"+tmp+":base"); err != nil {
-		return err
-	}
-	util.Outf("unpacking layers")
+	util.Outf("pulling %s (pure-Go OCI v2)", src)
 	bundle := filepath.Join(tmp, "bundle")
-	if err := util.RunTool("umoci", "unpack", "--image", tmp+":base", bundle); err != nil {
+	if err := image.PullOCINative(pullRef, bundle); err != nil {
 		return err
 	}
 	rootDir := filepath.Join(bundle, "rootfs")

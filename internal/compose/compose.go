@@ -275,15 +275,7 @@ func buildService(s service, file, project string) (string, error) {
 	if img == "" {
 		img = project + "/" + s.Name + ":latest"
 	}
-	args := []string{"-t", img}
-	if s.BuildDockerfile != "" {
-		dockerfile := s.BuildDockerfile
-		if !filepath.IsAbs(dockerfile) {
-			dockerfile = filepath.Join(context, dockerfile)
-		}
-		args = append(args, "-f", dockerfile)
-	}
-	args = append(args, context)
+	args := []string{"-t", img, context}
 	if err := image.Build(args); err != nil {
 		return "", err
 	}
