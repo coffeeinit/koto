@@ -1,0 +1,65 @@
+package fc
+
+import "net/url"
+
+// TokenBucket maps Firecracker rate-limiter token bucket settings.
+type TokenBucket struct {
+	Size         int64 `json:"size"`
+	OneTimeBurst int64 `json:"one_time_burst,omitempty"`
+	RefillTime   int64 `json:"refill_time"`
+}
+
+// RateLimiter maps Firecracker bandwidth/ops rate limiting.
+type RateLimiter struct {
+	Bandwidth *TokenBucket `json:"bandwidth,omitempty"`
+	Ops       *TokenBucket `json:"ops,omitempty"`
+}
+
+// DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0-dev.
+type DriveTopology struct {
+	LogicalBlockSize  int `json:"logical_block_size,omitempty"`
+	PhysicalBlockSize int `json:"physical_block_size,omitempty"`
+	OptIOSize         int `json:"opt_io_size,omitempty"`
+}
+
+// Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0-dev).
+type Drive struct {
+	DriveID     string         `json:"drive_id"`
+	PathOnHost  string         `json:"path_on_host"`
+	IsRoot      bool           `json:"is_root_device"`
+	IsReadOnly  bool           `json:"is_read_only"`
+	PartUUID    string         `json:"partuuid,omitempty"`
+	IOEngine    string         `json:"io_engine,omitempty"`    // Sync|Async
+	CacheType   string         `json:"cache_type,omitempty"`   // Unsafe|Writeback
+	NumQueues   int            `json:"num_queues,omitempty"`   // multi-queue virtio-blk
+	BlkSize     int            `json:"blk_size,omitempty"`     // sector size
+	Discard     bool           `json:"discard,omitempty"`      // virtio-blk discard/TRIM
+	ImageFormat string         `json:"image_format,omitempty"` // Raw|Vmdk
+	DmbSizeMiB  int            `json:"dmb_size_mib,omitempty"` // bounce-buffer MiB
+	Topology    *DriveTopology `json:"topology,omitempty"`
+	RateLimiter *RateLimiter   `json:"rate_limiter,omitempty"`
+}
+
+// DrivePatch maps PATCH /drives/{drive_id}.
+type DrivePatch struct {
+	DriveID     string       `json:"drive_id"`
+	PathOnHost  string       `json:"path_on_host,omitempty"`
+	RateLimiter *RateLimiter `json:"rate_limiter,omitempty"`
+}
+
+func (c *Client) PutDrive(d Drive) error {
+	return c.Do("PUT", "/drives/"+url.PathEscape(d.DriveID), d)
+}
+
+func (c *Client) PatchDrive(p DrivePatch) error {
+	return c.Do("PATCH", "/drives/"+url.PathEscape(p.DriveID), p)
+}
+
+// DeleteDrive hot-unplugs a drive in Firecracker 1.19.0-dev (requires PCIe hotplug ports).
+func (c *Client) DeleteDrive(driveID string, force bool) error {
+	path := "/drives/" + url.PathEscape(driveID)
+	if force {
+		path += "?force=true"
+	}
+	return c.Do("DELETE", path, nil)
+}
