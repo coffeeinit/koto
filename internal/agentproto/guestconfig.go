@@ -5,8 +5,9 @@ type GuestMount struct {
 	Device    string `json:"Device"` // /dev/vdc... or "tmpfs"
 	Path      string `json:"Path"`
 	RO        bool   `json:"RO,omitempty"`
-	FSType    string `json:"FSType"` // ext4 | tmpfs
+	FSType    string `json:"FSType"` // ext4 | squashfs | tmpfs
 	SizeBytes int64  `json:"SizeBytes,omitempty"`
+	Mode      string `json:"Mode,omitempty"` // octal mode for tmpfs (e.g. "1777", "0755")
 }
 
 // GuestConfig is the koto.json file on the config drive. The guest init reads it at boot.

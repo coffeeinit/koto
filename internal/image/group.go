@@ -20,6 +20,8 @@ func ImageGroup(rest []string, deps Deps) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "build":
+		return Build(args)
 	case "ls", "list":
 		return ImagesCmd(args)
 	case "inspect":
@@ -91,7 +93,7 @@ func ImageGroup(rest []string, deps Deps) error {
 	case "mount", "unmount":
 		return mountImage(verb, args)
 	case "convert":
-		return errs.NotBuilt("koto image convert", "OCI image conversion is not built; use koto build with a Dockerfile.")
+		return ConvertCmd(args)
 	case "instances":
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, "usage: koto image instances IMAGE")

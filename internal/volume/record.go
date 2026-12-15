@@ -1,4 +1,4 @@
-// Package volume holds the ext4 volume records, volume commands, and copy helpers.
+// Package volume holds the ext4, squashfs, and raw volume records, volume commands, and copy helpers.
 // It does not import the vm package. VM data comes in through Hooks.
 package volume
 
@@ -14,11 +14,15 @@ import (
 	"github.com/yourorg/koto/internal/util"
 )
 
-// Volume is one ext4 volume record.
+// Volume is one volume record.
 type Volume struct {
-	Name    string `json:"Name"`
-	Size    int64  `json:"Size"`
-	Created string `json:"Created"`
+	Name     string `json:"Name"`
+	Format   string `json:"Format,omitempty"` // ext4 | squashfs | raw (default ext4)
+	Label    string `json:"Label,omitempty"`
+	Seed     string `json:"Seed,omitempty"`
+	ReadOnly bool   `json:"ReadOnly,omitempty"`
+	Size     int64  `json:"Size"`
+	Created  string `json:"Created"`
 }
 
 // VMStatus is the view of one VM that volume commands need.
@@ -38,8 +42,40 @@ type Hooks struct {
 	Detach func(volName, vmName string) error
 }
 
-// Path returns the ext4 image file of a volume.
-func Path(name string) string { return state.StatePath("volumes", name+".ext4") }
+// Path returns the host backing file path for a volume, checking stored format if present.
+func Path(name string) string {
+	var vol Volume
+	if util.ReadJSON(metaPath(name), &vol) == nil && vol.Format != "" {
+		return PathFor(name, vol.Format)
+	}
+	for _, ext := range []string{"ext4", "squashfs", "raw"} {
+		p := state.StatePath("volumes", name+"."+ext)
+		if util.FileExists(p) {
+			return p
+		}
+	}
+	return state.StatePath("volumes", name+".ext4")
+}
+
+// PathFor returns the host backing file path for a specific volume format.
+func PathFor(name, format string) string {
+	switch strings.ToLower(format) {
+	case "squashfs":
+		return state.StatePath("volumes", name+".squashfs")
+	case "raw":
+		return state.StatePath("volumes", name+".raw")
+	default:
+		return state.StatePath("volumes", name+".ext4")
+	}
+}
+
+// EffectiveFormat returns the volume format ("ext4" when unset).
+func (v *Volume) EffectiveFormat() string {
+	if v == nil || v.Format == "" {
+		return "ext4"
+	}
+	return strings.ToLower(v.Format)
+}
 
 func metaPath(name string) string { return state.StatePath("volumes", name+".json") }
 
@@ -50,13 +86,26 @@ func Load(name string) (*Volume, error) {
 	}
 	var vol Volume
 	if err := util.ReadJSON(metaPath(name), &vol); err != nil {
-		if !util.FileExists(Path(name)) {
+		p := Path(name)
+		if !util.FileExists(p) {
 			return nil, errs.NotFound("volume", name)
 		}
 		vol = Volume{Name: name}
-		if st, err := os.Stat(Path(name)); err == nil {
+		switch {
+		case strings.HasSuffix(p, ".squashfs"):
+			vol.Format = "squashfs"
+			vol.ReadOnly = true
+		case strings.HasSuffix(p, ".raw"):
+			vol.Format = "raw"
+		default:
+			vol.Format = "ext4"
+		}
+		if st, err := os.Stat(p); err == nil {
 			vol.Size = st.Size()
 		}
+	}
+	if vol.Format == "" {
+		vol.Format = "ext4"
 	}
 	return &vol, nil
 }
@@ -68,8 +117,10 @@ func Save(vol *Volume) error {
 
 // Remove deletes the image file and the metadata of a volume.
 func Remove(name string) error {
-	if err := os.Remove(Path(name)); err != nil && !os.IsNotExist(err) {
-		return err
+	for _, ext := range []string{"ext4", "squashfs", "raw"} {
+		if err := os.Remove(PathFor(name, ext)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if err := os.Remove(metaPath(name)); err != nil && !os.IsNotExist(err) {
 		return err
@@ -87,6 +138,9 @@ func List() []*Volume {
 		}
 		var vol Volume
 		if util.ReadJSON(filepath.Join(state.StatePath("volumes"), e.Name()), &vol) == nil {
+			if vol.Format == "" {
+				vol.Format = "ext4"
+			}
 			out = append(out, &vol)
 		}
 	}
@@ -105,6 +159,10 @@ func UsedBytes(name string) int64 {
 
 // FreeBytes returns the free space in the filesystem, read with dumpe2fs.
 func FreeBytes(name string) (int64, bool) {
+	vol, err := Load(name)
+	if err == nil && vol.EffectiveFormat() != "ext4" {
+		return 0, true
+	}
 	out, err := util.RunToolOut("dumpe2fs", "-h", Path(name))
 	if err != nil {
 		return 0, false

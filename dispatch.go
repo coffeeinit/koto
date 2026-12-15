@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/yourorg/koto/internal/apply"
 	"github.com/yourorg/koto/internal/cli"
 	"github.com/yourorg/koto/internal/compose"
 	"github.com/yourorg/koto/internal/errs"
@@ -124,6 +125,8 @@ func dispatch(argv []string) error {
 		return image.PushCmd(rest)
 	case "pull":
 		return image.PullCmd(rest)
+	case "convert":
+		return image.ConvertCmd(rest)
 	case "registry":
 		return image.RegistryGroup(rest)
 	case "login":
@@ -155,7 +158,13 @@ func dispatch(argv []string) error {
 	case "snapshot-editor":
 		return errs.NotBuilt("koto snapshot-editor", "Requires the Firecracker snapshot-editor companion tool.")
 
-	// presets and compose
+	// declarative manifests, presets and compose
+	case "apply":
+		return apply.ApplyCmd(rest, c)
+	case "delete":
+		return apply.DeleteCmd(rest, c)
+	case "get":
+		return apply.GetCmd(rest, c)
 	case "preset":
 		return profile.PresetGroup(rest)
 	case "profile":
@@ -165,13 +174,13 @@ func dispatch(argv []string) error {
 	case "up", "down":
 		return compose.Group(append([]string{cmd}, rest...), c)
 	case "diff":
-		return compose.DiffCmd(rest, c)
+		return apply.DiffCmd(rest, c)
 
 	// system and security
 	case "system":
 		return system.Group(rest)
 	case "security":
-		return security.Group(rest)
+		return security.Group(rest, securityHooks())
 
 	// small top-level commands
 	case "init":

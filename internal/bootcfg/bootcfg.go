@@ -10,15 +10,26 @@ import (
 
 	"github.com/yourorg/koto/internal/agentproto"
 	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/fc"
 	"github.com/yourorg/koto/internal/util"
 )
 
-// FCDrive is a drive entry for the Firecracker API.
+// FCDrive is a drive entry for the Firecracker v1.19.0-dev API.
 type FCDrive struct {
-	ID         string `json:"drive_id"`
-	Path       string `json:"path_on_host"`
-	IsRoot     bool   `json:"is_root_device"`
-	IsReadOnly bool   `json:"is_read_only"`
+	ID          string            `json:"drive_id"`
+	Path        string            `json:"path_on_host"`
+	IsRoot      bool              `json:"is_root_device"`
+	IsReadOnly  bool              `json:"is_read_only"`
+	PartUUID    string            `json:"partuuid,omitempty"`
+	IOEngine    string            `json:"io_engine,omitempty"`
+	CacheType   string            `json:"cache_type,omitempty"`
+	NumQueues   int               `json:"num_queues,omitempty"`
+	BlkSize     int               `json:"blk_size,omitempty"`
+	Discard     bool              `json:"discard,omitempty"`
+	ImageFormat string            `json:"image_format,omitempty"`
+	DmbSizeMiB  int               `json:"dmb_size_mib,omitempty"`
+	Topology    *fc.DriveTopology `json:"topology,omitempty"`
+	RateLimiter *fc.RateLimiter   `json:"rate_limiter,omitempty"`
 }
 
 // GuestMount is one mount that the guest init performs at boot (shared type).
@@ -29,18 +40,30 @@ type GuestConfig = agentproto.GuestConfig
 
 // MountInput describes one volume or host folder to attach.
 type MountInput struct {
+	DriveID     string // optional explicit Firecracker drive_id (default volN)
 	Volume      string // koto volume name, or ""
-	VolumePath  string // ext4 file for Volume
+	VolumePath  string // ext4 or squashfs file for Volume
 	HostPath    string // host folder, packed into ScratchPath when Volume is ""
 	ScratchPath string // where a packed host folder is written
 	Dest        string
+	FSType      string // ext4 | squashfs | raw (default ext4)
 	RO          bool
+	IOEngine    string
+	CacheType   string
+	NumQueues   int
+	BlkSize     int
+	Discard     bool
+	ImageFormat string
+	DmbSizeMiB  int
+	PartUUID    string
+	RateLimiter *fc.RateLimiter
 }
 
 // TmpfsInput describes one memory-backed folder.
 type TmpfsInput struct {
 	Path      string
 	SizeBytes int64
+	Mode      string
 }
 
 // ConfigInput is everything needed to build the drives and the config drive.
@@ -50,12 +73,25 @@ type ConfigInput struct {
 	User            string
 	WorkingDir      string
 	Env             []string
+	DNS             []string
+	DisableDNS      bool
 	StopSignal      string
 	RootfsPath      string
+	RootReadWrite   bool
 	ConfigDrivePath string
 	SeedDir         string
 	Mounts          []MountInput
 	Tmpfs           []TmpfsInput
+}
+
+// BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0-dev.
+type BootArgsOptions struct {
+	Extra      string
+	IPArg      string
+	PCIEnabled bool   // omit pci=off when pcie_hotplug_ports > 0 or passthrough is configured
+	InitPath   string // default "/koto-init"
+	RootFSType string // default "squashfs" (or "ext4")
+	ReadWrite  bool   // use rw instead of ro when rootfs is writable ext4
 }
 
 // DefaultDNS is written to resolv.conf when the VM has no DNS setting.
@@ -68,8 +104,14 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		return nil, err
 	}
 	drives := []FCDrive{
-		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: true},
+		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite},
 		{ID: "config", Path: in.ConfigDrivePath, IsReadOnly: true},
+	}
+	dns := in.DNS
+	if in.DisableDNS {
+		dns = nil
+	} else if len(dns) == 0 {
+		dns = DefaultDNS
 	}
 	gc := GuestConfig{
 		Hostname:   in.Hostname,
@@ -77,7 +119,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		User:       in.User,
 		WorkingDir: in.WorkingDir,
 		Env:        in.Env,
-		DNS:        DefaultDNS,
+		DNS:        dns,
 		StopSignal: in.StopSignal,
 	}
 	for i, m := range in.Mounts {
@@ -86,18 +128,46 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		}
 		dev := fmt.Sprintf("/dev/vd%c", 'c'+i)
 		path := m.VolumePath
-		if m.Volume == "" {
+		if m.Volume == "" && path == "" {
 			path = m.ScratchPath
 			mib := (util.DirSize(m.HostPath) >> 20) + 33
 			if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", m.HostPath, path, fmt.Sprintf("%dM", mib)); err != nil {
 				return nil, err
 			}
 		}
-		drives = append(drives, FCDrive{ID: fmt.Sprintf("vol%d", i), Path: path, IsReadOnly: m.RO})
-		gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: m.RO, FSType: "ext4"})
+		fsType := strings.ToLower(m.FSType)
+		if fsType == "" {
+			if strings.HasSuffix(path, ".squashfs") {
+				fsType = "squashfs"
+			} else {
+				fsType = "ext4"
+			}
+		}
+		ro := m.RO || fsType == "squashfs"
+		id := m.DriveID
+		if id == "" {
+			id = fmt.Sprintf("vol%d", i)
+		}
+		drives = append(drives, FCDrive{
+			ID:          id,
+			Path:        path,
+			IsReadOnly:  ro,
+			PartUUID:    m.PartUUID,
+			IOEngine:    m.IOEngine,
+			CacheType:   m.CacheType,
+			NumQueues:   m.NumQueues,
+			BlkSize:     m.BlkSize,
+			Discard:     m.Discard,
+			ImageFormat: m.ImageFormat,
+			DmbSizeMiB:  m.DmbSizeMiB,
+			RateLimiter: m.RateLimiter,
+		})
+		if m.Dest != "" && fsType != "raw" {
+			gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: ro, FSType: fsType})
+		}
 	}
 	for _, t := range in.Tmpfs {
-		gc.Mounts = append(gc.Mounts, GuestMount{Device: "tmpfs", Path: t.Path, FSType: "tmpfs", SizeBytes: t.SizeBytes})
+		gc.Mounts = append(gc.Mounts, GuestMount{Device: "tmpfs", Path: t.Path, FSType: "tmpfs", SizeBytes: t.SizeBytes, Mode: t.Mode})
 	}
 	_ = os.RemoveAll(in.SeedDir)
 	if err := os.MkdirAll(in.SeedDir, 0o700); err != nil {
@@ -114,16 +184,40 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 	return drives, nil
 }
 
-// BaseBootArgs are the kernel arguments that every VM uses.
+// BaseBootArgs are the default kernel arguments when PCI is disabled and rootfs is squashfs.
 const BaseBootArgs = "console=ttyS0 reboot=k panic=1 pci=off i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd ro root=/dev/vda rootfstype=squashfs init=/koto-init"
 
 // BootArgs joins the base arguments, the per-VM extra arguments and the optional ip= argument.
 func BootArgs(extra, ipArg string) string {
-	args := BaseBootArgs
-	if extra != "" {
-		args += " " + strings.ReplaceAll(strings.ReplaceAll(extra, "\n", " "), "\r", " ")
+	return BuildBootArgs(BootArgsOptions{Extra: extra, IPArg: ipArg})
+}
+
+// BuildBootArgs constructs kernel boot args respecting Firecracker 1.19.0-dev PCIe hotplug and init options.
+func BuildBootArgs(opts BootArgsOptions) string {
+	parts := []string{"console=ttyS0", "reboot=k", "panic=1"}
+	if !opts.PCIEnabled {
+		parts = append(parts, "pci=off")
 	}
-	return args + ipArg
+	parts = append(parts, "i8042.noaux", "i8042.nomux", "i8042.nopnp", "i8042.dumbkbd")
+	if opts.ReadWrite {
+		parts = append(parts, "rw")
+	} else {
+		parts = append(parts, "ro")
+	}
+	fstype := opts.RootFSType
+	if fstype == "" {
+		fstype = "squashfs"
+	}
+	initPath := opts.InitPath
+	if initPath == "" {
+		initPath = "/koto-init"
+	}
+	parts = append(parts, "root=/dev/vda", "rootfstype="+fstype, "init="+initPath)
+	args := strings.Join(parts, " ")
+	if opts.Extra != "" {
+		args += " " + strings.ReplaceAll(strings.ReplaceAll(opts.Extra, "\n", " "), "\r", " ")
+	}
+	return args + opts.IPArg
 }
 
 // IPArg returns the kernel ip= argument for a static guest address, or "" when none is needed.

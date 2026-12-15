@@ -2,6 +2,8 @@ package network
 
 import (
 	"fmt"
+	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,7 +14,7 @@ import (
 
 var nftHandleRe = regexp.MustCompile(`handle (\d+)`)
 
-// ParsePort reads HOST:GUEST[/tcp|udp]. The protocol defaults to tcp.
+// ParsePort reads [HOST_IP:]HOST:GUEST[/tcp|udp]. The protocol defaults to tcp.
 func ParsePort(s string) (PortMap, error) {
 	body, proto, _ := strings.Cut(s, "/")
 	if proto == "" {
@@ -21,16 +23,25 @@ func ParsePort(s string) (PortMap, error) {
 	if proto != "tcp" && proto != "udp" {
 		return PortMap{}, errs.Fail(errs.ExitUsage, "invalid port %q: proto must be tcp or udp", s)
 	}
-	h, g, ok := strings.Cut(body, ":")
-	if !ok {
-		return PortMap{}, errs.Fail(errs.ExitUsage, "invalid port %q (want HOST:GUEST[/tcp or /udp])", s)
+	parts := strings.Split(body, ":")
+	var hostIP, hStr, gStr string
+	switch len(parts) {
+	case 2:
+		hStr, gStr = parts[0], parts[1]
+	case 3:
+		hostIP, hStr, gStr = parts[0], parts[1], parts[2]
+		if hostIP != "" && net.ParseIP(hostIP) == nil {
+			return PortMap{}, errs.Fail(errs.ExitUsage, "invalid bind IP %q in port %q", hostIP, s)
+		}
+	default:
+		return PortMap{}, errs.Fail(errs.ExitUsage, "invalid port %q (want [HOST_IP:]HOST:GUEST[/tcp or /udp])", s)
 	}
-	hp, err1 := strconv.Atoi(h)
-	gp, err2 := strconv.Atoi(g)
+	hp, err1 := strconv.Atoi(hStr)
+	gp, err2 := strconv.Atoi(gStr)
 	if err1 != nil || err2 != nil || hp < 1 || hp > 65535 || gp < 1 || gp > 65535 {
 		return PortMap{}, errs.Fail(errs.ExitUsage, "invalid port %q", s)
 	}
-	return PortMap{Host: hp, Guest: gp, Proto: proto}, nil
+	return PortMap{HostIP: hostIP, Host: hp, Guest: gp, Proto: proto}, nil
 }
 
 // nftAddRule adds one rule with a unique comment and returns "chain:handle".
@@ -54,8 +65,8 @@ func nftAddRule(chain, comment string, args ...string) (string, error) {
 	return "", errs.Fail(errs.ExitHost, "nft rule %s was added but its handle was not found", comment)
 }
 
-// PortRulesUp adds the DNAT rules for each port to the guest IP. It returns the ports with their handles.
-// The comment uses the guest IP, host port and protocol, so it is unique per network.
+// PortRulesUp adds the DNAT rules ONLY for explicitly published ports.
+// When no ports are requested, zero forwarding or localnet rules are created.
 func PortRulesUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 	if len(ports) == 0 || ip == "" {
 		return ports, nil
@@ -64,23 +75,36 @@ func PortRulesUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 		p := &ports[i]
 		dst := fmt.Sprintf("%s:%d", ip, p.Guest)
 		base := fmt.Sprintf("koto-%s-%d-%s", ip, p.Host, p.Proto)
-		h1, err := nftAddRule("prerouting", base+"-pre",
-			"iifname", "!=", n.Bridge, p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
+
+		var handles []string
+		preArgs := []string{"iifname", "!=", n.Bridge}
+		if p.HostIP != "" {
+			preArgs = append(preArgs, "ip", "daddr", p.HostIP)
+		}
+		preArgs = append(preArgs, p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
+		h1, err := nftAddRule("prerouting", base+"-pre", preArgs...)
 		if err != nil {
 			return ports, err
 		}
-		h2, err := nftAddRule("output", base+"-out",
-			"ip", "daddr", "127.0.0.1", p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
-		if err != nil {
-			_ = RemovePortRules(PortMap{Handles: []string{h1}})
-			return ports, err
+		handles = append(handles, h1)
+
+		// Enable loopback DNAT on this bridge ONLY if the user explicitly publishes on 127.0.0.1 (or all host IPs)
+		if p.HostIP == "" || p.HostIP == "127.0.0.1" {
+			_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet", []byte("1"), 0o644)
+			h2, err := nftAddRule("output", base+"-out",
+				"ip", "daddr", "127.0.0.1", p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
+			if err != nil {
+				_ = RemovePortRules(PortMap{Handles: handles})
+				return ports, err
+			}
+			handles = append(handles, h2)
 		}
-		p.Handles = []string{h1, h2}
+		p.Handles = handles
 	}
 	return ports, nil
 }
 
-// PortsUp is the name used by the supervisor when a VM starts. It is the same as PortRulesUp.
+// PortsUp is the name used by the supervisor when a VM starts.
 func PortsUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 	return PortRulesUp(ports, ip, n)
 }

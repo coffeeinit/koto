@@ -1,248 +1,158 @@
-<p align="center">
-  <a href="https://github.com/coffeeinit/koto/actions">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/ci/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
-      <img alt="CI status" src="https://shieldcn.dev/github/ci/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
-    </picture>
-  </a>
-  <a href="https://github.com/coffeeinit/koto/releases">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
-      <img alt="Latest release" src="https://shieldcn.dev/github/release/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
-    </picture>
-  </a>
-  <a href="https://github.com/coffeeinit/koto">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/license/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
-      <img alt="License" src="https://shieldcn.dev/github/license/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
-    </picture>
-  </a>
-  <a href="https://github.com/coffeeinit/koto/stargazers">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/stars/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
-      <img alt="GitHub stars" src="https://shieldcn.dev/github/stars/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
-    </picture>
-  </a>
-  <a href="https://github.com/coffeeinit/koto/commits/main">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/last-commit/coffeeinit/koto.svg?variant=secondary&size=sm&mode=dark" />
-      <img alt="Last commit" src="https://shieldcn.dev/github/last-commit/coffeeinit/koto.svg?variant=secondary&size=sm&mode=light" />
-    </picture>
-  </a>
-</p>
+# `koto` — Docker-Style CLI & MicroVM Engine for Firecracker `v1.19.0-dev`
 
-<img width="1660" height="365" alt="koto-banner-dark" src="https://github.com/user-attachments/assets/bb1e6d07-3d16-4c94-ad36-365d6da8de40" />
+**Version:** `v1.0.0` (CLI v1 GA) · **One static Go binary** (`koto` on host + `/koto-init` as guest PID 1) · **Pure Firecracker Unix sockets** · **Zero Dockerfiles / Zero External Daemons**
 
-<h3 align="center">Docker-style commands for Firecracker microVMs.<br/>One binary. One Linux host. No daemon.</h3>
+`koto` brings the familiar `koto pull / build / run / ps / exec / logs / cp / volume / network / snapshot / apply` workflow to hardware-isolated **Firecracker `v1.19.0-dev` microVMs**, using **YAML-only `koto.yml`** recipes/manifests and Koto's pure-Go OCI Distribution v2 client.
 
-<p align="center">
-  <a href="https://coffeeinit.github.io/koto/">Website</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#commands">Commands</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#roadmap">Roadmap</a>
-</p>
+---
 
-> **Status: 0.1.0 preview.** The core single-host runtime works. Some commands from the v1 reference are not built yet; they exit with code `2` and a clear message. See [Not built yet](#not-built-yet).
+## Table of Contents
 
-## Why koto
+1. [Two-Step Workflow: Image Build vs. MicroVM Run](#1-two-step-workflow-image-build-vs-microvm-run)
+2. [How Koto Talks to Firecracker (`api.sock` & `vsock.sock`)](#2-how-koto-talks-to-firecracker-apisock--vsocksock)
+3. [Quickstart](#3-quickstart)
+4. [Simple vs. Full `koto.yml` (`squashfs` / `ext4`, Defaults & `cpu_templates`)](#4-simple-vs-full-kotoyml-squashfs--ext4-defaults--cpu_templates)
+5. [Security, Jailer, Seccomp & Localhost-Isolated Networking](#5-security-jailer-seccomp--localhost-isolated-networking)
+6. [Storage: Volumes (`ext4` / `squashfs` / `raw`) & `tmpfs`](#6-storage-volumes-ext4--squashfs--raw--tmpfs)
+7. [Docker-Style CLI Reference (`v1.0.0`)](#7-docker-style-cli-reference-v100)
+8. [Local OCI Registry (`koto-registry`) & Verification](#8-local-oci-registry-koto-registry--verification)
 
-Containers share the host kernel. MicroVMs do not. koto gives you the hardware isolation of [Firecracker](https://github.com/firecracker-microvm/firecracker) with the commands you already know from Docker.
+---
 
-- **Familiar.** `run`, `ps`, `logs`, `exec`, `cp`, `stats`, `volume`, `network`, `build`.
-- **Isolated.** Every workload gets its own kernel, read-only root and virtual disks.
-- **Small.** One static binary. No server process, no cluster, nothing to keep running.
-- **Persistent.** ext4 volumes keep your data when a VM is removed.
+## 1. Two-Step Workflow: Image Build vs. MicroVM Run
 
-## Quick start
+Koto cleanly separates building microVM images from running microVMs:
 
-**1. Check your host**
+1. **Image Build (`koto build` / `koto image build`) — Image Only**
+   - Reads **strictly `koto.yml`** (never `Dockerfile` and never shells out to Docker).
+   - Executes recipe steps (`from`, `packages`, `copy`, `symlinks`, `run`, `steps`), installs `/koto-init` (preserving `/init`), pairs the `vmlinux` kernel, and packs **`rootfs.squashfs`** (default, with `zstd|gzip|xz|lz4`) or **`rootfs.ext4`** (`format: ext4`, `size: 512M`).
 
-```bash
-sudo koto doctor
-```
+2. **MicroVM Run (`koto run` / `koto create` / `koto vm run`) — File OR CLI Parameters**
+   - Checks local image cache first; if missing, automatically builds from `koto.yml` (if present) or pulls via Koto's pure-Go OCI v2 client.
+   - **File mode (`koto run -f koto.yml`):** Inherits unset VM, CPU template, network, volume, tmpfs, jailer, and seccomp fields directly from `koto.yml` (`CLI flags always override`).
+   - **CLI parameter mode (`koto run --cpus 2 ... IMAGE`):** Configures everything on the command line without needing any `koto.yml`.
 
-**2. Build and install** (the binary must be static: it also runs as PID 1 inside each VM)
+---
 
-```bash
-CGO_ENABLED=0 go build -o koto .
-sudo install -m 0755 koto /usr/local/bin/koto
-```
-
-**3. Install a kernel**
-
-```bash
-sudo koto kernel install default --file ./vmlinux --version 6.1
-sudo koto kernel use default
-sudo koto kernel verify default
-```
-
-**4. Run your first microVM**
-
-```bash
-sudo koto os pull alpine:3.20
-sudo koto run --rm os/alpine:3.20 echo "hello from a microVM"
-```
-
-## Requirements
-
-| Need | Details |
-|---|---|
-| Host | Linux with `/dev/kvm`, x86_64 |
-| Firecracker | v1.18.0 |
-| Kernel | Uncompressed x86_64 `vmlinux` (ELF) |
-| Networking and disks | `iproute2`, `nftables`, `e2fsprogs` |
-| Images | `skopeo`, `umoci`, `squashfs-tools` |
-| Builds | `buildah` (only for `koto build`) |
-
-Tested with PostgreSQL 16, Redis 7, nginx (alpine) and Alpine Linux 3.20.
-
-## Guides
-
-<details>
-<summary><b>Run a server</b></summary>
-
-```bash
-sudo koto run -d --name web --memory 128 -p 8080:80 nginx:alpine
-curl http://127.0.0.1:8080/
-sudo koto exec web nginx -v
-sudo koto logs web
-```
-
-</details>
-
-<details>
-<summary><b>Build an image from a Dockerfile</b></summary>
-
-Write the full image name in `FROM`:
-
-```dockerfile
-FROM docker.io/library/redis:7-alpine
-```
-
-Then build it:
-
-```bash
-sudo koto build -t redis:7 ./myimage
-```
-
-</details>
-
-<details>
-<summary><b>Keep data with volumes</b></summary>
-
-```bash
-sudo koto volume create --size 1g pgdata
-sudo koto run -d --name db --memory 512 \
-  --tmpfs /dev/shm:size=128m \
-  -e PGDATA=/var/lib/postgresql/data/pgdata \
-  -v pgdata:/var/lib/postgresql/data \
-  -p 5432:5432 pg:16
-```
-
-Some databases refuse a data folder that holds `lost+found`. Point `PGDATA` at a subfolder with `-e`, as above.
-
-</details>
-
-## Commands
-
-| Group | Commands | Status |
-|---|---|---|
-| VMs | `run`, `create`, `start`, `stop`, `restart`, `kill`, `pause`, `unpause`, `wait`, `rm`, `rename` | Works |
-| VM tools | `ps`, `logs`, `exec`, `cp`, `stats`, `top`, `inspect`, `events` | Works |
-| Images | `build`, `images`, `image inspect/verify/prune`, `tag`, `rmi`, `push`, `pull` | Works |
-| Base images | `os pull`, `os ls` | Works |
-| Volumes | `volume create/ls/inspect/attach/detach/resize/clone/check/format/rm` | Works |
-| Networks | `network create/ls/inspect/connect/disconnect/rm` | Works |
-| Snapshots | `snapshot create/ls/restore/rm` | Works, not tested in this release |
-| Host | `kernel`, `profile`, `info`, `doctor`, `version`, `security check`, `system df/prune` | Works |
-| Registry | `token` | Works |
-| Export | `vm export`, `vm import` | Works |
-| Compose | `compose up/down/ps/logs` | Works, not tested in this release |
-
-### Not built yet
-
-These commands exit with code `2` and a message:
-
-- `init`, `convert`, `up`, `down`
-- `replica`, `deploy`, `rollout`
-- `service`, `route`, `secret`, `config`
-- `job`, `cron`
-- `port`, `registry`
-- `ssh`, `attach`, `tunnel`, `metrics`, `diff`, `debug`, `commit`
-- `vm update`, `vm console`, `vm clone`
-- Build from a GitHub URL
-- Health probes (`--liveness`, `--readiness`, `--startup`)
-- Network mode `user`
-
-## How it works
+## 2. How Koto Talks to Firecracker (`api.sock` & `vsock.sock`)
 
 ```text
- host                                    microVM (Firecracker)
-+-------------------------+             +--------------------------------+
-| koto  (CLI, no daemon)  |   vsock     | /koto-init  (PID 1)            |
-|   images, volumes, nets |<----------->|   mounts disks, runs command   |
-|   state in KOTO_HOME    |   port 5000 |   agent: exec, cp, stats       |
-+-------------------------+             +--------------------------------+
-        |                                  |  vda  read-only squashfs root
-        |  10.44.0.0/16 bridge, nftables   |  vdb  config disk
-        +----------------------------------+  vdc+ ext4 volumes
+  Host CLI (`koto` / jailed chroot symlinked transparently)
+     ├── HTTP-over-Unix Socket ──▶ <KOTO_HOME>/vms/<name>/api.sock
+     │     • PUT /machine-config, /cpu-config, /boot-source
+     │     • PUT/PATCH/DELETE /drives/{id}, /pmem/{id}, /network-interfaces/{id}
+     │     • PUT/DELETE /device-passthrough/{id}, /enclave, /hotplug/memory
+     │     • PUT/PATCH/POST /balloon, /balloon/hinting/*, /mmds/*, /vsock
+     │     • PUT /actions (InstanceStart, SendCtrlAltDel, FlushMetrics), /snapshot/*
+     │
+     └── virtio-vsock over Unix Socket ──▶ <KOTO_HOME>/vms/<name>/vsock.sock (CID 3:5000)
+           • Powers koto exec, koto cp, koto stats, koto top, koto health, /koto-init PID 1
 ```
 
-- The root file system is a read-only squashfs image.
-- Writable data lives on ext4 volumes. Each volume is a separate disk for the VM.
-- A small config disk gives the VM its command, user, environment and mounts.
-- `/koto-init` runs as PID 1. It mounts the disks, starts a vsock agent on port 5000 and runs your command.
-- `exec`, `cp` and `stats` talk to that agent.
-- Each VM gets its own IP on `10.44.0.0/16`. `-p host:guest` publishes a port on the host.
+---
 
-## Configuration
+## 3. Quickstart
 
-| Variable | Meaning |
-|---|---|
-| `KOTO_HOME` | State folder. Default `/var/lib/koto` |
-| `KOTO_KERNEL` | Path to the `vmlinux` kernel |
-| `KOTO_TOKEN` | Registry token |
-| `KOTO_REGISTRY` | Default registry host |
+```bash
+# 1. Build both host CLI (v1.0.0) and static guest init binary
+cd koto-src && make koto-full
+sudo install -m 0755 bin/koto /usr/local/bin/koto
 
-| Exit code | Meaning |
-|---|---|
-| 0 | ok |
-| 1 | failed |
-| 2 | usage error, or not built yet |
-| 3 | not found |
-| 4 | host problem |
-| 5 | build failed |
+# 2. Check KVM, Firecracker, jailer, vmlinux kernel, and squashfs/ext4 tools
+koto doctor
 
-## Known issues
+# 3. Install a vmlinux kernel
+koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default
 
-- Firecracker prints `Net: The device is not yet activated`. This is harmless.
-- VMs do not start again after a host reboot. Use `koto run` again.
-- Only one VM can use a volume at a time, unless the mount is read-only.
-- Drives cannot be added to a running VM. Restart the VM after `volume attach`.
-- Host folders (`-v ./dir:/path`) are copied into the VM at start. Changes do not go back to the host.
+# 4. Scaffold either a Simple Docker-like koto.yml or Full koto: 1 manifest
+koto init --simple   # or: koto init --full
 
-## Roadmap
+# 5. Build an image strictly from koto.yml, then run an isolated microVM
+koto build -f koto.yml -t py-sandbox:latest .
+koto run -d --name py-test -f koto.yml py-sandbox:latest
+koto exec py-test python3 --version
+```
 
-| Release | Scope |
-|---|---|
-| 0.2.0 | Build from a GitHub URL, `koto.yml`, `up`, `down`, `convert` |
-| 0.3.0 | `replica`, scale, rolling update, rollback, self-heal |
-| 0.4.0 | Probes, restart on exit, `system start` |
-| 0.5.0 | Services, routes by hostname, secrets, configs |
-| 0.6.0 | Jobs, cron, autoscale |
-| 1.0.0 | Every command in the reference works, tests, code split into packages |
+---
 
-## Docs
+## 4. Simple vs. Full `koto.yml` (`squashfs` / `ext4`, Defaults & `cpu_templates`)
 
-- [Docker-style command list (v1)](koto-cli-docker-v1-release.md)
-- [Kubernetes-style command list (v2)](koto-cli-kubernetes-v2-release.md)
-- [Release notes](RELEASE.md)
+### Simple Docker-Like Mode (single image + optional VM runtime)
 
-## Contributing
+```yaml
+name: py-sandbox
+from: alpine:3.20
+format: squashfs           # squashfs (default) or ext4
+squashfs_comp: zstd
+packages: [python3, py3-pip, tini]
+symlinks:
+  /init: /sbin/tini
+run:
+  - "pip install --break-system-packages poetry"
+workdir: /workspace
+cpus: 2
+memory: 1G
+cpu_template: C3
+tmpfs: ["/tmp:size=128M,mode=1777"]
+jailer: true
+seccomp: advanced
+egress: restricted
+egress_allow: ["1.1.1.1/32:443"]
+```
 
-Issues and pull requests are welcome. Run `go test ./...` before you open a PR, and run `sudo koto doctor` first if you hit a host problem.
+### Full Scratch / Multi-Service Mode (`koto: 1`)
 
-## License
+Supports `defaults:`, custom `cpu_templates:` (`/cpu-config`), `networks:`, `volumes:`, `kernels:`, `images:`, and dependency-ordered `services:` (`depends_on`).
 
-MIT 
+- **Built-in CPU templates:** `None`, `C3`, `T2`, `T2S`, `T2CL`, `T2A`, `V1N1` (`koto cpu-template list` / `show`).
+- **Custom CPU config (`/cpu-config`):** Generate a starter file with `koto cpu-template init -o cpu-config.json`, inspect/validate with `koto cpu-template validate cpu-config.json`, and pass `--cpu-config cpu-config.json` (or declare under `cpu_templates:` in `koto.yml`).
+
+---
+
+## 5. Security, Jailer, Seccomp & Localhost-Isolated Networking
+
+- **Jailer Isolation:** `--jailer` (or `jailer: true`) stages kernel, rootfs, config drive, volumes, and seccomp filters into `<KOTO_HOME>/jailer/firecracker/<vm>/root` and launches Firecracker's `jailer` binary with chroot, UID/GID drop, new PID namespace, resource limits, and cgroups v2 (`koto jailer status|verify|config|cgroups|limits|netns|inspect`).
+- **Seccomp Profiles:** Defaults to `advanced` (Firecracker strict level 2 `KillProcess`); supports `basic`, `off`, or custom `.json`/`.bpf` filters (`koto security profile list|show|export|validate`).
+- **Localhost-Isolated Networking & Zero Default Port Forwarding:**
+  - Host `127.0.0.0/8` and host-local sockets (`fib daddr type local`) are **blocked from guests by default** (`--allow-localhost` to opt out). Global `route_localnet` is never enabled.
+  - **No host ports are exposed unless explicitly requested** via `-p [HOST_IP:]HOST:GUEST[/tcp|udp]`.
+  - Granular policy per network or VM: `--driver nat|isolated|bridged`, `--outbound nat|none|restricted`, `--outbound-allow CIDR[:PORT]`, `--outbound-deny CIDR[:PORT]`, `--inbound deny|allow`, `--inbound-allow CIDR[:PORT]`, `--dns IP`.
+  - Run `koto security check` to audit host permissions, localhost isolation, seccomp, and any exposed ports.
+
+---
+
+## 6. Storage: Volumes (`ext4` / `squashfs` / `raw`) & `tmpfs`
+
+- **Volumes:** `koto volume create --size 2G --format ext4|squashfs|raw --seed ./seed --label DATA [--read-only] myvol`
+  - Supports writable `ext4` (single-writer, online check/resize/backup/snapshot), read-only compressed `squashfs` bundle volumes, and `raw` block devices.
+- **`tmpfs`:** Ephemeral guest RAM mounts via `--tmpfs /cache:size=64M,mode=0755` or `tmpfs:` in `koto.yml`.
+
+---
+
+## 7. Docker-Style CLI Reference (`v1.0.0`)
+
+- **VM Lifecycle:** `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `exec`, `cp`, `attach`, `logs`, `stats`, `top`, `inspect`, `update`, `events`, `console`
+- **Firecracker Controls (`koto vm ...`):** `instance-info`, `machine-config`, `cpu-config`, `boot-source`, `drive`, `pmem`, `device-passthrough`, `network-interface`, `vsock`, `balloon`, `hotplug-memory`, `entropy`, `serial`, `mmds`, `enclave`, `export`, `import`, `api`
+- **Images & Registries:** `build`, `image ...`, `convert`, `pull`, `push`, `tag`, `rmi`, `save`, `load`, `registry ...`, `kernel ...`
+- **Storage, Networks, Security & Declarative:** `volume ...`, `network ...`, `snapshot ...`, `jailer ...`, `security ...`, `cpu-template ...`, `apply`, `diff`, `delete`, `get`, `compose`, `init`, `doctor`, `system`
+
+---
+
+## 8. Local OCI Registry (`koto-registry`) & Verification
+
+See `../koto-registry/` and `docs/REGISTRY_DB_DESIGN.md` for the companion OCI Distribution v2 server implementing a pluggable `engine.StorageEngine` interface over an embedded WAL/CAS engine.
+
+| Variable | Purpose |
+| :--- | :--- |
+| `KOTO_HOME` | Root state directory (default `~/.koto`) |
+| `KOTO_KERNEL` | Default `vmlinux` kernel binary path |
+| `KOTO_REGISTRY` | Default OCI registry host |
+| `KOTO_TOKEN` | Registry bearer/basic token override |
+| `KOTO_INSECURE_REGISTRY` | Set to `1` to allow plain HTTP OCI pulls/pushes |
+
+**Exit Codes:** `0` OK · `1` failed · `2` usage / unimplemented · `3` not found · `4` host problem · `5` build failed.
+
+```bash
+cd koto-src && go test -v ./...
+cd koto-registry && go test -v ./...
+```

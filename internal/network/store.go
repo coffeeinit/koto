@@ -52,8 +52,16 @@ func EnsureDefault() (*Network, error) {
 		return n, nil
 	}
 	n := &Network{
-		Name: errs.DefaultNetworkName, Subnet: errs.DefaultSubnet, Gateway: errs.DefaultGateway,
-		Mode: "bridge", Bridge: errs.DefaultBridge, Created: util.NowStamp(),
+		Name:             errs.DefaultNetworkName,
+		Driver:           "nat",
+		Subnet:           errs.DefaultSubnet,
+		Gateway:          errs.DefaultGateway,
+		Mode:             "bridge",
+		Bridge:           errs.DefaultBridge,
+		IsolateLocalhost: true,
+		Outbound:         "nat",
+		InboundDefault:   "deny",
+		Created:          util.NowStamp(),
 	}
 	if err := Save(n); err != nil {
 		return nil, errs.Fail(errs.ExitFailed, "%v", err)

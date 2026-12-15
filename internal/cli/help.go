@@ -8,18 +8,19 @@ import (
 )
 
 // RootHelp is the text for koto help with no command.
-const RootHelp = `koto — Docker-style commands for Firecracker microVMs. One binary, one machine.
+const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0-dev microVMs. One binary, one machine.
 
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
-Host
+Host & Declarative
   init, install, uninstall, upgrade, version, doctor, login, logout
+  apply, diff, delete, get
   completion bash|zsh|fish
   system info|status|start|stop|restart|logs|prune|df
   host top
 
 Images and builds
-  build, build cache ls|prune
+  build, build cache ls|prune, convert
   image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
         prune|mount|unmount|pull|push|convert
   registry ls|add|inspect|login|logout|rm|search
@@ -31,7 +32,8 @@ Virtual machines
      kill|rm|rename|update|resize|clone|commit|diff|export|wait|events|
      logs|stats|metrics|health|top|exec|cp|attach|console|debug
   vm rootfs|network|volume|drive|machine-config|cpu-config|hotplug-memory|
-     boot-source|mmds|balloon|entropy|serial|logger|api|vsock
+     boot-source|mmds|balloon|entropy|serial|logger|enclave|pmem|
+     device-passthrough|api|vsock
 
 Storage and networking
   volume create|ls|inspect|attach|detach|resize|clone|snapshot|backup|
@@ -41,13 +43,15 @@ Storage and networking
   port publish|ls|inspect|update|rm
 
 Snapshots, access and observability
-  snapshot create|ls|inspect|restore|export|import|prune
+  snapshot create|ls|inspect|restore|export|import|prune|rm
   checkpoint create|restore|ls
   agent install|status|restart|logs
   console attach|detach|logs|inspect
   metrics host|node|firecracker
   jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
          start|stop
+  security check | security profile list|show|validate|export
+  cpu-template list|show|init|validate|helper
   compose up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top
 
 Environment: KOTO_HOME (state folder, default ~/.koto), KOTO_KERNEL (vmlinux),
@@ -62,31 +66,61 @@ Run koto help <command> for details.
 var UsageByCmd = map[string]string{
 	"run": `usage: koto run [-d] [flags] IMAGE [COMMAND...]
 
-Creates and starts a microVM. koto create takes the same flags, without starting.
+Checks if IMAGE exists locally; if missing, automatically builds it from koto.yml
+(if declared) or pulls it via Koto's pure-Go OCI v2 client, then boots a Firecracker
+v1.19.0-dev microVM. When -f koto.yml (or cwd koto.yml) is referenced, unset VM/
+network/security parameters are inherited from koto.yml; CLI flags always override.
 
-  -d                    Run in the background
-  --name NAME           VM name (lowercase, unique)
-  --hostname HOST       Guest hostname
-  --label K=V           Labels (repeatable)
-  --cpus N              vCPU count (default 1, or the current profile)
-  --memory MiB          Memory (default 256, or the current profile)
-  -e K=V                Environment (repeatable)
-  --env-file FILE       Read environment from a file
-  -p HOST:GUEST[/tcp|udp]  Publish a port (repeatable)
-  -v SRC:DST[:ro]       Volume name or host folder (repeatable)
-  --tmpfs PATH[:size=64m]  Memory-backed folder (repeatable)
-  --network NAME|none   Network (default "default", bridge 10.44.0.0/16)
-  --ip ADDR             Static guest IP inside the network subnet
+  -d                          Run in the background
+  --name NAME                 VM name (lowercase, unique)
+  --hostname HOST             Guest hostname
+  -f, --file PATH             Optional koto.yml recipe/config path
+  --pull missing|always|never Image resolution policy (default missing)
+  --label K=V                 Labels (repeatable)
+  --cpus N                    vCPU count (default 1, or the current profile)
+  --memory MiB                Memory (default 256, or the current profile)
+  --smt                       Enable hyperthreading (SMT)
+  --cpu-template T            None|C3|T2|T2S|T2CL|T2A|V1N1 (or custom name)
+  --cpu-config FILE           Custom Firecracker /cpu-config JSON file
+  --huge-pages MODE           None|Transparent|2M
+  --pcie-hotplug-ports N      PCIe hotplug ports (0..31; omits pci=off)
+  --track-dirty-pages         Enable dirty page tracking for diff snapshots
+  -u, --user USER             Guest workload user (name or uid:gid)
+  -w, --workdir DIR           Guest working directory
+  --entrypoint CMD            Override image ENTRYPOINT
+  --stop-signal SIG           Graceful stop signal (default SIGTERM)
+  --stop-timeout SEC          Wait before SIGKILL (default 10)
+  -e K=V                      Environment (repeatable)
+  --env-file FILE             Read environment from a file
+  -p [HOST_IP:]HOST:GUEST     Publish a port (default: NO ports forwarded)
+  -v SRC:DST[:ro]             Volume name or host folder (repeatable)
+  --tmpfs PATH[:size=64m,mode=1777]   Memory-backed folder (repeatable)
+  --network NAME|none         Network (default "default", localhost isolated)
+  --ip ADDR                   Static guest IP inside the network subnet
+  --dns IP                    Custom guest DNS resolver (repeatable)
+  --egress nat|none|restricted  Outbound traffic policy for VM
+  --egress-allow CIDR[:PORT]  Allow outbound target when egress=restricted
+  --egress-deny CIDR[:PORT]   Deny outbound target
+  --inbound-allow CIDR[:PORT] Allow inbound source into VM
+  --allow-localhost           Opt out of host localhost (127.0.0.0/8) isolation
+  --jailer                    Run Firecracker inside the jailer chroot
+  --jailer-uid / --jailer-gid Jailer UID/GID (default 1000)
+  --cgroup-cpu / --cgroup-mem Cgroup v2 CPU quota (us) and memory limit
+  --seccomp MODE              advanced (default) | basic | off | FILE
+  --seccomp-filter FILE       Custom Firecracker seccomp JSON or BPF filter
+  --balloon MiB               Enable virtio-balloon target memory
+  --mem-hotplug MiB           Enable virtio-mem hotplug max size
+  --entropy                   Enable virtio-rng entropy device
+  --mmds                      Enable MMDS metadata service (V2)
+  --kernel-arg ARG            Extra kernel boot argument (repeatable)
   --restart no|on-failure|always   Restart policy (default no)
-  --rm                  Remove the VM when it exits
+  --rm                        Remove the VM when it exits
 
-Not built yet (exit 2): --cpu-template --smt --hugepages --balloon
---mem-hotplug --disk-size --net-rx-limit --net-tx-limit --disk-iops --disk-bw
---entropy --mmds --kernel-arg --user --workdir --entrypoint --stop-signal
---stop-timeout --liveness --readiness --startup --autostart --secret --config
---cpuset --cpu-shares --log-max-size --log-keep --egress --spread --require
+Planned (exit 2): --disk-size --net-rx-limit --net-tx-limit --disk-iops --disk-bw
+--liveness --readiness --startup --autostart --secret --config --cpuset --cpu-shares
+--log-max-size --log-keep --spread --require
 `,
-	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run, but does not start the VM. See koto help run.\n",
+	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from koto.yml or pulls), without starting the VM.\n",
 	"ps": `usage: koto ps [-a] [-q] [--filter K=V] [--format TEMPLATE] [--json]
 
   -a, --all     Include created and exited VMs
@@ -113,7 +147,6 @@ Not built yet (exit 2): --since --grep --source --export
 	"exec": `usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...
 
 Runs a command in the guest over vsock (no sshd needed).
--it (interactive shell) is specified for v1 but not built yet.
 `,
 	"cp": `usage: koto cp SRC DST
 
@@ -125,70 +158,81 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
 	"inspect": "usage: koto inspect [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f FILE] [-t NAME:TAG] [--target STAGE] [--build-arg K=V] [--no-cache] [CONTEXT]
+	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--fs squashfs|ext4] [--label K=V] [--strip PATH] [CONTEXT]
 
-Builds your Dockerfile (docker or buildah on the host), applies the filter
-and run settings from koto.yml in the context, installs /koto-init and packs
-a read-only squashfs (zstd). Needs skopeo, umoci and mksquashfs.
+Builds microVM images step-by-step (Step 1/N .. Step N/N) strictly from koto.yml
+YAML image recipes (no Dockerfile or external container daemon), pairs vmlinux kernels,
+preserves /init symlinks, installs /koto-init, and packs squashfs (zstd) or ext4.
 `,
-	"images": "usage: koto images [--json] [--digests] [-q] [--filter K=V] [--format TEMPLATE]\n",
+	"convert": "usage: koto convert SRC [-t DEST:TAG] [--rootfs-format squashfs|ext4]\n\nFetches an OCI image via Koto's pure-Go OCI v2 client and packs a microVM rootfs.\n",
+	"images":  "usage: koto images [--json] [--digests] [-q] [--filter K=V] [--format TEMPLATE]\n",
 	"image": `usage: koto image <verb>
 
-  inspect IMAGE...   Config, size, sha256, labels
-  verify IMAGE       Check kernel, rootfs and digest
-  prune [-f]         Remove unused images
-  history* IMAGE     Steps and size per step (not built yet)
-  diff* SRC IMAGE    Size before and after stripping (not built yet)
-  export* IMAGE -o FILE / import* FILE (not built yet)
+  build [-f koto.yml] [-t TAG] [--fs]     Build microVM image from koto.yml
+  inspect IMAGE...                        Config, size, sha256, labels
+  verify IMAGE                            Check kernel, rootfs and digest
+  convert SRC [-t TAG] [--rootfs-format]  Convert OCI image to koto rootfs
+  prune [-f]                              Remove unused images
+  history IMAGE                           Steps and size per step
+  diff SRC IMAGE                          Compare image sizes
+  export IMAGE -o FILE / import FILE      Archive transfer
 `,
 	"tag":  "usage: koto tag SRC DST\n",
 	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
-	"push": "usage: koto push REGISTRY/REPO:TAG\n\nThere is no default registry. Set one in the name, KOTO_REGISTRY, or koto config.\n",
-	"pull": "usage: koto pull REGISTRY/REPO:TAG\n\nFetches and verifies digests.\n",
+	"push": "usage: koto push [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\n",
+	"pull": "usage: koto pull [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\n",
 	"vm": `usage: koto vm <verb>
 
-  export NAME -o FILE    Move a VM with its volumes as one file
-  import FILE [--name N] Load an exported VM
+  export NAME -o FILE              Move a VM with its volumes as one file
+  import FILE [--name N]           Load an exported VM
   update NAME [--cpus N] [--memory MiB]
   console NAME
-  clone* SRC DST                           (not built yet)
+  machine-config|cpu-config|boot-source|drive|network-interface|vsock
+  balloon|hotplug-memory|entropy|serial|mmds|enclave|pmem|device-passthrough
 `,
 	"snapshot": `usage: koto snapshot <verb>
 
-  create NAME [--label L]   Pause, snapshot memory+state, resume
-  ls [NAME]                 List snapshots
-  restore NAME --label L    Restore into the same VM (must be stopped)
-  rm NAME --label L         Delete a snapshot
+  create NAME [--label L] [--diff] [--sync-files]
+  ls [NAME]
+  inspect ID
+  restore NAME --label L [--mem-backend File|Uffd|SharedMemfd] [--clock-realtime]
+                         [--huge-pages Snapshot|None|Transparent|2M] [--track-dirty-pages]
+                         [--drive-override ID=PATH] [--pmem-override ID=PATH]
+                         [--network-override ID=DEV] [--vsock-override UDS]
+  export|import|prune|rm
 `,
+	"apply":  "usage: koto apply [-f koto.yml] [--dry-run]\n\nReconciles networks, volumes, kernels, images, and services declared in koto.yml (koto: 1).\n",
+	"diff":   "usage: koto diff [-f koto.yml]\n\nShows planned changes for koto.yml or compose file.\n",
+	"delete": "usage: koto delete [-f koto.yml] [--force]\n\nRemoves VMs declared in koto.yml.\n",
+	"get":    "usage: koto get <vm|image|volume|network|kernel|snapshot> [NAME]\n",
 	"volume": `usage: koto volume <verb>
 
-  create [--size 1g] NAME        New ext4 volume
-  ls                             Volumes and which VM uses each
-  inspect NAME...                Size, free space, attached VM
+  create [--size 1g] [--format ext4|squashfs|raw] [--seed DIR] [--label L] [--read-only] NAME
+  ls                             Volumes, formats, and which VM uses each
+  inspect NAME...                Size, free space, format, attached VM
   attach NAME VM --mount /PATH [--read-only]
   detach NAME VM
-  resize NAME --size SIZE        Grow with an ext4 check (never shrinks)
+  resize NAME --size SIZE        Grow an ext4 volume (never shrinks)
   clone SOURCE DEST
   check NAME                     Read-only fsck
   format NAME [--force]          New filesystem; destroys data
+  backup NAME [-o FILE] / restore NAME -f BACKUP.gz
+  snapshot create|ls NAME
   rm NAME...
-  backup* restore* snapshot* cp* prune*   (not built yet)
 `,
 	"network": `usage: koto network <verb>
 
-	  create [--subnet CIDR] NAME
-  ls
-  inspect NAME
+  create [--subnet CIDR] [--driver nat|isolated|bridged] [--mtu N] [--dns IP]
+         [--outbound nat|none|restricted] [--outbound-allow CIDR[:PORT]]
+         [--outbound-deny CIDR[:PORT]] [--inbound deny|allow]
+         [--inbound-allow CIDR[:PORT]] [--allow-localhost] NAME
+  ls / inspect NAME / rm NAME
   connect NETWORK VM / disconnect NETWORK VM
-	  update NAME [--subnet CIDR]
-	  ip ls|alloc|release
-	  nat enable|disable NETWORK
-	  firewall ls NETWORK
-	  firewall add NETWORK 'allow|deny tcp|udp PORT [from SOURCE-CIDR]'
-	  firewall rm NETWORK RULE-ID
-  rm NAME
-	  policy ls|create|update|rm|rule|attach|detach
-	  dns*             (not built yet)
+  update NAME [--subnet CIDR]
+  ip ls|alloc|release
+  nat enable|disable NETWORK
+  firewall ls|add|rm NETWORK
+  policy ls|create|update|rm|rule|attach|detach
 `,
 	"kernel": `usage: koto kernel <verb>
 
@@ -198,6 +242,28 @@ a read-only squashfs (zstd). Needs skopeo, umoci and mksquashfs.
   verify NAME
   use NAME            Make it the default kernel
   remove NAME
+`,
+	"jailer": `usage: koto jailer <verb>
+
+  status                         Check jailer binary and chroot directory
+  verify                         Verify firecracker & jailer binaries
+  config show|set VM [flags]     Configure chroot/uid/gid/cgroup/pid-ns per VM
+  cgroups VM [--cpu-quota US] [--memory MiB] [--pids N]
+  limits VM [--nofile N] [--fsize-mib MiB]
+  netns VM [--path PATH | --clear]
+  inspect|logs|cleanup|start|stop VM
+`,
+	"security": `usage: koto security <verb>
+
+  check                          Audit KOTO_HOME, /dev/kvm, localhost isolation & seccomp
+  profile list|show|validate|export   Manage Firecracker seccomp filter profiles
+`,
+	"cpu-template": `usage: koto cpu-template <verb>
+
+  list                           List Firecracker built-in templates (None, C3, T2, T2S, T2CL, T2A, V1N1)
+  show NAME|FILE                 Describe a built-in template or print a custom JSON
+  init [-o cpu-config.json]      Generate a custom Firecracker /cpu-config template JSON
+  validate FILE                  Validate a custom /cpu-config JSON file
 `,
 	"compose": `usage: koto compose <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top> [-f FILE] [-p PROJECT]
 
@@ -214,9 +280,9 @@ compose.yml or koto-compose.yml in the current directory.
   df                  Show disk usage
 `,
 	"info":    "usage: koto info [--json]\n",
-	"doctor":  "usage: koto doctor\n\nChecks KVM, Firecracker, kernel, network and tools. Exit 4 on host problems.\n",
+	"doctor":  "usage: koto doctor\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
 	"version": "usage: koto version [--json]\n",
-	"init":    "usage: koto init\n\nWrites a starter koto.yml.\n",
+	"init":    "usage: koto init [--simple|--full|--compose]\n\nWrites a starter koto.yml (Simple Docker-like YAML by default, or Full koto: 1 with --full).\n",
 }
 
 // CmdHelp prints the root help, or the help for one command.

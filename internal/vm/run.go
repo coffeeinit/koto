@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bufio"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -10,9 +11,12 @@ import (
 	"github.com/yourorg/koto/internal/cli"
 	"github.com/yourorg/koto/internal/config"
 	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/fc"
 	"github.com/yourorg/koto/internal/image"
+	"github.com/yourorg/koto/internal/jailer"
 	"github.com/yourorg/koto/internal/network"
 	"github.com/yourorg/koto/internal/profile"
+	"github.com/yourorg/koto/internal/security"
 	"github.com/yourorg/koto/internal/state"
 	"github.com/yourorg/koto/internal/util"
 	"github.com/yourorg/koto/internal/volume"
@@ -42,10 +46,15 @@ type Cmds struct {
 
 // RunCmd implements koto run (start is true) and koto create (start is false).
 func RunCmd(rest []string, start bool, c Cmds) error {
-	var detach, autoRemove bool
+	var detach, autoRemove, smt, trackDirty, entropy, mmds, useJailer, allowLocalhost bool
 	var name, hostname, netName, ip, restart, envFile, memoryStr string
-	var cpus int
-	var envs, ports, vols, tmpfsSpecs, labels []string
+	var user, workdir, entrypointStr, stopSignal, cpuTemplate, cpuConfigPath, hugePages string
+	var balloonStr, memHotplugStr, pullPolicy, ymlFile string
+	var seccompMode, seccompFilter, egress, cgroupMem string
+	var cpus, stopTimeout, pcieHotplugPorts, jailerUID, jailerGID, cgroupCPU int
+	var envs, ports, vols, tmpfsSpecs, labels, kernelArgs []string
+	var dnsList, egressAllow, egressDeny, inboundAllow []string
+
 	fs := cli.NewFlags()
 	fs.Bool("d,detach", &detach)
 	fs.Bool("rm", &autoRemove)
@@ -53,6 +62,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("hostname", &hostname)
 	fs.Int("cpus", &cpus)
 	fs.Str("memory", &memoryStr)
+	fs.Str("pull", &pullPolicy)
+	fs.Str("f,file", &ymlFile)
 	fs.Slice("e,env", &envs)
 	fs.Str("env-file", &envFile)
 	fs.Slice("p,publish", &ports)
@@ -62,10 +73,45 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("ip", &ip)
 	fs.Str("restart", &restart)
 	fs.Slice("label,l", &labels)
-	fs.Plan("cpu-template,smt,hugepages,balloon,mem-hotplug,disk-size,net-rx-limit,net-tx-limit,disk-iops,disk-bw,entropy,mmds,kernel-arg,user,u,workdir,w,entrypoint,stop-signal,stop-timeout,liveness,readiness,startup,autostart,secret,config,cpuset,cpu-shares,log-max-size,log-keep,egress",
-		"This run flag is specified for v1 but not built yet.")
-	fs.Plan("spread,require", "Placement across machines is planned after v1.")
+
+	// OCI & Firecracker v1.19.0-dev flags
+	fs.Str("u,user", &user)
+	fs.Str("w,workdir", &workdir)
+	fs.Str("entrypoint", &entrypointStr)
+	fs.Str("stop-signal", &stopSignal)
+	fs.Int("stop-timeout", &stopTimeout)
+	fs.Str("cpu-template", &cpuTemplate)
+	fs.Str("cpu-config", &cpuConfigPath)
+	fs.Bool("smt", &smt)
+	fs.Str("huge-pages,hugepages", &hugePages)
+	fs.Int("pcie-hotplug-ports", &pcieHotplugPorts)
+	fs.Bool("track-dirty-pages", &trackDirty)
+	fs.Slice("kernel-arg", &kernelArgs)
+	fs.Bool("entropy", &entropy)
+	fs.Bool("mmds", &mmds)
+	fs.Str("balloon", &balloonStr)
+	fs.Str("mem-hotplug", &memHotplugStr)
+
+	// Security & Isolation flags (CLI parity when no koto.yml is referenced)
+	fs.Bool("jailer", &useJailer)
+	fs.Int("jailer-uid", &jailerUID)
+	fs.Int("jailer-gid", &jailerGID)
+	fs.Int("cgroup-cpu", &cgroupCPU)
+	fs.Str("cgroup-mem", &cgroupMem)
+	fs.Str("seccomp", &seccompMode)
+	fs.Str("seccomp-filter", &seccompFilter)
+	fs.Str("egress", &egress)
+	fs.Slice("egress-allow", &egressAllow)
+	fs.Slice("egress-deny", &egressDeny)
+	fs.Slice("inbound-allow", &inboundAllow)
+	fs.Bool("allow-localhost", &allowLocalhost)
+	fs.Slice("dns", &dnsList)
+
+	fs.Plan("disk-size,net-rx-limit,net-tx-limit,disk-iops,disk-bw,liveness,readiness,startup,autostart,secret,config,cpuset,cpu-shares,log-max-size,log-keep",
+		"This run flag is specified for v1; configure via koto.yml or vm subcommands.")
+	fs.Plan("spread,require", "Placement across machines is planned after v1 (v2).")
 	fs.StopAtPositional()
+
 	usage := cli.UsageByCmd["run"]
 	if !start {
 		usage = cli.UsageByCmd["create"]
@@ -74,14 +120,169 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err != nil {
 		return err
 	}
-	if len(args) == 0 {
+
+	// Optional koto.yml loading so referencing -f koto.yml (or cwd koto.yml) hydrates unset parameters.
+	var loadedYML *image.KotoYML
+	resolvedYMLPath := ymlFile
+	if resolvedYMLPath == "" {
+		for _, cand := range []string{"koto.yml", "koto.yaml"} {
+			if util.FileExists(cand) {
+				resolvedYMLPath = cand
+				break
+			}
+		}
+	}
+	if resolvedYMLPath != "" {
+		if y, yerr := image.LoadKotoYML(resolvedYMLPath); yerr == nil {
+			loadedYML = y
+		} else if ymlFile != "" {
+			return yerr
+		}
+	}
+
+	imageArg := ""
+	var userCmd []string
+	if len(args) > 0 {
+		imageArg = args[0]
+		userCmd = args[1:]
+	} else if ymlFile != "" && loadedYML != nil {
+		// Allow `koto run -f koto.yml` when koto.yml defines an image or single service.
+		if prof, ok := loadedYML.ResolveRunProfile(""); ok && prof.Image != "" {
+			imageArg = prof.Image
+		} else if len(loadedYML.Images) == 1 {
+			imageArg = loadedYML.Images[0].Name
+		}
+	}
+	if imageArg == "" {
 		return errs.Fail(errs.ExitUsage, "usage: koto %s [flags] IMAGE [COMMAND...]", map[bool]string{true: "run", false: "create"}[start])
 	}
-	img, err := image.ResolveImage(args[0])
+
+	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).
+	var ymlKernel string
+	var isolateLocalhostPtr *bool
+	if loadedYML != nil {
+		prof, ok := loadedYML.ResolveRunProfile(imageArg)
+		if !ok && len(loadedYML.Images) > 0 {
+			for _, yi := range loadedYML.Images {
+				if yi.Name == imageArg {
+					prof = loadedYML.DefaultRun
+					ok = true
+					break
+				}
+			}
+		}
+		if ok {
+			if cpus == 0 && prof.CPUs > 0 {
+				cpus = prof.CPUs
+			}
+			if memoryStr == "" && prof.Memory != "" {
+				memoryStr = prof.Memory
+			}
+			if cpuTemplate == "" && prof.CPUTemplate != "" {
+				cpuTemplate = prof.CPUTemplate
+			}
+			if cpuConfigPath == "" && prof.CPUConfig != "" {
+				cpuConfigPath = prof.CPUConfig
+			}
+			if !smt && prof.SMT {
+				smt = true
+			}
+			if hugePages == "" && prof.HugePages != "" {
+				hugePages = prof.HugePages
+			}
+			if !trackDirty && prof.TrackDirtyPages {
+				trackDirty = true
+			}
+			if pcieHotplugPorts == 0 && prof.PCIeHotplugPorts > 0 {
+				pcieHotplugPorts = prof.PCIeHotplugPorts
+			}
+			if netName == "" && len(prof.Networks) > 0 {
+				netName = prof.Networks[0]
+			}
+			if restart == "" && prof.Restart != "" {
+				restart = prof.Restart
+			}
+			if hostname == "" && prof.Hostname != "" {
+				hostname = prof.Hostname
+			}
+			if user == "" && prof.User != "" {
+				user = prof.User
+			}
+			if workdir == "" && prof.WorkingDir != "" {
+				workdir = prof.WorkingDir
+			}
+			if stopSignal == "" && prof.StopSignal != "" {
+				stopSignal = prof.StopSignal
+			}
+			if stopTimeout == 0 && prof.StopTimeout > 0 {
+				stopTimeout = prof.StopTimeout
+			}
+			if len(ports) == 0 && len(prof.Ports) > 0 {
+				ports = append(ports, prof.Ports...)
+			}
+			if len(vols) == 0 && len(prof.Volumes) > 0 {
+				vols = append(vols, prof.Volumes...)
+			}
+			if len(tmpfsSpecs) == 0 && len(prof.Tmpfs) > 0 {
+				tmpfsSpecs = append(tmpfsSpecs, prof.Tmpfs...)
+			}
+			if len(dnsList) == 0 && len(prof.DNS) > 0 {
+				dnsList = append(dnsList, prof.DNS...)
+			}
+			if egress == "" && prof.Egress != "" {
+				egress = prof.Egress
+			}
+			if len(egressAllow) == 0 && len(prof.EgressAllow) > 0 {
+				egressAllow = append(egressAllow, prof.EgressAllow...)
+			}
+			if len(egressDeny) == 0 && len(prof.EgressDeny) > 0 {
+				egressDeny = append(egressDeny, prof.EgressDeny...)
+			}
+			if len(inboundAllow) == 0 && len(prof.InboundAllow) > 0 {
+				inboundAllow = append(inboundAllow, prof.InboundAllow...)
+			}
+			if !allowLocalhost && prof.IsolateLocalhost != nil {
+				vBool := *prof.IsolateLocalhost
+				isolateLocalhostPtr = &vBool
+			}
+			if seccompMode == "" && prof.Seccomp != "" {
+				seccompMode = prof.Seccomp
+			}
+			if !useJailer && prof.Jailer != nil && prof.Jailer.Enabled {
+				useJailer = true
+				if jailerUID == 0 && prof.Jailer.UID > 0 {
+					jailerUID = prof.Jailer.UID
+				}
+				if jailerGID == 0 && prof.Jailer.GID > 0 {
+					jailerGID = prof.Jailer.GID
+				}
+				if cgroupMem == "" && prof.Jailer.CgroupMem != "" {
+					cgroupMem = prof.Jailer.CgroupMem
+				}
+			}
+			if prof.Kernel != "" {
+				ymlKernel = prof.Kernel
+			}
+			if len(userCmd) == 0 && len(prof.Command) > 0 {
+				userCmd = prof.Command
+			}
+			if len(envs) == 0 && len(prof.Env) > 0 {
+				for ek, ev := range prof.Env {
+					envs = append(envs, ek+"="+ev)
+				}
+			}
+		}
+	}
+
+	img, err := image.EnsureImageForRun(imageArg, ymlFile, pullPolicy)
 	if err != nil {
 		return err
 	}
-	userCmd := args[1:]
+	if entrypointStr != "" {
+		imgCopy := *img
+		imgCopy.Config.Entrypoint = strings.Fields(entrypointStr)
+		img = &imgCopy
+	}
 	if len(userCmd) > 0 && userCmd[0] == "--" {
 		userCmd = userCmd[1:]
 	}
@@ -114,6 +315,103 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if restart != "no" && restart != "on-failure" && restart != "always" {
 		return errs.Fail(errs.ExitUsage, "invalid --restart %q (no, on-failure or always)", restart)
 	}
+
+	// Resolve built-in CPU template or custom /cpu-config template (via file or koto.yml cpu_templates)
+	var customCPU *fc.CpuConfig
+	if cpuConfigPath != "" {
+		if loadedYML != nil {
+			if c, ok := loadedYML.CustomCPUTemplates[cpuConfigPath]; ok {
+				cp := c
+				customCPU = &cp
+			}
+		}
+		if customCPU == nil {
+			cfgPath := cpuConfigPath
+			if !filepath.IsAbs(cfgPath) && resolvedYMLPath != "" && !util.FileExists(cfgPath) {
+				cand := filepath.Join(filepath.Dir(resolvedYMLPath), cfgPath)
+				if util.FileExists(cand) {
+					cfgPath = cand
+				}
+			}
+			data, rerr := os.ReadFile(cfgPath)
+			if rerr != nil {
+				return errs.Fail(errs.ExitUsage, "cannot read --cpu-config %s: %v", cpuConfigPath, rerr)
+			}
+			var parsed fc.CpuConfig
+			if jerr := json.Unmarshal(data, &parsed); jerr != nil {
+				return errs.Fail(errs.ExitUsage, "invalid --cpu-config JSON %s: %v", cfgPath, jerr)
+			}
+			customCPU = &parsed
+		}
+	}
+	if cpuTemplate != "" && !fc.IsValidCPUTemplate(cpuTemplate) {
+		if loadedYML != nil {
+			if c, ok := loadedYML.CustomCPUTemplates[cpuTemplate]; ok {
+				cp := c
+				customCPU = &cp
+				cpuTemplate = ""
+			}
+		}
+		if cpuTemplate != "" && customCPU == nil {
+			return errs.Fail(errs.ExitUsage, "invalid --cpu-template %q (valid: %s)", cpuTemplate, strings.Join(fc.ValidCPUTemplates, ", "))
+		}
+	}
+	if hugePages != "" && !fc.IsValidHugePages(hugePages) {
+		return errs.Fail(errs.ExitUsage, "invalid --huge-pages %q (valid: None, Transparent, 2M)", hugePages)
+	}
+	if pcieHotplugPorts < 0 || pcieHotplugPorts > 31 {
+		return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pcieHotplugPorts)
+	}
+
+	// Validate egress policy if supplied
+	if egress != "" && egress != "nat" && egress != "none" && egress != "restricted" {
+		return errs.Fail(errs.ExitUsage, "invalid --egress %q (nat|none|restricted)", egress)
+	}
+	if allowLocalhost {
+		bFalse := false
+		isolateLocalhostPtr = &bFalse
+	}
+
+	// Validate seccomp mode & filter file
+	if seccompMode != "" {
+		normSec, serr := security.NormalizeMode(seccompMode)
+		if serr != nil {
+			return serr
+		}
+		seccompMode = normSec
+	} else {
+		seccompMode = "advanced"
+	}
+	if seccompFilter != "" {
+		if err := security.ValidateFilterFile(seccompFilter); err != nil {
+			return err
+		}
+	}
+
+	// Build Jailer spec if enabled
+	var jailSpec *jailer.Spec
+	if useJailer || jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" {
+		sp := jailer.DefaultSpec()
+		sp.Enabled = true
+		if jailerUID > 0 {
+			sp.UID = jailerUID
+		}
+		if jailerGID > 0 {
+			sp.GID = jailerGID
+		}
+		if cgroupCPU > 0 {
+			sp.CPUQuotaUS = cgroupCPU
+		}
+		if cgroupMem != "" {
+			cgMiB, cerr := util.ParseMemory(cgroupMem)
+			if cerr != nil {
+				return cerr
+			}
+			sp.MemoryMiB = cgMiB
+		}
+		jailSpec = &sp
+	}
+
 	// size: flags > profile > defaults (1 vCPU, 256MiB)
 	memMiB := 256
 	if cpus == 0 {
@@ -162,11 +460,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	var mounts []VMMount
 	for _, m := range vols {
-		vm, err := ParseMount(m)
+		vmMount, err := ParseMount(m)
 		if err != nil {
 			return err
 		}
-		mounts = append(mounts, vm)
+		mounts = append(mounts, vmMount)
 	}
 	var tmpfsMounts []TmpfsMount
 	for _, t := range tmpfsSpecs {
@@ -176,12 +474,62 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		tmpfsMounts = append(tmpfsMounts, tm)
 	}
+
+	var balloonCfg *BalloonConfig
+	if balloonStr != "" {
+		targetMiB, err := util.ParseMemory(balloonStr)
+		if err != nil {
+			return err
+		}
+		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true}
+	}
+	var hotplugCfg *MemoryHotplugConfig
+	if memHotplugStr != "" {
+		totalMiB, err := util.ParseMemory(memHotplugStr)
+		if err != nil {
+			return err
+		}
+		hotplugCfg = &MemoryHotplugConfig{TotalSizeMiB: totalMiB}
+	}
+	var entropyCfg *EntropyConfig
+	if entropy {
+		entropyCfg = &EntropyConfig{Enabled: true}
+	}
+	var mmdsCfg *MMDSConfig
+	if mmds {
+		ifaces := []string{}
+		if netName != "none" {
+			ifaces = []string{"eth0"}
+		}
+		mmdsCfg = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254", Interfaces: ifaces}
+	}
+
+	kernelPath := img.Kernel
+	if ymlKernel != "" && loadedYML != nil {
+		for _, k := range loadedYML.Kernels {
+			if k.Name == ymlKernel && k.Path != "" {
+				kernelPath = k.Path
+				break
+			}
+		}
+	}
+
 	v := &KotoVM{
-		Name: name, Hostname: hostname, Image: img.Ref().String(),
+		Name: name, Hostname: hostname, Image: img.Ref().String(), Kernel: kernelPath,
 		State: "created", CPUs: cpus, MemoryMiB: memMiB,
+		SMT: smt, CPUTemplate: cpuTemplate, CustomCPUConfig: customCPU, HugePages: hugePages,
+		TrackDirtyPages: trackDirty, PCIeHotplugPorts: pcieHotplugPorts,
 		Env: image.MergeEnv(img.Config.Env, env), Command: command,
-		Labels: labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
-		Network: netName, Restart: restart, AutoRemove: autoRemove,
+		Entrypoint: img.Config.Entrypoint, User: user, WorkingDir: workdir,
+		StopSignal: stopSignal, StopTimeout: stopTimeout,
+		BootArgs: strings.Join(kernelArgs, " "),
+		Labels:   labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
+		Balloon: balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
+		Jailer: jailSpec, SeccompMode: seccompMode, SeccompFilter: seccompFilter,
+		Network: netName, DNS: dnsList,
+		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
+		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
+		Restart: restart, AutoRemove: autoRemove,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
 	if netName != "none" {
@@ -219,6 +567,9 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	if err := os.MkdirAll(Dir(name), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	if jailSpec != nil {
+		_ = jailer.SaveSpec(name, *jailSpec)
 	}
 	if err := Save(v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -275,11 +626,17 @@ func ParseMount(s string) (VMMount, error) {
 			return VMMount{}, errs.Fail(errs.ExitUsage, "host folder %q does not exist (host mounts are folders, packed into a drive at start)", abs)
 		}
 		m.HostPath = abs
+		m.FSType = "ext4"
 	} else {
-		if _, err := volume.Load(src); err != nil {
+		vol, err := volume.Load(src)
+		if err != nil {
 			return VMMount{}, err
 		}
 		m.Volume = src
+		m.FSType = vol.EffectiveFormat()
+		if vol.ReadOnly || m.FSType == "squashfs" {
+			m.RO = true
+		}
 	}
 	if !strings.HasPrefix(m.Dest, "/") {
 		return VMMount{}, errs.Fail(errs.ExitUsage, "mount destination %q must be absolute", m.Dest)
@@ -287,7 +644,7 @@ func ParseMount(s string) (VMMount, error) {
 	return m, nil
 }
 
-// ParseTmpfs reads PATH[:size=N].
+// ParseTmpfs reads PATH[:size=N,mode=XXXX].
 func ParseTmpfs(s string) (TmpfsMount, error) {
 	path, opts, _ := strings.Cut(s, ":")
 	t := TmpfsMount{Path: path}
@@ -296,13 +653,25 @@ func ParseTmpfs(s string) (TmpfsMount, error) {
 	}
 	if opts != "" {
 		for _, o := range strings.Split(opts, ",") {
+			o = strings.TrimSpace(o)
+			if o == "" {
+				continue
+			}
 			k, v, ok := strings.Cut(o, "=")
-			if ok && k == "size" {
+			if !ok {
+				return t, errs.Fail(errs.ExitUsage, "invalid tmpfs option %q (want key=value)", o)
+			}
+			switch k {
+			case "size":
 				b, err := util.ParseSize(v)
 				if err != nil {
 					return t, err
 				}
 				t.SizeBytes = b
+			case "mode":
+				t.Mode = v
+			default:
+				return t, errs.Fail(errs.ExitUsage, "unknown tmpfs option %q (supported: size, mode)", k)
 			}
 		}
 	}

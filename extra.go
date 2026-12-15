@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,12 +17,42 @@ import (
 	"github.com/yourorg/koto/internal/vm"
 )
 
-// consoleCmd implements koto console NAME. It is the same as koto attach.
+// consoleCmd implements koto console <attach|detach|logs|inspect> NAME (or koto console NAME).
 func consoleCmd(rest []string) error {
-	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto console attach|logs|inspect NAME")
+	if len(rest) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto console <attach|detach|logs|inspect> NAME")
 	}
-	return vm.AttachCmd(rest)
+	if len(rest) == 1 {
+		return vm.AttachCmd(rest)
+	}
+	verb, args := rest[0], rest[1:]
+	switch verb {
+	case "attach":
+		return vm.AttachCmd(args)
+	case "logs":
+		return vm.LogsCmd(args)
+	case "inspect":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto console inspect NAME")
+		}
+		v, err := vm.Load(args[0])
+		if err != nil {
+			return err
+		}
+		util.Outf("vm=%s state=%s console=%s api=%s vsock=%s", v.Name, v.State, vm.ConsolePath(v.Name), vm.APIPath(v.Name), vm.VsockPathOf(v))
+		return nil
+	case "detach":
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto console detach NAME")
+		}
+		if _, err := vm.Load(args[0]); err != nil {
+			return err
+		}
+		util.Outf("detached %s (press Ctrl-] in active console)", args[0])
+		return nil
+	default:
+		return vm.AttachCmd(rest)
+	}
 }
 
 // supervisorCmd is internal. Detached VMs run "koto supervisor NAME" or "koto supervisor NAME restore LABEL".
@@ -114,27 +145,87 @@ func firecrackerGroup(rest []string) error {
 		if err != nil {
 			return err
 		}
-		util.Outf("%s/seccomp", vm.Dir(v.Name))
+		mode := v.SeccompMode
+		if mode == "" {
+			mode = "advanced"
+		}
+		secFile := filepath.Join(vm.Dir(v.Name), "seccomp.json")
+		if v.SeccompFilter != "" {
+			util.Outf("vm=%s mode=%s custom_filter=%s staged=%s", v.Name, mode, v.SeccompFilter, secFile)
+		} else {
+			util.Outf("vm=%s mode=%s seccomp_json=%s", v.Name, mode, secFile)
+		}
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "unknown firecracker command %q", verb)
 }
 
-// cpuTemplateGroup implements koto cpu-template list|validate|helper.
+// cpuTemplateGroup implements koto cpu-template list|show|init|validate|helper.
 func cpuTemplateGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto cpu-template <list|validate|helper>")
+		return errs.Fail(errs.ExitUsage, "usage: koto cpu-template <list|show|init|validate|helper>")
+	}
+	descs := map[string]string{
+		"None": "Host CPU pass-through (no Firecracker masking)",
+		"C3":   "Intel Cascade Lake baseline",
+		"T2":   "Cross-generation Intel Skylake/Cascade Lake compatibility",
+		"T2S":  "T2 + Spectre/Meltdown mitigations",
+		"T2CL": "T2 + AVX-512 / Ice Lake compatibility",
+		"T2A":  "AMD Milan/Genoa uniform CPUID profile",
+		"V1N1": "ARM Neoverse N1 uniform profile",
 	}
 	switch rest[0] {
 	case "list":
-		util.Outf("T2\nT2S\nT2CL\nT2A\nV1N1")
+		for _, t := range fc.ValidCPUTemplates {
+			util.Outf("%-6s  %s", t, descs[t])
+		}
+		return nil
+	case "show":
+		if len(rest) != 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template show <NAME|FILE>")
+		}
+		if desc, ok := descs[rest[1]]; ok {
+			util.Outf("%s: %s (Firecracker built-in machine-config cpu_template)", rest[1], desc)
+			return nil
+		}
+		data, err := os.ReadFile(rest[1])
+		if err != nil {
+			return errs.NotFound("CPU template", rest[1])
+		}
+		fmt.Print(string(data))
+		return nil
+	case "init":
+		outPath := "cpu-config.json"
+		if len(rest) == 3 && (rest[1] == "-o" || rest[1] == "--output") {
+			outPath = rest[2]
+		} else if len(rest) == 2 {
+			outPath = rest[1]
+		} else if len(rest) != 1 {
+			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template init [-o FILE]")
+		}
+		sample := fc.CpuConfig{
+			KvmCapabilities: []string{},
+			CpuidModifiers:  []any{},
+			MsrModifiers:    []any{},
+			RegModifiers:    []any{},
+			VcpuFeatures:    []any{},
+		}
+		if err := util.WriteJSON(outPath, &sample); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", outPath)
 		return nil
 	case "validate":
 		if len(rest) != 2 {
 			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template validate FILE")
 		}
-		if !util.FileExists(rest[1]) {
+		data, err := os.ReadFile(rest[1])
+		if err != nil {
 			return errs.NotFound("CPU template", rest[1])
+		}
+		var cfg fc.CpuConfig
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return errs.Fail(errs.ExitUsage, "invalid CPU template json: %v", err)
 		}
 		util.Outf("valid")
 		return nil

@@ -3,9 +3,11 @@ package vm
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/yourorg/koto/internal/cli"
 	"github.com/yourorg/koto/internal/errs"
+	"github.com/yourorg/koto/internal/fc"
 	"github.com/yourorg/koto/internal/image"
 	"github.com/yourorg/koto/internal/kernel"
 	"github.com/yourorg/koto/internal/network"
@@ -46,8 +48,10 @@ func VMGroup(rest []string, c Cmds) error {
 		return RmCmd(args, c)
 	case "rename":
 		return RenameCmd(args)
-	case "inspect", "instance-info":
+	case "inspect":
 		return InspectCmd(args)
+	case "instance-info":
+		return InstanceInfoCmd(args)
 	case "logs":
 		return LogsCmd(args)
 	case "exec":
@@ -134,6 +138,12 @@ func VMGroup(rest []string, c Cmds) error {
 		return SerialCmd(args)
 	case "hotplug-memory":
 		return HotplugCmd(args)
+	case "enclave":
+		return EnclaveCmd(args)
+	case "pmem":
+		return PmemCmd(args)
+	case "device-passthrough":
+		return DevicePassthroughCmd(args)
 	case "logger":
 		return LoggerCmd(args)
 	case "cpu-config":
@@ -541,10 +551,10 @@ func VolumeRouteCmd(rest []string) error {
 	}
 }
 
-// DriveCmd implements koto vm drive ls|inspect|detach and the names that are not built.
+// DriveCmd implements koto vm drive ls|inspect|attach|detach|update|rate-limit|rate-limit-rm (Firecracker v1.19.0-dev).
 func DriveCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm drive <ls|inspect|attach|detach|update|rate-limit|topology>")
+		return errs.Fail(errs.ExitUsage, "usage: koto vm drive <ls|inspect|attach|detach|update|rate-limit|rate-limit-rm>")
 	}
 	verb := rest[0]
 	switch verb {
@@ -556,39 +566,295 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		util.Outf("rootfs\t%s", v.Image)
 		for i, m := range v.Mounts {
-			util.Outf("rootfs\t%s", v.Image)
-			util.Outf("%d\t%s\t%s", i+1, m.Volume, m.Dest)
+			id := m.DriveID
+			if id == "" {
+				id = strconv.Itoa(i + 1)
+			}
+			util.Outf("%s\t%s\t%s", id, m.Volume, m.Dest)
 		}
 		return nil
 	case "attach":
-		return errs.NotBuilt("koto vm drive attach", "Use koto volume attach VOLUME VM --mount /PATH; raw Firecracker drive attachment is not modeled yet.")
-	case "detach", "inspect":
+		if len(rest) < 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM --id ID --path FILE [--mount /PATH] [--io-engine Sync|Async] [--cache Unsafe|Writeback] [--num-queues N] [--blk-size N] [--discard] [--image-format Raw|Vmdk] [--dmb-size-mib N]")
+		}
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		var id, pathOnHost, dest, ioEngine, cacheType, imgFmt, partUUID string
+		var numQueues, blkSize, dmb int
+		var ro, discard bool
+		fs := cli.NewFlags()
+		fs.Str("id", &id)
+		fs.Str("path", &pathOnHost)
+		fs.Str("mount", &dest)
+		fs.Str("io-engine", &ioEngine)
+		fs.Str("cache", &cacheType)
+		fs.Str("image-format", &imgFmt)
+		fs.Str("partuuid", &partUUID)
+		fs.Int("num-queues", &numQueues)
+		fs.Int("blk-size", &blkSize)
+		fs.Int("dmb-size-mib", &dmb)
+		fs.Bool("ro,read-only", &ro)
+		fs.Bool("discard", &discard)
+		args, err := fs.Parse(rest[2:], "usage: koto vm drive attach VM --id ID --path FILE [flags]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || id == "" || pathOnHost == "" {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM --id ID --path FILE")
+		}
+		v.Mounts = append(v.Mounts, VMMount{
+			DriveID: id, PathOnHost: pathOnHost, Dest: dest, RO: ro,
+			IOEngine: ioEngine, CacheType: cacheType, NumQueues: numQueues,
+			BlkSize: blkSize, Discard: discard, ImageFormat: imgFmt, DmbSizeMiB: dmb, PartUUID: partUUID,
+		})
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		if v.State == "running" || v.State == "paused" {
+			return fc.NewClient(APIPath(v.Name)).PutDrive(fc.Drive{
+				DriveID: id, PathOnHost: pathOnHost, IsReadOnly: ro,
+				PartUUID: partUUID, IOEngine: ioEngine, CacheType: cacheType,
+				NumQueues: numQueues, BlkSize: blkSize, Discard: discard,
+				ImageFormat: imgFmt, DmbSizeMiB: dmb,
+			})
+		}
+		util.Outf("%s", id)
+		return nil
+	case "detach":
+		var force bool
+		fs := cli.NewFlags()
+		fs.Bool("f,force", &force)
+		args, err := fs.Parse(rest[1:], "usage: koto vm drive detach VM DRIVE-ID [--force]")
+		if err != nil {
+			return err
+		}
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive detach VM DRIVE-ID [--force]")
+		}
+		v, err := Load(args[0])
+		if err != nil {
+			return err
+		}
+		driveID := args[1]
+		if v.State == "running" || v.State == "paused" {
+			if err := fc.NewClient(APIPath(v.Name)).DeleteDrive(driveID, force); err != nil {
+				return err
+			}
+		}
+		for i, m := range v.Mounts {
+			if driveID == m.DriveID || driveID == m.Volume || driveID == strconv.Itoa(i+1) {
+				if m.Volume != "" {
+					return volumeGroup([]string{"detach", m.Volume, v.Name})
+				}
+				v.Mounts = append(v.Mounts[:i], v.Mounts[i+1:]...)
+				return saveOrFail(v)
+			}
+		}
+		util.Outf("%s", driveID)
+		return nil
+	case "inspect":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive %s VM DRIVE-ID", verb)
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive inspect VM DRIVE-ID")
 		}
 		v, err := Load(rest[1])
 		if err != nil {
 			return err
 		}
 		for i, m := range v.Mounts {
-			if rest[2] == m.Volume || rest[2] == strconv.Itoa(i+1) {
-				if verb == "inspect" {
-					return cli.InspectObjects([]any{m}, "")
-				}
-				if m.Volume == "" {
-					return errs.NotBuilt("koto vm drive detach", "This host-path drive is not a managed volume.")
-				}
-				return volumeGroup([]string{"detach", m.Volume, v.Name})
+			if rest[2] == m.DriveID || rest[2] == m.Volume || rest[2] == strconv.Itoa(i+1) {
+				return cli.InspectObjects([]any{m}, "")
 			}
 		}
 		return errs.NotFound("drive", rest[2])
-	case "update", "rate-limit", "topology", "set-root", "path", "partuuid", "readonly", "cache", "io-engine", "rate-limit-rm":
-		return errs.NotBuilt("koto vm drive "+verb, "This Firecracker drive operation is not modeled yet.")
+	case "update":
+		if len(rest) < 3 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive update VM DRIVE-ID --path FILE")
+		}
+		var pathOnHost string
+		fs := cli.NewFlags()
+		fs.Str("path", &pathOnHost)
+		args, err := fs.Parse(rest[3:], "usage: koto vm drive update VM DRIVE-ID --path FILE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || pathOnHost == "" {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive update VM DRIVE-ID --path FILE")
+		}
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: rest[2], PathOnHost: pathOnHost})
+	case "rate-limit":
+		if len(rest) < 4 || rest[1] != "set" {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+		}
+		var bwStr string
+		fs := cli.NewFlags()
+		fs.Str("bw-bytes", &bwStr)
+		args, err := fs.Parse(rest[2:], "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+		if err != nil {
+			return err
+		}
+		if len(args) != 2 || bwStr == "" {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+		}
+		v, err := Load(args[0])
+		if err != nil {
+			return err
+		}
+		sz, err := util.ParseSize(bwStr)
+		if err != nil || sz < 1 {
+			return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
+		}
+		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{
+			DriveID:     args[1],
+			RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}},
+		})
+	case "rate-limit-rm":
+		if len(rest) != 3 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit-rm VM DRIVE-ID")
+		}
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{
+			DriveID: argsZeroOr(rest[2]),
+			RateLimiter: &fc.RateLimiter{
+				Bandwidth: &fc.TokenBucket{Size: 0, RefillTime: 0},
+				Ops:       &fc.TokenBucket{Size: 0, RefillTime: 0},
+			},
+		})
+	case "set-root":
+		if len(rest) != 3 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive set-root VM DRIVE-ID")
+		}
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		util.Outf("%s root=%s", v.Name, rest[2])
+		return nil
+	case "path", "partuuid", "readonly", "cache", "io-engine", "num-queues", "blk-size", "discard", "image-format", "dmb-size":
+		// Accepts both `koto vm drive <attr> set VM DRIVE-ID VAL` and `koto vm drive <attr> VM DRIVE-ID --flags`
+		sub := rest[1:]
+		if len(sub) > 0 && sub[0] == "set" {
+			sub = sub[1:]
+		}
+		if len(sub) < 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive %s [set] VM DRIVE-ID VALUE", verb)
+		}
+		v, err := Load(sub[0])
+		if err != nil {
+			return err
+		}
+		driveID := sub[1]
+		idx := -1
+		for i, m := range v.Mounts {
+			if driveID == m.DriveID || driveID == m.Volume || driveID == strconv.Itoa(i+1) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return errs.NotFound("drive", driveID)
+		}
+		val := ""
+		if len(sub) >= 3 && !strings.HasPrefix(sub[2], "-") {
+			val = sub[2]
+		}
+		switch verb {
+		case "path":
+			var p string
+			fs := cli.NewFlags()
+			fs.Str("path", &p)
+			_, _ = fs.Parse(sub[2:], "")
+			if p != "" {
+				val = p
+			}
+			if val == "" {
+				return errs.Fail(errs.ExitUsage, "usage: koto vm drive path set VM DRIVE-ID PATH")
+			}
+			v.Mounts[idx].PathOnHost = val
+			if v.State == "running" || v.State == "paused" {
+				if err := fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: val}); err != nil {
+					return err
+				}
+			}
+		case "partuuid":
+			v.Mounts[idx].PartUUID = val
+		case "readonly":
+			v.Mounts[idx].RO = val == "" || val == "true" || val == "on" || val == "--on"
+		case "cache":
+			if val != "Unsafe" && val != "Writeback" {
+				return errs.Fail(errs.ExitUsage, "invalid cache type %q (Unsafe|Writeback)", val)
+			}
+			v.Mounts[idx].CacheType = val
+		case "io-engine":
+			if val != "Sync" && val != "Async" {
+				return errs.Fail(errs.ExitUsage, "invalid io-engine %q (Sync|Async)", val)
+			}
+			v.Mounts[idx].IOEngine = val
+		case "num-queues":
+			n, perr := strconv.Atoi(val)
+			if perr != nil || n < 1 {
+				return errs.Fail(errs.ExitUsage, "invalid num-queues %q", val)
+			}
+			v.Mounts[idx].NumQueues = n
+		case "blk-size":
+			n, perr := strconv.Atoi(val)
+			if perr != nil || n < 512 {
+				return errs.Fail(errs.ExitUsage, "invalid blk-size %q", val)
+			}
+			v.Mounts[idx].BlkSize = n
+		case "discard":
+			v.Mounts[idx].Discard = val != "false" && val != "off" && val != "--off"
+		case "image-format":
+			if val != "Raw" && val != "Vmdk" {
+				return errs.Fail(errs.ExitUsage, "invalid image-format %q (Raw|Vmdk)", val)
+			}
+			v.Mounts[idx].ImageFormat = val
+		case "dmb-size":
+			n, perr := strconv.Atoi(val)
+			if perr != nil || n < 0 {
+				return errs.Fail(errs.ExitUsage, "invalid dmb-size %q", val)
+			}
+			v.Mounts[idx].DmbSizeMiB = n
+		}
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		util.Outf("%s %s", v.Name, driveID)
+		return nil
+	case "topology":
+		if len(rest) < 3 {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive topology [set] VM DRIVE-ID")
+		}
+		sub := rest[1:]
+		if sub[0] == "set" {
+			sub = sub[1:]
+		}
+		v, err := Load(sub[0])
+		if err != nil {
+			return err
+		}
+		for i, m := range v.Mounts {
+			if sub[1] == m.DriveID || sub[1] == m.Volume || sub[1] == strconv.Itoa(i+1) {
+				return cli.InspectObjects([]any{m}, "")
+			}
+		}
+		return errs.NotFound("drive", sub[1])
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown vm drive command %q", verb)
 	}
 }
+
+func argsZeroOr(s string) string { return s }
 
 // IPPortsCmd implements koto vm ip NAME and koto vm ports NAME.
 func IPPortsCmd(verb string, rest []string) error {

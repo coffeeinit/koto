@@ -19,7 +19,9 @@ import (
 	"github.com/yourorg/koto/internal/errs"
 	"github.com/yourorg/koto/internal/fc"
 	"github.com/yourorg/koto/internal/image"
+	"github.com/yourorg/koto/internal/jailer"
 	"github.com/yourorg/koto/internal/network"
+	"github.com/yourorg/koto/internal/security"
 	"github.com/yourorg/koto/internal/state"
 	"github.com/yourorg/koto/internal/util"
 	"github.com/yourorg/koto/internal/vm"
@@ -74,7 +76,8 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		if err != nil {
 			return err
 		}
-		if err := network.HostSetup(n); err != nil {
+		effNet := effectiveVMNetwork(v, n)
+		if err := network.HostSetup(effNet); err != nil {
 			return err
 		}
 		if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
@@ -110,7 +113,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 }
 
 // bootArgsFor builds the kernel command line for one VM.
-func bootArgsFor(v *vm.KotoVM) (string, error) {
+func bootArgsFor(v *vm.KotoVM, img *image.Image) (string, error) {
 	ipArg := ""
 	if v.Network != "none" && v.IP != "" {
 		n, err := network.Load(v.Network)
@@ -121,30 +124,97 @@ func bootArgsFor(v *vm.KotoVM) (string, error) {
 			}
 		}
 	}
-	return bootcfg.BootArgs(v.BootArgs, ipArg), nil
+	fstype := "squashfs"
+	if strings.HasSuffix(img.Rootfs(), ".ext4") {
+		fstype = "ext4"
+	}
+	return bootcfg.BuildBootArgs(bootcfg.BootArgsOptions{
+		Extra:      v.BootArgs,
+		IPArg:      ipArg,
+		PCIEnabled: v.PCIeHotplugPorts > 0 || len(v.Passthrough) > 0,
+		InitPath:   v.InitPath,
+		RootFSType: fstype,
+	}), nil
 }
 
 // buildDrives prepares the config drive and the drive list for one VM.
 func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
+	user := img.Config.User
+	if v.User != "" {
+		user = v.User
+	}
+	workdir := img.Config.WorkingDir
+	if v.WorkingDir != "" {
+		workdir = v.WorkingDir
+	}
+	stopSig := img.Config.StopSignal
+	if v.StopSignal != "" {
+		stopSig = v.StopSignal
+	}
+	imgCopy := *img
+	if len(v.Entrypoint) > 0 {
+		imgCopy.Config.Entrypoint = v.Entrypoint
+	}
+	var dnsServers []string
+	disableDNS := false
+	if v.Network == "none" {
+		disableDNS = len(v.DNS) == 0
+		dnsServers = v.DNS
+	} else if n, err := network.Load(v.Network); err == nil {
+		eff := effectiveVMNetwork(v, n)
+		if len(v.DNS) > 0 {
+			dnsServers = v.DNS
+		} else if len(eff.DNS) > 0 {
+			dnsServers = eff.DNS
+		} else if network.EffectiveOutbound(eff) == "none" {
+			disableDNS = true
+		}
+	} else {
+		dnsServers = v.DNS
+	}
 	in := bootcfg.ConfigInput{
 		Hostname:        v.Hostname,
-		Command:         image.MergeCommand(img, v.Command),
-		User:            img.Config.User,
-		WorkingDir:      img.Config.WorkingDir,
+		Command:         image.MergeCommand(&imgCopy, v.Command),
+		User:            user,
+		WorkingDir:      workdir,
 		Env:             v.Env,
-		StopSignal:      img.Config.StopSignal,
+		DNS:             dnsServers,
+		DisableDNS:      disableDNS,
+		StopSignal:      stopSig,
 		RootfsPath:      img.Rootfs(),
 		ConfigDrivePath: vm.ConfigDrive(v.Name),
 		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
 	}
 	for i, m := range v.Mounts {
+		fsType := m.FSType
 		mi := bootcfg.MountInput{
-			Volume: m.Volume,
-			Dest:   m.Dest,
-			RO:     m.RO,
+			DriveID:     m.DriveID,
+			Volume:      m.Volume,
+			Dest:        m.Dest,
+			FSType:      fsType,
+			RO:          m.RO,
+			IOEngine:    m.IOEngine,
+			CacheType:   m.CacheType,
+			NumQueues:   m.NumQueues,
+			BlkSize:     m.BlkSize,
+			Discard:     m.Discard,
+			ImageFormat: m.ImageFormat,
+			DmbSizeMiB:  m.DmbSizeMiB,
+			PartUUID:    m.PartUUID,
+			RateLimiter: m.RateLimiter,
 		}
 		if m.Volume != "" {
+			if vol, verr := volume.Load(m.Volume); verr == nil {
+				if mi.FSType == "" {
+					mi.FSType = vol.EffectiveFormat()
+				}
+				if vol.ReadOnly || mi.FSType == "squashfs" {
+					mi.RO = true
+				}
+			}
 			mi.VolumePath = volume.Path(m.Volume)
+		} else if m.PathOnHost != "" {
+			mi.VolumePath = m.PathOnHost
 		} else {
 			mi.HostPath = m.HostPath
 			mi.ScratchPath = filepath.Join(vm.Dir(v.Name), fmt.Sprintf("host-%d.ext4", i))
@@ -152,7 +222,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		in.Mounts = append(in.Mounts, mi)
 	}
 	for _, t := range v.Tmpfs {
-		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes})
+		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})
 	}
 	return bootcfg.BuildConfigDrive(in)
 }
@@ -186,12 +256,19 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		}
 		cur.StopRequested = true
 		_ = vm.Save(cur)
-		sig := img.Config.StopSignal
+		sig := cur.StopSignal
+		if sig == "" {
+			sig = img.Config.StopSignal
+		}
 		if sig == "" {
 			sig = "SIGTERM"
 		}
 		_ = guestSignal(cur, sig)
-		time.AfterFunc(10*time.Second, func() { KillProcess(cur) })
+		waitSec := cur.StopTimeout
+		if waitSec <= 0 {
+			waitSec = 10
+		}
+		time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 	}()
 
 	for {
@@ -215,7 +292,76 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		pr, pw := io.Pipe()
 		copyDone := make(chan struct{})
 		go func() { timestampCopy(pr, console); close(copyDone) }()
-		proc := exec.Command(fcPath, "--api-sock", vm.APIPath(name))
+		seccompArgs, seccompFile, serr := security.BuildSeccompArgs(vm.Dir(v.Name), v.SeccompMode, v.SeccompFilter)
+		if serr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return serr
+		}
+
+		// Pre-build drives so any staged paths exist if launching inside Firecracker jailer chroot
+		drives, derr := buildDrives(v, img)
+		if derr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return derr
+		}
+
+		var jailSpec jailer.Spec
+		if loadedSpec, lerr := jailer.LoadSpec(v.Name); lerr == nil && loadedSpec.Enabled {
+			jailSpec = loadedSpec
+		}
+		if v.Jailer != nil && v.Jailer.Enabled {
+			jailSpec = *v.Jailer
+		}
+
+		var proc *exec.Cmd
+		var chrootMap map[string]string
+		if jailSpec.Enabled {
+			jailerBin, jerr := util.LookTool("jailer")
+			if jerr != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return jerr
+			}
+			chrootRoot := jailer.ChrootRoot(jailSpec, v.Name)
+			_ = os.MkdirAll(filepath.Join(chrootRoot, "run"), 0o700)
+			toStage := []string{vm.KernelPathFor(v), v.Initrd}
+			for _, d := range drives {
+				toStage = append(toStage, d.Path)
+			}
+			for _, p := range v.Pmem {
+				toStage = append(toStage, p.PathOnHost)
+			}
+			if seccompFile != "" && strings.HasSuffix(strings.ToLower(seccompFile), ".bpf") {
+				toStage = append(toStage, seccompFile)
+			}
+			chrootMap, err = jailer.StageIntoChroot(chrootRoot, toStage)
+			if err != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return err
+			}
+			// Translate host seccomp BPF path inside chroot when needed
+			jailedSecArgs := append([]string{}, seccompArgs...)
+			if len(jailedSecArgs) == 2 && jailedSecArgs[0] == "--seccomp-filter" {
+				if rel, ok := chrootMap[jailedSecArgs[1]]; ok {
+					jailedSecArgs[1] = rel
+				}
+			}
+			_ = os.Symlink(filepath.Join(chrootRoot, "run", "api.sock"), vm.APIPath(name))
+			_ = os.Symlink(filepath.Join(chrootRoot, "run", "vsock.sock"), vm.VsockPathOf(v))
+			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, jailedSecArgs)
+			proc = exec.Command(jailerBin, jArgs...)
+		} else {
+			fcArgs := append([]string{"--api-sock", vm.APIPath(name)}, seccompArgs...)
+			proc = exec.Command(fcPath, fcArgs...)
+		}
+
 		proc.Stdout, proc.Stderr = pw, pw
 		if err := proc.Start(); err != nil {
 			pw.Close()
@@ -229,18 +375,10 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		err = client.WaitReady(5 * time.Second)
 		if err == nil {
 			if restoreLabel != "" {
-				snap := vm.SnapDir(name, restoreLabel)
-				err = client.Do("PUT", "/snapshot/load", map[string]any{
-					"snapshot_path": filepath.Join(snap, "vmstate"),
-					"mem_backend": map[string]any{
-						"backend_type": "File",
-						"backend_path": filepath.Join(snap, "mem"),
-					},
-					"resume_vm": true,
-				})
+				err = loadSnapshotWithOpts(client, name, restoreLabel)
 				restoreLabel = ""
 			} else {
-				err = bootFresh(client, v, img)
+				err = bootFresh(client, v, img, drives, chrootMap)
 			}
 		}
 		if err != nil {
@@ -313,44 +451,188 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	}
 }
 
-// bootFresh configures a new Firecracker VM and starts it.
-func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image) error {
-	drives, err := buildDrives(v, img)
-	if err != nil {
-		return err
+func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
+	snap := vm.SnapDir(name, restoreLabel)
+	params := fc.SnapshotLoadParams{
+		SnapshotPath: filepath.Join(snap, "vmstate"),
+		MemBackend: &fc.MemBackend{
+			BackendType: "File",
+			BackendPath: filepath.Join(snap, "mem"),
+		},
+		ResumeVM: true,
 	}
-	if err := client.Do("PUT", "/machine-config", map[string]any{
-		"vcpu_count": v.CPUs, "mem_size_mib": v.MemoryMiB, "smt": false,
+	optsPath := filepath.Join(vm.Dir(name), "restore-opts.json")
+	if util.FileExists(optsPath) {
+		var saved fc.SnapshotLoadParams
+		if err := util.ReadJSON(optsPath, &saved); err == nil {
+			if saved.SnapshotPath != "" {
+				params = saved
+			}
+		}
+		_ = os.Remove(optsPath)
+	}
+	return client.LoadSnapshot(params)
+}
+
+// bootFresh configures a new Firecracker v1.19.0-dev VM and starts it.
+func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootcfg.FCDrive, chrootMap map[string]string) error {
+	mapPath := func(hostPath string) string {
+		if chrootMap == nil || hostPath == "" {
+			return hostPath
+		}
+		if rel, ok := chrootMap[hostPath]; ok {
+			return rel
+		}
+		return hostPath
+	}
+	if err := client.PutMachineConfig(fc.MachineConfiguration{
+		VcpuCount:        v.CPUs,
+		MemSizeMiB:       v.MemoryMiB,
+		SMT:              v.SMT,
+		CPUTemplate:      v.CPUTemplate,
+		HugePages:        v.HugePages,
+		TrackDirtyPages:  v.TrackDirtyPages,
+		PCIeHotplugPorts: v.PCIeHotplugPorts,
 	}); err != nil {
 		return err
 	}
-	args, err := bootArgsFor(v)
-	if err != nil {
-		return err
-	}
-	if err := client.Do("PUT", "/boot-source", map[string]any{
-		"kernel_image_path": vm.KernelPathFor(v), "boot_args": args,
-	}); err != nil {
-		return err
-	}
-	for _, d := range drives {
-		if err := client.Do("PUT", "/drives/"+d.ID, d); err != nil {
+	if v.CustomCPUConfig != nil {
+		if err := client.PutCpuConfig(*v.CustomCPUConfig); err != nil {
 			return err
 		}
 	}
-	if v.Network != "none" {
-		if err := client.Do("PUT", "/network-interfaces/eth0", map[string]any{
-			"iface_id": "eth0", "host_dev_name": v.TapName(), "guest_mac": v.MAC,
+	if v.Enclave != nil && v.Enclave.Enabled {
+		if err := client.PutEnclave(fc.Enclave{
+			Enabled: v.Enclave.Enabled,
+			Config:  v.Enclave.Config,
 		}); err != nil {
 			return err
 		}
 	}
-	if err := client.Do("PUT", "/vsock", map[string]any{
-		"vsock_id": "vsock0", "guest_cid": guestCID, "uds_path": vm.VsockPathOf(v),
+	args, err := bootArgsFor(v, img)
+	if err != nil {
+		return err
+	}
+	if err := client.PutBootSource(fc.BootSource{
+		KernelImagePath: mapPath(vm.KernelPathFor(v)),
+		BootArgs:        args,
+		InitrdPath:      mapPath(v.Initrd),
 	}); err != nil {
 		return err
 	}
-	return client.Do("PUT", "/actions", map[string]any{"action_type": "InstanceStart"})
+	for _, d := range drives {
+		if err := client.PutDrive(fc.Drive{
+			DriveID:     d.ID,
+			PathOnHost:  mapPath(d.Path),
+			IsRoot:      d.IsRoot,
+			IsReadOnly:  d.IsReadOnly,
+			PartUUID:    d.PartUUID,
+			IOEngine:    d.IOEngine,
+			CacheType:   d.CacheType,
+			NumQueues:   d.NumQueues,
+			BlkSize:     d.BlkSize,
+			Discard:     d.Discard,
+			ImageFormat: d.ImageFormat,
+			DmbSizeMiB:  d.DmbSizeMiB,
+			Topology:    d.Topology,
+			RateLimiter: d.RateLimiter,
+		}); err != nil {
+			return err
+		}
+	}
+	for _, p := range v.Pmem {
+		if err := client.PutPmem(fc.Pmem{
+			ID:         p.ID,
+			PathOnHost: mapPath(p.PathOnHost),
+			RootDevice: p.RootDevice,
+			ReadOnly:   p.ReadOnly,
+		}); err != nil {
+			return err
+		}
+	}
+	for _, dev := range v.Passthrough {
+		if err := client.PutDevicePassthrough(fc.DevicePassthrough{
+			ID:         dev.ID,
+			Type:       dev.Type,
+			HostDevice: dev.HostDevice,
+			PCIAddress: dev.PCIAddress,
+			IOMMUGroup: dev.IOMMUGroup,
+			MSIVectors: dev.MSIVectors,
+			BarSizeMiB: dev.BarSizeMiB,
+		}); err != nil {
+			return err
+		}
+	}
+	if v.Network != "none" {
+		if err := client.PutNetworkInterface(fc.NetworkInterface{
+			IfaceID:     "eth0",
+			HostDevName: v.TapName(),
+			GuestMAC:    v.MAC,
+		}); err != nil {
+			return err
+		}
+	}
+	vsockUDS := vm.VsockPathOf(v)
+	if chrootMap != nil {
+		vsockUDS = "/run/vsock.sock"
+	}
+	if err := client.PutVsock(fc.Vsock{
+		VsockID:    "vsock0",
+		GuestCID:   guestCID,
+		UDSPath:    vsockUDS,
+		DmbSizeMiB: v.VsockDmbMiB,
+	}); err != nil {
+		return err
+	}
+	if v.Balloon != nil {
+		if err := client.PutBalloon(fc.Balloon{
+			AmountMiB:             v.Balloon.TargetMiB,
+			DeflateOnOOM:          v.Balloon.DeflateOnOOM,
+			StatsPollingIntervalS: v.Balloon.StatsPollingIntervalS,
+			FreePageReporting:     v.Balloon.FreePageReporting,
+			FreePageHinting:       v.Balloon.FreePageHinting,
+		}); err != nil {
+			return err
+		}
+	}
+	if v.MemoryHotplug != nil {
+		if err := client.PutHotplugMemory(fc.HotplugMemory{
+			TotalSizeMiB: v.MemoryHotplug.TotalSizeMiB,
+			SlotSizeMiB:  v.MemoryHotplug.SlotSizeMiB,
+			BlockSizeMiB: v.MemoryHotplug.BlockSizeMiB,
+		}); err != nil {
+			return err
+		}
+	}
+	if v.Entropy != nil && v.Entropy.Enabled {
+		if err := client.PutEntropy(fc.EntropyDevice{RateLimiter: v.Entropy.RateLimiter}); err != nil {
+			return err
+		}
+	}
+	if v.Serial != nil {
+		if err := client.PutSerial(fc.SerialConfig{
+			SerialOutPath: v.Serial.OutPath,
+			RateLimiter:   v.Serial.RateLimiter,
+		}); err != nil {
+			return err
+		}
+	}
+	if v.MMDS != nil && v.MMDS.Enabled {
+		ifaces := v.MMDS.Interfaces
+		if len(ifaces) == 0 && v.Network != "none" {
+			ifaces = []string{"eth0"}
+		}
+		if err := client.PutMMDSConfig(fc.MmdsConfig{
+			Version:           v.MMDS.Version,
+			IPv4Address:       v.MMDS.IPv4Address,
+			NetworkInterfaces: ifaces,
+			ImdsCompat:        v.MMDS.ImdsCompat,
+			DisableHostGet:    v.MMDS.DisableHostGet,
+		}); err != nil {
+			return err
+		}
+	}
+	return client.PutAction("InstanceStart")
 }
 
 func timestampCopy(r io.Reader, w io.Writer) {
@@ -409,3 +691,28 @@ func KillProcess(v *vm.KotoVM) {
 		_ = syscall.Kill(cur.FCPID, syscall.SIGKILL)
 	}
 }
+
+func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
+	if n == nil {
+		return nil
+	}
+	eff := *n
+	if v.Egress != "" {
+		eff.Outbound = v.Egress
+		eff.NATDisabled = v.Egress == "none"
+	}
+	if len(v.EgressAllow) > 0 {
+		eff.OutboundAllow = append(append([]string{}, n.OutboundAllow...), v.EgressAllow...)
+	}
+	if len(v.EgressDeny) > 0 {
+		eff.OutboundDeny = append(append([]string{}, n.OutboundDeny...), v.EgressDeny...)
+	}
+	if len(v.InboundAllow) > 0 {
+		eff.InboundAllow = append(append([]string{}, n.InboundAllow...), v.InboundAllow...)
+	}
+	if v.IsolateLocalhost != nil {
+		eff.IsolateLocalhost = *v.IsolateLocalhost
+	}
+	return &eff
+}
+

@@ -1,4 +1,4 @@
-// Package fc is the client for the Firecracker API over a unix socket.
+// Package fc is the typed client for the Firecracker v1.19.0-dev API over a unix socket.
 package fc
 
 import (
@@ -15,6 +15,9 @@ import (
 	"github.com/yourorg/koto/internal/errs"
 	"github.com/yourorg/koto/internal/util"
 )
+
+// TargetVersion is the Firecracker Swagger/API version targeted by this package.
+const TargetVersion = "1.19.0-dev"
 
 // Client talks to one Firecracker API socket.
 type Client struct {
@@ -65,7 +68,7 @@ func (c *Client) Do(method, path string, body any) error {
 	return nil
 }
 
-// Get sends a GET request and returns the body.
+// Get sends a GET request and returns the raw response body.
 func (c *Client) Get(path string) ([]byte, error) {
 	req, err := http.NewRequest("GET", "http://localhost"+path, nil)
 	if err != nil {
@@ -86,6 +89,21 @@ func (c *Client) Get(path string) ([]byte, error) {
 	return data, nil
 }
 
+// GetJSON sends a GET request and decodes the JSON body into out.
+func (c *Client) GetJSON(path string, out any) error {
+	data, err := c.Get(path)
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return errs.Fail(errs.ExitFailed, "firecracker %s decode: %v", path, err)
+	}
+	return nil
+}
+
 // WaitReady polls the socket until the API answers or the timeout passes.
 func (c *Client) WaitReady(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
@@ -102,7 +120,7 @@ func (c *Client) WaitReady(timeout time.Duration) error {
 
 // SetState changes the VM state. Valid values are "Paused" and "Resumed".
 func (c *Client) SetState(state string) error {
-	return c.Do("PATCH", "/vm", map[string]string{"state": state})
+	return c.Do("PATCH", "/vm", VmState{State: state})
 }
 
 // Version returns the first line of "firecracker --version", or "" when the binary is missing.
