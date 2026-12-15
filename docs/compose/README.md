@@ -92,6 +92,20 @@ Volumes can also set a filesystem (`ext4`, `xfs`, `tmpfs` or `squashfs`), encryp
 - `upgrade: in_place` needs a backup. Backups can be encrypted.
 - `tls`, `maintenance` and `restore_from` are also available.
 
+## 3a. How to write a new koto.yml from these two files
+
+Use only `koto.full.yml` and `koto.schema.json` as references. Do not guess key names.
+
+1. **Start from the right block.** Copy the block you need from `koto.full.yml`. Keep the key names and the value forms exactly as they appear there.
+2. **Build the images first.** For code you build yourself, add an `images` entry with `build`. For an existing image, use `from` with a full registry path. Use `fs: squashfs` unless a tool must write to its root, in which case use `fs: ext4`.
+3. **Add services and jobs.** Each service uses an image by name (a name with no `/`) or by registry path. Add `ports`, `env`, `volumes`, `networks` and `after` only where needed.
+4. **Add databases and volumes.** Use the short form for a simple database (`db: postgres:16`). For a volume, pick a `type` from the table in section 3: `block` for durable data, `scratch` for temporary files, `memory` for RAM, `readonly` for shared content.
+5. **Add scaling only where it is needed.** A single replica needs only `replicas` or nothing. Use `scale` for autoscale. Remember that scale to zero needs `snapshot` and a published port.
+6. **Check the schema.** Run the check in section 4. Fix every error before you go on.
+7. **Check the rules the schema cannot see.** Work through the table in section 6. In particular: names are unique, every reference exists, a block volume is not read-write on a scaled service, a fixed IP is not used on a scaled service, and each kernel has the features the workloads need.
+
+Keep every key name and value form that you copy from the reference. Do not add a key that is not in `koto.schema.json`. The schema rejects unknown keys.
+
 ## 4. How to check a file
 
 Install two Python packages:
