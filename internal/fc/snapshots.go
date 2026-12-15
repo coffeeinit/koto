@@ -1,0 +1,62 @@
+package fc
+
+// SnapshotCreateParams maps PUT /snapshot/create (v1.19.0-dev).
+type SnapshotCreateParams struct {
+	SnapshotType      string `json:"snapshot_type,omitempty"` // Full|Diff
+	SnapshotPath      string `json:"snapshot_path"`
+	MemFilePath       string `json:"mem_file_path"`
+	SyncSnapshotFiles bool   `json:"sync_snapshot_files,omitempty"` // new in 1.19.0-dev
+}
+
+// MemBackend maps the memory backend in /snapshot/load.
+type MemBackend struct {
+	BackendType string `json:"backend_type"` // File|Uffd|SharedMemfd
+	BackendPath string `json:"backend_path"`
+}
+
+// NetworkOverride remaps a network interface host device on snapshot restore.
+type NetworkOverride struct {
+	IfaceID     string `json:"iface_id"`
+	HostDevName string `json:"host_dev_name"`
+}
+
+// DriveOverride remaps a drive backing file on snapshot restore.
+type DriveOverride struct {
+	DriveID    string `json:"drive_id"`
+	PathOnHost string `json:"path_on_host"`
+}
+
+// PmemOverride remaps a pmem backing file on snapshot restore (v1.19.0-dev).
+type PmemOverride struct {
+	ID         string `json:"id"`
+	PathOnHost string `json:"path_on_host"`
+}
+
+// VsockOverride remaps the vsock UDS socket on snapshot restore (v1.19.0-dev).
+type VsockOverride struct {
+	UDSPath string `json:"uds_path"`
+}
+
+// SnapshotLoadParams maps PUT /snapshot/load (v1.19.0-dev).
+type SnapshotLoadParams struct {
+	SnapshotPath        string            `json:"snapshot_path"`
+	MemBackend          *MemBackend       `json:"mem_backend,omitempty"`
+	MemFilePath         string            `json:"mem_file_path,omitempty"`
+	EnableDiffSnapshots bool              `json:"enable_diff_snapshots,omitempty"`
+	TrackDirtyPages     bool              `json:"track_dirty_pages,omitempty"`
+	ResumeVM            bool              `json:"resume_vm,omitempty"`
+	ClockRealtime       bool              `json:"clock_realtime,omitempty"`
+	HugePages           string            `json:"huge_pages,omitempty"` // Snapshot|None|Transparent|2M
+	NetworkOverrides    []NetworkOverride `json:"network_overrides,omitempty"`
+	DriveOverrides      []DriveOverride   `json:"drive_overrides,omitempty"`
+	PmemOverrides       []PmemOverride    `json:"pmem_overrides,omitempty"`
+	VsockOverride       *VsockOverride    `json:"vsock_override,omitempty"`
+}
+
+func (c *Client) CreateSnapshot(params SnapshotCreateParams) error {
+	return c.Do("PUT", "/snapshot/create", params)
+}
+
+func (c *Client) LoadSnapshot(params SnapshotLoadParams) error {
+	return c.Do("PUT", "/snapshot/load", params)
+}

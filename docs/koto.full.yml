@@ -1,0 +1,781 @@
+# yaml-language-server: $schema=koto.schema.json
+# koto.full.yml - every key in the koto.yml format, used once.
+# Desired-state file for `koto apply`. Targets Firecracker 1.19.0-dev.
+#
+# Note: read-only / imperative Firecracker resources (GET responses,
+# PUT /actions, PATCH /vm, DELETE /... unplug, PATCH /hotplug/memory resize,
+# PATCH /balloon/hinting/start) are NOT in this file. Use the imperative
+# CLI commands (koto vm pause, koto vm action, koto vm drive rm --force,
+# koto snapshot restore --clock-realtime, …) or `koto status --json` for
+# observed state. See koto.state.schema.json.
+koto: 1
+name: shop
+
+# ============================================================ defaults
+defaults:
+  restart: always
+  memory: 256M
+  stop_timeout: 20s
+  labels:
+    team: platform
+  kernel: lts-6.1
+  boot:
+    cmdline: console=ttyS0 reboot=k panic=1 pci=off
+  vm:
+    smt: false
+    entropy: true
+  security:
+    jailer: true
+    seccomp: advanced
+    mitigations: auto
+    netns: true
+    pid_ns: true
+  metrics: true
+  update:
+    mode: auto
+
+env:
+  TZ: UTC
+env_file: .env
+
+# ========================================================== registries
+registries:
+  ghcr.io:
+    username: acme-bot
+    password: ${GHCR_TOKEN}
+  registry.example.com:
+    token: ${REGISTRY_TOKEN}
+    insecure: false
+    ca: ./certs/registry-ca.pem
+
+# ============================================================ kernels
+kernels:
+  lts-6.1:
+    file: ./kernels/vmlinux-6.1.102
+    sha256: 3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e
+    arch: x86_64
+    version: "6.1.102"
+    cmdline: console=ttyS0 reboot=k panic=1 pci=off
+    modules: ./kernels/modules-6.1.102.squashfs
+    features: [blk, net, vsock, rng, ext4, xfs, squashfs, overlayfs, balloon]
+    default: true
+  minimal:
+    file: ./kernels/vmlinux-minimal
+    features: [blk, net, vsock, rng, squashfs, overlayfs]
+  edge:
+    url: https://example.com/kernels/vmlinux-6.6.30
+    sha256: a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a
+    arch: x86_64
+    version: "6.6.30"
+    features: [blk, net, vsock, rng, ext4, xfs, squashfs, overlayfs, balloon]
+    initrd: ./kernels/initrd-6.6.img
+
+# ============================================================= images
+images:
+  report:
+    from: ghcr.io/acme/report@sha256:4f1c0a9d2e7b5c3f8a1d6e0b9c4f7a2d5e8b1c3f6a9d0e2b4c7f1a3d5e8b0c2f
+    verify:
+      cosign_key: ./keys/acme-cosign.pub
+    platform: linux/amd64
+    fs: ext4
+    size: 1G
+    strip:
+      docs: true
+      man: true
+      locales: true
+      caches: true
+      exclude: ["/usr/share/zoneinfo/right/*"]
+      keep: ["/usr/share/zoneinfo/UTC"]
+    agent: true
+    tags: [report:2, report:latest]
+    push: registry.example.com/acme/report:2
+    push_when: change
+    drive:
+      device: /dev/vda
+      read_only: false
+      io: { engine: Sync, cache: Writeback }       # Drive.io_engine, Drive.cache_type
+      num_queues: 1                                 # Drive.num_queues
+      blk_size: 512                                 # Drive.blk_size
+      discard: false                                # Drive.discard (Sync only)
+      image_format: Raw                             # Drive.image_format: Raw | Vmdk
+      dmb_size_mib: 16                              # Drive.dmb_size_mib (enclave only; even, 2..256)
+      topology:                                     # Drive.topology → BlockTopology
+        physical_block_exp: 0
+        alignment_offset: 0
+        min_io_size: 0
+        opt_io_size: 0
+    keep: 5
+    labels:
+      team: data
+
+  app:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.prod
+      args:
+        NODE_ENV: production
+      target: runtime
+      no_cache: false
+      platform: linux/amd64
+      builder: dockerfile
+      fs: squashfs
+      strip: true
+      secrets:
+        - { id: npm_token, env: NPM_TOKEN }
+        - { id: ca_bundle, file: ./certs/ca.pem }
+      ssh: [default]
+      network: none
+      pull: always
+      cache_from: [registry.example.com/acme/app:cache]
+      cache_to: [registry.example.com/acme/app:cache]
+      labels:
+        org.opencontainers.image.source: "https://example.com/acme/api"
+      reproducible: true
+    size: 512M
+    platform: linux/amd64
+    fs: squashfs
+    compression: zstd
+    block_size: 128K
+    sbom: true
+    tags: [app:1.2.0]
+    push_when: change
+    user: app
+    workdir: /app
+    env: { NODE_ENV: production }
+    expose: [8080]
+    drive:
+      device: /dev/vda
+      read_only: true
+      io: { engine: Async, cache: Unsafe }         # Drive.io_engine=Async, Drive.cache_type=Unsafe
+      num_queues: 2                                 # Drive.num_queues
+      blk_size: 512                                 # Drive.blk_size
+      discard: false                                # Drive.discard (needs Sync; async → false)
+      image_format: Raw                             # Drive.image_format
+      dmb_size_mib: 16                              # Drive.dmb_size_mib
+      topology:                                     # Drive.topology
+        physical_block_exp: 0
+        alignment_offset: 0
+        min_io_size: 0
+        opt_io_size: 0
+
+  web-static:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      fs: squashfs
+      strip: false
+    agent: true
+    compression: lz4
+    block_size: 64K
+    drive:
+      device: /dev/vda
+      read_only: true
+      io: { engine: Sync, cache: Unsafe }
+      num_queues: 1
+      blk_size: 512
+      discard: false
+      image_format: Raw
+      dmb_size_mib: 16
+      topology:
+        physical_block_exp: 0
+        alignment_offset: 0
+        min_io_size: 0
+        opt_io_size: 0
+
+# ========================================================== databases
+databases:
+  db:
+    engine: postgres
+    version: 16
+    cpu: 2
+    memory: 2G
+    size: 20G
+    name: app
+    user: app
+    password: ${DB_PASSWORD}
+    extensions: [pgcrypto, pg_trgm]
+    settings:
+      max_connections: 200
+      shared_buffers: 512MB
+    backup:
+      every: daily
+      keep: 7
+      consistency: freeze
+      encrypt: { secret: backup_key }
+    init: [./db/schema.sql, ./db/seed.sql]
+    expose: 5432
+    protect: true
+    network: back
+    upgrade: dump_restore
+    maintenance: "0 3 * * 0"
+    tls: true
+    tls_ca: ./certs/db-ca.pem
+    labels:
+      tier: data
+    kernel: lts-6.1
+    root:
+      writable: none
+    boot:
+      cmdline: console=ttyS0 reboot=k panic=1 pci=off
+      init: /sbin/init
+    vm:
+      smt: false
+      huge_pages: 2M
+      entropy: true
+      console: log
+      console_rate: { size: 1M, one_time_burst: 1M, refill_time: 1000 }
+      boot_timeout: 60s
+      pcie_hotplug_ports: 4
+      track_dirty_pages: false
+    io:
+      engine: Async
+      cache: Writeback
+      disk:
+        bandwidth: { rate: 200M, burst: 400M, refill_time: 1000 }
+        ops: { rate: 10000, burst: 20000, refill_time: 1000 }
+    security:
+      jailer: true
+      seccomp: advanced
+    metrics: { interval: 30s }
+    update:
+      mode: rollout
+
+  cache:
+    engine: redis
+    version: 7
+    memory: 256M
+    size: 1G
+    backup: off
+    settings:
+      maxmemory-policy: allkeys-lru
+    network: back
+
+# =========================================================== services
+services:
+  # --- nginx web tier
+  web:
+    image: web-static
+    cpu: 1
+    memory: 256M
+    disk: 1G
+    kernel: lts-6.1
+    replicas: 2
+    pull: missing
+    scale:
+      min: 2
+      max: 6
+      cpu: 70
+      memory: 80
+      connections: 200
+      cooldown: 60s
+      up: { step: 2, cooldown: 30s }
+      down: { step: 1, cooldown: 5m, stabilize: 10m }
+      schedule:
+        - { cron: "0 9 * * 1-5", min: 4, max: 10, timezone: Asia/Kolkata }
+    group:
+      order: parallel
+      min_ready: 1
+    balance: least-conn
+    root:
+      writable: none
+    egress: [203.0.113.0/24]
+    ports:
+      - "443:8043"
+      - { host: 8081, vm: 8081, proto: tcp, ip: 127.0.0.1 }
+      - { host: 8443, vm: 8043, proto: tcp, proxy_protocol: true }
+    networks:
+      front:
+        aliases: [www.internal]
+        mac: "AA:FC:00:00:00:01"
+      back:
+        queues: 2
+        mtu: 1500
+    configs:
+      - nginx_conf:/etc/nginx/nginx.conf
+      - { config: app_settings, target: /etc/app/settings.env, mode: "0444" }
+    secrets:
+      - tls_cert:/run/secrets/tls.pem
+      - tls_key:/run/secrets/tls.key
+    volumes:
+      - { volume: uploads, target: /data, read_only: true }
+    tmpfs:
+      - "/tmp:64M"
+      - "/var/cache/nginx:32M"
+      - "/var/run:1M"
+    after:
+      api: healthy
+    health:
+      startup:
+        http: "http://:8043/healthz"
+        interval: 2s
+        retries: 30
+      readiness:
+        http: "http://:8043/ready"
+      liveness:
+        http: "http://:8043/healthz"
+        interval: 10s
+        timeout: 3s
+        retries: 3
+    hooks:
+      pre_start: ["nginx", "-t"]
+      post_start: ["/usr/local/bin/warm-cache"]
+      pre_stop: ["nginx", "-s", "quit"]
+    reload:
+      signal: SIGHUP
+      on_config_change: true
+    restart: always
+    selfheal:
+      max_restarts: 5
+      window: 5m
+      backoff: 5s
+    rollout:
+      strategy: rolling
+      canary: 1
+      max_unavailable: 1
+      max_surge: 1
+      wait: 30s
+      on_failure: rollback
+    update:
+      mode: auto
+    stop_signal: SIGTERM
+    stop_timeout: 30s
+    ulimits:
+      nofile: 65536
+    ssh:
+      user: app
+      keys: [~/.ssh/id_ed25519.pub]
+    logs:
+      max_size: 10M
+      max_files: 3
+      vmm_level: Warning        # Logger.level: Error|Warning|Info|Debug|Trace|Off
+      show_level: true          # Logger.show_level
+      show_log_origin: false    # Logger.show_log_origin
+      module: api_server::request   # Logger.module filter
+      forward: { type: syslog, address: logs.internal:514 }
+    alerts:
+      - { when: "replicas.healthy < 2", notify: ops }
+    labels:
+      role: edge
+
+  # --- application API: full 1.19.0-dev coverage (desired state only)
+  api:
+    image: app
+    cpu: 2
+    memory: 512M
+    scale: 2-6
+    replicas: 2
+    command: ["./server", "--prod"]
+    entrypoint: ["/sbin/tini", "--"]
+    user: app
+    env:
+      LOG_LEVEL: info
+      PORT: "8080"
+    env_file: [.env, .env.api]
+    ports: [8080]
+    networks:
+      back:
+    uses:
+      - db
+      - cache as REDIS
+    secrets: [api_key, session_key, snapshot_key]
+    volumes:
+      - { volume: uploads, target: /data, read_only: true }
+      - { volume: models, target: /models, read_only: true }
+      - { volume: session-cache, target: /run/cache }
+    after:
+      migrate: completed
+    health:
+      liveness: http://:8080/health
+      readiness: http://:8080/ready
+    hooks:
+      pre_start: ["./check-config"]
+      pre_stop: ["./drain", "--timeout", "20"]
+    init: true
+    root:
+      writable: tmpfs
+      size: 128M
+    allow:
+      - web:8080
+      - { from: 10.0.0.0/8, ports: [22], proto: tcp }
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+      nproc: 4096
+    sysctls:
+      net.core.somaxconn: 1024
+    hostname: api
+    extra_hosts:
+      billing.internal: 10.0.0.5
+    dns: [1.1.1.1]
+    balance: round-robin
+
+    # --- boot (BootSource)
+    kernel: edge
+    boot:
+      cmdline: console=ttyS0 reboot=k panic=1 pci=off quiet   # boot_args
+      initrd: ./kernels/initrd-6.6.img                        # initrd_path
+      init: /sbin/init
+
+    # --- machine-config (MachineConfiguration)
+    vm:
+      smt: false                       # MachineConfiguration.smt
+      cpu_template: T2                 # CpuTemplate enum ONLY: C3|T2|T2S|T2CL|T2A|V1N1|None
+      vcpu_count: 2                    # MachineConfiguration.vcpu_count (mirrors cpu: 2)
+      mem_size_mib: 512                # MachineConfiguration.mem_size_mib (mirrors memory: 512M)
+      huge_pages: None                 # None | Transparent | 2M
+      track_dirty_pages: true          # MachineConfiguration.track_dirty_pages
+      pcie_hotplug_ports: 8            # MachineConfiguration.pcie_hotplug_ports (0..31)
+      cpu_set: [2, 3]                  # host CPU pinning (jailer)
+      entropy: true                    # PUT /entropy
+      clock: kvm-clock                 # guest-side setting
+      console: log                     # SerialDevice (serial_out_path). serial|log|off
+      console_rate:                    # SerialDevice.rate_limiter (TokenBucket)
+        size: 1M                       # TokenBucket.size
+        one_time_burst: 1M             # TokenBucket.one_time_burst
+        refill_time: 1000              # TokenBucket.refill_time (ms)
+      boot_timeout: 30s
+
+    # --- custom CPU configuration (PUT /cpu-config → CpuConfig)
+    cpu_config:
+      kvm_capabilities: ["121", "!122"]   # CpuConfig.kvm_capabilities; "!" removes
+      cpuid_modifiers:                     # CpuConfig.cpuid_modifiers → CpuidLeafModifier[]
+        - leaf: "0x0"                      # leaf: hex|bin|dec string
+          subleaf: "0x0"
+          flags: 0                         # KVM feature flags (int32)
+          modifiers:                       # CpuidRegisterModifier[]
+            - register: eax
+              bitmap: "0b00000000000000000000000000000001"
+            - register: ebx
+              bitmap: "0bxxxxxxxxxxxxxxxxxxxxxxxxxxxx0001"
+      msr_modifiers:                       # CpuConfig.msr_modifiers → MsrModifier[]
+        - addr: "0x10a"
+          bitmap: "0b0000000000000000000000000000000000000000000000000000000000000001"
+      reg_modifiers: []                    # aarch64 only → ArmRegisterModifier[]
+      vcpu_features: []                    # aarch64 only → VcpuFeatures[]
+
+    # --- balloon (PUT /balloon)
+    balloon:
+      target: 128M                     # Balloon.amount_mib
+      deflate_on_oom: true             # Balloon.deflate_on_oom
+      stats_interval: 5s               # Balloon.stats_polling_interval_s
+      free_page_reporting: true        # Balloon.free_page_reporting (pre-boot only)
+      free_page_hinting: true          # Balloon.free_page_hinting (pre-boot only)
+
+    # --- memory hotplug (virtio-mem) — independent of balloon
+    memory_hotplug:                    # PUT /hotplug/memory → MemoryHotplugConfig
+      enabled: false
+      total_size: 1G                   # total_size_mib
+      slot_size: 128M                  # slot_size_mib (>= 128)
+      block_size: 2M                   # block_size_mib (>= 2)
+
+    # --- io rate limiters (RateLimiter → TokenBucket)
+    io:
+      engine: Async
+      cache: Writeback
+      disk:
+        bandwidth: { size: 100M, one_time_burst: 200M, refill_time: 1000 }  # TokenBucket
+        ops: { size: 5000, one_time_burst: 10000, refill_time: 1000 }
+      entropy: { size: 1M, one_time_burst: 2M, refill_time: 1000 }   # EntropyDevice.rate_limiter
+      net:
+        rx: { size: 50M, one_time_burst: 100M, refill_time: 1000 }   # NetworkInterface.rx_rate_limiter
+        tx: { size: 50M, one_time_burst: 0, refill_time: 1000 }      # NetworkInterface.tx_rate_limiter
+
+    # --- snapshots (PUT /snapshot/create; load is imperative → CLI)
+    snapshot:
+      refresh: 6h
+      diff: true                          # SnapshotCreateParams.snapshot_type: Diff
+      sync_snapshot_files: true           # SnapshotCreateParams.sync_snapshot_files
+      keep: 2
+      encrypt: { secret: snapshot_key }
+      mem_backend: File                   # MemoryBackend.backend_type: File|Uffd|SharedMemfd
+      load:                               # SnapshotLoadParams (applied on restore)
+        resume_vm: true
+        track_dirty_pages: true
+        enable_diff_snapshots: false      # deprecated alias; prefer track_dirty_pages
+        clock_realtime: false             # x86_64 only
+        huge_pages: Snapshot              # Snapshot | None | Transparent | 2M
+        network_overrides: []             # [{iface_id, host_dev_name}]
+        drive_overrides: []               # [{drive_id, path_on_host}]
+        vsock_override: null              # {uds_path}
+        pmem_overrides: []                # [{id, path_on_host}]
+
+    # --- security
+    security:
+      jailer: true
+      seccomp: ./seccomp/api.json
+      netns: true
+      pid_ns: true
+      mitigations: auto
+      limits: { nofile: 4096, fsize: 2G }
+
+    # --- MMDS (PUT /mmds, PUT /mmds/config)
+    metadata:
+      version: V2                         # MmdsConfig.version: V1 | V2
+      network: back                       # MmdsConfig.network_interfaces
+      ipv4_address: 169.254.169.254       # MmdsConfig.ipv4_address
+      imds_compat: false                  # MmdsConfig.imds_compat
+      disable_host_get: false             # MmdsConfig.disable_host_get
+      data:                               # MmdsContentsObject
+        region: local
+        tier: api
+
+    # --- vsock (PUT /vsock → Vsock)
+    vsock:
+      cid: 3                              # Vsock.guest_cid (>= 3)
+      uds_path: /run/vsock/state          # Vsock.uds_path
+      id: api-vsock                       # Vsock.vsock_id (deprecated, present for compat)
+      dmb_size_mib: 16                    # Vsock.dmb_size_mib (enclave only; even 2..256)
+
+    # --- enclave (PUT /enclave → EnclaveConfig)
+    enclave:
+      cpu_ids: []                         # from Nitro Enclave CPU pool
+      debug_mode: false
+      direct_mode: false                  # non-confidential
+      cpu_overcommit: false
+      cpu_accounting: false
+      hotplug_mode: false                 # allow PCIe hotplug post-boot
+      numa_nodes: []                      # EnclaveNumaNode[]
+                                          # [{parent_numa, vcpu_count, mem_size_mib}]
+
+    # --- additional Firecracker block devices (desired state)
+    drives:                               # PUT /drives/{drive_id}
+      - id: api-data                      # Drive.drive_id
+        device: /dev/vdb
+        path_on_host: /var/lib/koto/api/data.ext4     # Drive.path_on_host
+        is_root_device: false
+        partuuid: null                    # root only
+        read_only: false
+        io_engine: Async                  # Sync | Async
+        cache_type: Writeback             # Unsafe | Writeback
+        num_queues: 2                     # Drive.num_queues (<= vCPU count)
+        blk_size: 512                     # Drive.blk_size
+        discard: true                     # Drive.discard (Sync only)
+        image_format: Raw                 # Drive.image_format: Raw | Vmdk
+        dmb_size_mib: 16                  # Drive.dmb_size_mib
+        topology:                         # Drive.topology → BlockTopology
+          physical_block_exp: 0
+          alignment_offset: 0
+          min_io_size: 0
+          opt_io_size: 0
+        rate_limiter:                     # Drive.rate_limiter
+          bandwidth: { size: 100M, one_time_burst: 200M, refill_time: 1000 }
+          ops: { size: 5000, one_time_burst: 10000, refill_time: 1000 }
+
+    devices:
+      passthrough:                        # PUT /device-passthrough/{id}
+        - id: nic0                        # DevicePassthrough.id
+          sbdf: "0000:01:02.3"            # DevicePassthrough.sbdf (full SBDF or short BDF)
+          dmb_size_mib: 16                # DmbSizeMib (enclave only)
+      pmem:                               # PUT /pmem/{id}
+        - id: pmem0                       # Pmem.id
+          path_on_host: /var/lib/koto/api/pmem0.ext4   # Pmem.path_on_host
+          root_device: false              # Pmem.root_device
+          read_only: false                # Pmem.read_only
+          rate_limiter:                   # Pmem.rate_limiter
+            bandwidth: { size: 50M, one_time_burst: 0, refill_time: 1000 }
+            ops: { size: 2000, one_time_burst: 0, refill_time: 1000 }
+
+    agent:
+      exec: true
+      metrics: true
+      logs: true
+
+    metrics:
+      interval: 10s
+      emit_id: true                       # Metrics.emit_id
+      properties:                         # Metrics.properties (string map)
+        env: prod
+        team: platform
+
+    update:
+      mode: auto
+
+    alerts:
+      - { when: "restarts > 3 in 5m", notify: ops }
+      - { when: "replicas.healthy < 2", notify: ops }
+
+  # --- admin tool
+  adminer:
+    image: docker.io/library/adminer:4
+    ports: ["8082:8080"]
+    uses: [db]
+    profiles: [debug]
+    read_only: true
+    kernel: minimal
+    agent: false
+    restart: on-failure:3
+    selfheal: false
+    rollout:
+      strategy: recreate
+    metrics: false
+    networks:
+      back:
+        ip: 10.20.0.50
+    snapshot: true
+    scale:
+      min: 0
+      max: 1
+      idle: 15m
+
+  # --- stateful replica group
+  queue:
+    image: ghcr.io/acme/queue:1
+    replicas: 3
+    kernel: ./kernels/vmlinux-queue
+    root:
+      writable: disk
+      size: 512M
+    cpu_config: ./templates/queue-cpu.json   # file-based CpuConfig (PUT /cpu-config)
+    io:
+      disk: { bandwidth: { size: 50M, one_time_burst: 0, refill_time: 1000 }, ops: { size: 3000, one_time_burst: 0, refill_time: 1000 } }
+      net:
+        rx: { size: 20M, one_time_burst: 0, refill_time: 1000 }
+        tx: { size: 20M, one_time_burst: 0, refill_time: 1000 }
+    group:
+      order: ordered
+      min_ready: 2
+    networks: [back]
+    ports: [5672]
+    volumes:
+      - { volume: queue-data, target: /var/lib/queue, per_replica: true, options: [noatime] }
+      - { volume: queue-cache, target: /var/cache/queue, per_replica: true }
+    tmpfs:
+      - "/run"
+      - "/var/tmp:128M"
+    health:
+      liveness: tcp://:5672
+    hooks:
+      post_start: ["./join-cluster"]
+    rollout:
+      strategy: rolling
+      max_unavailable: 1
+      on_failure: pause
+    update:
+      mode: rollout
+    stop_timeout: 60s
+
+# ============================================================== jobs
+jobs:
+  migrate:
+    image: app
+    command: ["./migrate", "up"]
+    uses: [db]
+    timeout: 5m
+    retries: 2
+    backoff: 10s
+
+  nightly-report:
+    image: report
+    schedule: "0 2 * * *"
+    timezone: Asia/Kolkata
+    concurrency: forbid
+    keep: 5
+    timeout: 30m
+    memory: 512M
+    uses: [db]
+    volumes:
+      - { volume: logs, target: /var/log/report }
+      - scratch:/tmp/work
+      - work:/var/work
+      - legacy:/mnt/legacy:ro
+      - restored-uploads:/mnt/restore:ro
+
+# ================================================ volumes and networks
+volumes:
+  uploads:
+    type: block
+    size: 10G
+    seed: ./seed/uploads
+    mount:
+      options: [nodev, nosuid, noexec]
+  logs:
+    type: block
+    size: 5G
+    fs: xfs
+    trim: true
+    sync: fsync
+    labels:
+      kind: logs
+  queue-data:
+    type: block
+    size: 5G
+    max: 50G
+    autogrow: true
+    fs: xfs
+    owner: "1000:1000"
+    mode: "0750"
+    keep: true
+    on_scale_in: keep
+    encrypt: { secret: volume_key }
+    backup:
+      every: daily
+      keep: 7
+      consistency: freeze
+    io:
+      engine: Async
+      cache: Writeback
+      disk:
+        bandwidth: { size: 20M, one_time_burst: 40M, refill_time: 1000 }
+        ops: { size: 3000, one_time_burst: 6000, refill_time: 1000 }
+  restored-uploads:
+    type: block
+    restore_from: backup://uploads/2026-12-13
+  scratch: 2G
+  work:
+    type: scratch
+    size: 2G
+    fs: ext4
+  session-cache:
+    type: memory
+    size: 64M
+    fs: tmpfs
+  models:
+    type: readonly
+    fs: squashfs
+    seed: ./seed/models
+  queue-cache:
+    size: 1G
+    fs: ext4
+    on_scale_in: delete
+  legacy:
+    external: true
+
+networks:
+  front: 10.10.0.0/24
+  back:
+    subnet: 10.20.0.0/24
+    gateway: 10.20.0.1
+    mtu: 1500
+    policy: closed
+    internal: true
+    labels:
+      zone: private
+
+# ========================================== configs and secrets
+configs:
+  nginx_conf: ./nginx.conf
+  app_settings:
+    content: |
+      feature_x=on
+    mode: "0444"
+
+secrets:
+  tls_cert: ./certs/server.pem
+  tls_key:
+    file: ./certs/server.key
+    mode: "0400"
+  api_key:
+    env: API_KEY
+  session_key:
+    generate:
+      length: 48
+    rotate: manual
+  snapshot_key:
+    generate:
+      length: 64
+    rotate: { every: 90d }
+  volume_key:
+    generate:
+      length: 64
+  backup_key:
+    generate:
+      length: 64
