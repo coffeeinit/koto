@@ -3,7 +3,7 @@ package cli
 import (
 	"testing"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 func TestFlagsParseAndPlanned(t *testing.T) {

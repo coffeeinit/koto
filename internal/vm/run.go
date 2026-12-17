@@ -8,18 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/jailer"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/profile"
-	"github.com/yourorg/koto/internal/security"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/volume"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/profile"
+	"github.com/coffeeinit/koto/internal/security"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
 // Cmds holds the functions in other packages that VM commands call.
@@ -532,7 +532,19 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Restart: restart, AutoRemove: autoRemove,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
+	var ipLock *os.File
+
 	if netName != "none" {
+		ipLock, err = lockIPAllocation()
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "cannot lock IP allocation: %v", err)
+		}
+		defer func() {
+			if ipLock != nil {
+				unlockIPAllocation(ipLock)
+			}
+		}()
+
 		var n *network.Network
 		if netName == errs.DefaultNetworkName {
 			n, err = network.EnsureDefault()
@@ -542,6 +554,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if err != nil {
 			return err
 		}
+
 		if ip == "" {
 			used := usedIPs(n.Name)
 			ip, err = network.NextFreeIP(n, used)
@@ -549,19 +562,37 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 				return err
 			}
 		} else {
+			parsedIP := net.ParseIP(ip)
 			_, ipnet, perr := net.ParseCIDR(n.Subnet)
-			if perr != nil || !ipnet.Contains(net.ParseIP(ip)) || ip == n.Gateway {
-				return errs.Fail(errs.ExitUsage, "--ip %s is not a free address inside %s (%s)", ip, n.Name, n.Subnet)
+
+			if perr != nil || parsedIP == nil ||
+				!ipnet.Contains(parsedIP) || ip == n.Gateway {
+				return errs.Fail(
+					errs.ExitUsage,
+					"--ip %s is not a free address inside %s (%s)",
+					ip, n.Name, n.Subnet,
+				)
 			}
+
+			ip = parsedIP.String()
+
 			for _, other := range List() {
 				if other.Network == n.Name && other.IP == ip {
-					return errs.Fail(errs.ExitFailed, "ip %s is already used by vm %s", ip, other.Name)
+					return errs.Fail(
+						errs.ExitFailed,
+						"ip %s is already used by vm %s",
+						ip, other.Name,
+					)
 				}
 			}
 		}
+
 		v.IP = ip
 		n.Members = util.AppendUnique(n.Members, name)
-		_ = network.Save(n)
+
+		if err := network.Save(n); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
 	} else if ip != "" {
 		return errs.Fail(errs.ExitUsage, "--ip needs a network (not none)")
 	}
@@ -574,6 +605,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err := Save(v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+
+	if ipLock != nil {
+		unlockIPAllocation(ipLock)
+		ipLock = nil
+	}
+
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {
 		util.Outf("%s", name)

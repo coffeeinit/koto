@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourorg/koto/internal/agentproto"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // Conn is one open stream to the guest agent.

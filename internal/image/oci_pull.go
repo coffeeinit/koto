@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 type ociDescriptor struct {
@@ -44,24 +44,7 @@ type ociManifest struct {
 // into bundleDir ({bundleDir}/config.json + {bundleDir}/rootfs) with SHA256 digest checks
 // and whiteout handling, without needing skopeo or umoci.
 func PullOCINative(ref ImageRef, bundleDir string) error {
-	host := ref.Registry
-	repo := ref.Repo
-	if host == "" || host == "docker.io" {
-		host = "registry-1.docker.io"
-		if !strings.Contains(repo, "/") {
-			repo = "library/" + repo
-		}
-	}
-	scheme := "https"
-	if strings.HasPrefix(host, "http://") {
-		scheme = "http"
-		host = strings.TrimPrefix(host, "http://")
-	} else if strings.HasPrefix(host, "https://") {
-		host = strings.TrimPrefix(host, "https://")
-	} else if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") || os.Getenv("KOTO_INSECURE_REGISTRY") == "1" {
-		scheme = "http"
-	}
-	baseURL := scheme + "://" + host
+	baseURL, repo := registryBaseURL(ref)
 	hc := &http.Client{Timeout: 60 * time.Second}
 
 	accept := strings.Join([]string{
@@ -149,10 +132,27 @@ func registryBaseURL(ref ImageRef) (baseURL, repo string) {
 		host = strings.TrimPrefix(host, "http://")
 	} else if strings.HasPrefix(host, "https://") {
 		host = strings.TrimPrefix(host, "https://")
-	} else if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") || os.Getenv("KOTO_INSECURE_REGISTRY") == "1" {
+	} else if s := savedRegistryScheme(host); s != "" {
+		scheme = s
+	} else if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "[::1]") || os.Getenv("KOTO_INSECURE_REGISTRY") == "1" {
 		scheme = "http"
 	}
+	host = strings.TrimRight(host, "/")
 	return scheme + "://" + host, repo
+}
+
+func savedRegistryScheme(host string) string {
+	cleanHost := strings.TrimRight(host, "/")
+	for _, entry := range loadRegistries() {
+		u := strings.TrimRight(strings.TrimSpace(entry.URL), "/")
+		if strings.HasPrefix(u, "http://") && strings.TrimPrefix(u, "http://") == cleanHost {
+			return "http"
+		}
+		if strings.HasPrefix(u, "https://") && strings.TrimPrefix(u, "https://") == cleanHost {
+			return "https"
+		}
+	}
+	return ""
 }
 
 // PushOCINative uploads an OCI config blob, tar layer blob, and image manifest to a Distribution v2 registry.
@@ -378,10 +378,30 @@ func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost,
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	} else if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+		req.SetBasicAuth(u, tok)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return errs.Fail(errs.ExitHost, "download layer: %v", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		authHdr := resp.Header.Get("WWW-Authenticate")
+		_ = resp.Body.Close()
+		if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
+			newTok, terr := fetchBearerToken(hc, authHdr, credHost)
+			if terr != nil {
+				return terr
+			}
+			req2, _ := http.NewRequest("GET", blobURL, nil)
+			req2.Header.Set("Authorization", "Bearer "+newTok)
+			resp, err = hc.Do(req2)
+			if err != nil {
+				return errs.Fail(errs.ExitHost, "download layer: %v", err)
+			}
+		} else {
+			return errs.Fail(errs.ExitFailed, "download layer HTTP 401 (run koto registry login %s)", credHost)
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -424,7 +444,18 @@ func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost,
 }
 
 func extractOCITar(r io.Reader, rootfs string) error {
+	root, err := os.OpenRoot(rootfs)
+	if err != nil {
+		return fmt.Errorf("open OCI rootfs: %w", err)
+	}
+	defer root.Close()
+
+	return extractOCITarFromRoot(r, root)
+}
+
+func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 	tr := tar.NewReader(r)
+
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -433,51 +464,125 @@ func extractOCITar(r io.Reader, rootfs string) error {
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "tar layer: %v", err)
 		}
-		clean := filepath.Clean("/" + hdr.Name)
-		rel := strings.TrimPrefix(clean, "/")
-		if rel == "" || rel == "." {
+
+		rel, err := util.SafeArchivePath(hdr.Name)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "unsafe OCI layer path: %v", err)
+		}
+		if rel == "." {
 			continue
 		}
+
 		base := filepath.Base(rel)
 		dir := filepath.Dir(rel)
+
+		// OCI opaque whiteout: remove all lower-layer entries in this directory.
 		if base == ".wh..wh..opq" {
-			entries, _ := os.ReadDir(filepath.Join(rootfs, dir))
-			for _, e := range entries {
-				_ = os.RemoveAll(filepath.Join(rootfs, dir, e.Name()))
+			f, err := root.Open(dir)
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return fmt.Errorf("open opaque whiteout directory %s: %w", dir, err)
+			}
+
+			entries, readErr := f.ReadDir(-1)
+			closeErr := f.Close()
+			if readErr != nil {
+				return fmt.Errorf("read opaque whiteout directory %s: %w", dir, readErr)
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+
+			for _, entry := range entries {
+				target := filepath.Join(dir, entry.Name())
+				if err := root.RemoveAll(target); err != nil {
+					return fmt.Errorf("apply opaque whiteout %s: %w", target, err)
+				}
 			}
 			continue
 		}
+
+		// OCI normal whiteout: remove the matching lower-layer entry.
 		if strings.HasPrefix(base, ".wh.") {
-			target := strings.TrimPrefix(base, ".wh.")
-			_ = os.RemoveAll(filepath.Join(rootfs, dir, target))
+			targetName := strings.TrimPrefix(base, ".wh.")
+			if targetName == "" || targetName == "." || targetName == ".." {
+				return fmt.Errorf("invalid OCI whiteout: %s", rel)
+			}
+
+			target := filepath.Join(dir, targetName)
+			if err := root.RemoveAll(target); err != nil {
+				return fmt.Errorf("apply whiteout %s: %w", target, err)
+			}
 			continue
 		}
-		dest := filepath.Join(rootfs, rel)
-		if !strings.HasPrefix(dest, rootfs+string(os.PathSeparator)) && dest != rootfs {
-			continue
-		}
+
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			_ = os.MkdirAll(dest, os.FileMode(hdr.Mode)&0o777)
-		case tar.TypeSymlink:
-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-			_ = os.Remove(dest)
-			_ = os.Symlink(hdr.Linkname, dest)
-		case tar.TypeLink:
-			linkTarget := filepath.Join(rootfs, strings.TrimPrefix(filepath.Clean("/"+hdr.Linkname), "/"))
-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-			_ = os.Remove(dest)
-			_ = os.Link(linkTarget, dest)
-		case tar.TypeReg:
-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
-			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
-			if err != nil {
-				return errs.Fail(errs.ExitFailed, "write %s: %v", rel, err)
+			if err := root.MkdirAll(rel, os.FileMode(hdr.Mode)&0o777); err != nil {
+				return fmt.Errorf("create OCI directory %s: %w", rel, err)
 			}
-			_, cerr := io.Copy(f, tr)
-			f.Close()
-			if cerr != nil {
-				return errs.Fail(errs.ExitFailed, "extract %s: %v", rel, cerr)
+
+		case tar.TypeSymlink:
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return fmt.Errorf("create symlink parent %s: %w", rel, err)
+			}
+			if err := root.RemoveAll(rel); err != nil {
+				return fmt.Errorf("replace symlink %s: %w", rel, err)
+			}
+			// Preserve the link target as image data. os.Root prevents later
+			// extraction operations from following it outside rootfs.
+			if err := root.Symlink(hdr.Linkname, rel); err != nil {
+				return fmt.Errorf("create OCI symlink %s: %w", rel, err)
+			}
+
+		case tar.TypeLink:
+			target, err := util.SafeArchivePath(hdr.Linkname)
+			if err != nil || target == "." {
+				return fmt.Errorf("unsafe OCI hard-link target %q", hdr.Linkname)
+			}
+
+			info, err := root.Stat(target)
+			if err != nil {
+				return fmt.Errorf("OCI hard-link target %s: %w", target, err)
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("OCI hard-link target is not a regular file: %s", target)
+			}
+
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return err
+			}
+			if err := root.RemoveAll(rel); err != nil {
+				return err
+			}
+			if err := root.Link(target, rel); err != nil {
+				return fmt.Errorf("create OCI hard link %s: %w", rel, err)
+			}
+
+		case tar.TypeReg, tar.TypeRegA:
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return fmt.Errorf("create OCI file parent %s: %w", rel, err)
+			}
+
+			f, err := root.OpenFile(
+				rel,
+				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+				os.FileMode(hdr.Mode)&0o777,
+			)
+			if err != nil {
+				return fmt.Errorf("write OCI file %s: %w", rel, err)
+			}
+
+			_, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+
+			if copyErr != nil {
+				return fmt.Errorf("extract OCI file %s: %w", rel, copyErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close OCI file %s: %w", rel, closeErr)
 			}
 		}
 	}

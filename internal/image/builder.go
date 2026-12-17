@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // BuildStep is one ordered microVM rootfs build instruction compiled from koto.yml.
@@ -186,11 +186,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			if err != nil {
 				return err
 			}
-			if _, err := util.LookTool("unsquashfs"); err != nil {
-				return err
-			}
-			_ = os.RemoveAll(rootDir)
-			if err := util.RunTool("unsquashfs", "-d", rootDir, "-q", baseImg.Rootfs()); err != nil {
+			if err := extractRootfsToDir(baseImg, rootDir); err != nil {
 				return err
 			}
 			ic = baseImg.Config
@@ -243,13 +239,54 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 					shellCmd = strings.Join(arr, " ")
 				}
 			}
+
 			if os.Geteuid() != 0 {
 				return errs.Fail(errs.ExitHost, "koto.yml run/packages steps execute inside chroot rootfs and require root privileges (re-run with sudo)")
 			}
+
+			// Prepare DNS configuration for the build chroot.
+			resolvConf := filepath.Join(rootDir, "etc", "resolv.conf")
+
+			if err := os.MkdirAll(filepath.Dir(resolvConf), 0755); err != nil {
+				return errs.Fail(errs.ExitBuild, "create chroot DNS directory: %v", err)
+			}
+
+			// Preserve the existing resolver file, if one exists.
+			originalDNS, readErr := os.ReadFile(resolvConf)
+			dnsExisted := readErr == nil
+
+			if readErr != nil && !os.IsNotExist(readErr) {
+				return errs.Fail(errs.ExitBuild, "read existing chroot DNS config: %v", readErr)
+			}
+
+			// Copy the host resolver configuration into the chroot.
+			hostDNS, err := os.ReadFile("/etc/resolv.conf")
+			if err != nil {
+				return errs.Fail(errs.ExitBuild, "read host DNS config: %v", err)
+			}
+
+			if err := os.WriteFile(resolvConf, hostDNS, 0644); err != nil {
+				return errs.Fail(errs.ExitBuild, "write chroot DNS config: %v", err)
+			}
+
+			// Run the build command inside the chroot.
 			cmd := exec.Command("chroot", rootDir, "/bin/sh", "-c", shellCmd)
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-			if err := cmd.Run(); err != nil {
-				return errs.Fail(errs.ExitBuild, "run step failed: %v", err)
+			runErr := cmd.Run()
+
+			// Restore the original resolver file.
+			if dnsExisted {
+				if err := os.WriteFile(resolvConf, originalDNS, 0644); err != nil {
+					return errs.Fail(errs.ExitBuild, "restore chroot DNS config: %v", err)
+				}
+			} else {
+				if err := os.Remove(resolvConf); err != nil && !os.IsNotExist(err) {
+					return errs.Fail(errs.ExitBuild, "remove temporary chroot DNS config: %v", err)
+				}
+			}
+
+			if runErr != nil {
+				return errs.Fail(errs.ExitBuild, "run step failed: %v", runErr)
 			}
 		case "SYMLINK":
 			fields := strings.Fields(st.Args)
@@ -360,6 +397,15 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 }
 
 func resolveOrPullBase(baseName string) (*Image, error) {
+	if strings.HasPrefix(baseName, "oci://") || strings.HasPrefix(baseName, "docker://") ||
+		strings.HasPrefix(baseName, "oci-archive:") || strings.HasPrefix(baseName, "docker-archive:") ||
+		strings.HasPrefix(baseName, "oci-dir:") {
+		tmpTag := "koto-base-" + util.RandSuffix(6) + ":latest"
+		if err := convertSingleSource(baseName, nil, nil, convertOptions{TargetTag: tmpTag}); err != nil {
+			return nil, errs.Fail(errs.ExitBuild, "convert base %s: %v", baseName, err)
+		}
+		return ResolveImage(tmpTag)
+	}
 	if baseImg, err := ResolveImage(baseName); err == nil {
 		return baseImg, nil
 	}

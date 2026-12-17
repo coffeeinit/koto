@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/agentproto"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // CmdCP implements koto cp SRC DST. The guest side is NAME:/path.

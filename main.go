@@ -1,27 +1,33 @@
-// Command koto is the Docker-style CLI for Firecracker microVMs.
-// main selects nothing itself: it re-runs under sudo when needed, calls the
-// command table in dispatch.go, and turns the result into an exit code.
+// Command koto is the Docker-style CLI for Firecracker v1.19.0-dev microVMs.
+// When invoked as /koto-init (or as guest PID 1 inside the microVM), it boots
+// the embedded vsock guest agent and workload reaper directly.
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/host"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/guestinit"
+	"github.com/coffeeinit/koto/internal/host"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
-// Version and BuildTime are set with -ldflags by the Makefile.
+// Version and BuildTime are set with -ldflags by the Makefile / release workflow.
 var (
-	Version   = "0.15.0"
+	Version   = "1.0.0"
 	BuildTime = "unknown"
 )
 
 func main() {
+	if filepath.Base(os.Args[0]) == "koto-init" || os.Getpid() == 1 {
+		os.Exit(guestinit.RunInit())
+	}
 	host.KotoVersion = Version
+	host.BuildTime = BuildTime
 	cli.Elevate()
 	err := dispatch(os.Args[1:])
 	if err == nil {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourorg/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/agentproto"
 )
 
 func procFileLines(path string) []string {

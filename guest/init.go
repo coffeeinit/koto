@@ -7,7 +7,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/yourorg/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/agentproto"
 )
 
 // runInit is the whole life of the guest: mount the base file systems, read the

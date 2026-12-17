@@ -4,17 +4,22 @@ package host
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
-// KotoVersion is the release version. The build sets it with -ldflags at the top level.
-var KotoVersion = "1.0.0"
+// KotoVersion and BuildTime are set by main via -ldflags at build time.
+var (
+	KotoVersion = "1.0.0"
+	BuildTime   = "unknown"
+)
 
 // VersionCmd implements koto version [--json].
 func VersionCmd(rest []string) error {
@@ -33,12 +38,19 @@ func VersionCmd(rest []string) error {
 		fcVer = "not installed"
 	}
 	kernel := "missing"
-	if util.FileExists(config.KernelPath()) {
-		kernel = baseName(config.KernelPath())
+	kernelPath := config.KernelPath()
+
+	if _, err := os.Stat(kernelPath); err == nil {
+		kernel = baseName(kernelPath)
+	} else if os.IsPermission(err) {
+		kernel = baseName(kernelPath)
 	}
 	v := map[string]string{
 		"Koto":        KotoVersion,
-		"GuestInit":   KotoVersion + " (this binary as /koto-init)",
+		"BuildTime":   BuildTime,
+		"Go":          fmt.Sprintf("%s (%s/%s)", runtime.Version(), runtime.GOOS, runtime.GOARCH),
+		"Target":      "Firecracker " + fc.TargetVersion,
+		"GuestInit":   KotoVersion + " (/koto-init)",
 		"Firecracker": fcVer,
 		"Kernel":      kernel,
 	}
@@ -47,7 +59,8 @@ func VersionCmd(rest []string) error {
 		fmt.Println(string(b))
 		return nil
 	}
-	util.Outf("koto %s", v["Koto"])
+	util.Outf("koto %s (built %s, %s)", v["Koto"], v["BuildTime"], v["Go"])
+	util.Outf("target %s", v["Target"])
 	util.Outf("guest init %s", v["GuestInit"])
 	util.Outf("firecracker %s", v["Firecracker"])
 	util.Outf("kernel %s", v["Kernel"])

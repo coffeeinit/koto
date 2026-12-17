@@ -6,7 +6,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 // RequireRoot stops a command that needs root for bridge, tap, nftables or KVM.

@@ -5,14 +5,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/kernel"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/profile"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/kernel"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/profile"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // VMGroup implements koto vm <verb>. It routes each verb to its function.

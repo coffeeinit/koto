@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yourorg/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 func TestVolumeStoreAndAttachedQueries(t *testing.T) {

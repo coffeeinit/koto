@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // Kernel is one stored guest kernel.
@@ -219,8 +219,12 @@ func remove(name string, force bool) error {
 	if err != nil {
 		return err
 	}
-	if k.Path == config.KernelPath() {
-		return errs.Fail(errs.ExitFailed, "kernel %s is the current default; koto kernel use another one first", k.Name)
+	if k.Path == config.KernelPath() && !force {
+		return errs.Fail(
+			errs.ExitFailed,
+			"kernel %s is the current default; koto kernel use another one first",
+			k.Name,
+		)
 	}
 	if err := util.Confirm(force, "remove kernel "+k.Name); err != nil {
 		return err

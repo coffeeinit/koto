@@ -3,7 +3,7 @@ package state
 import (
 	"os"
 
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // RegistryToken is one saved login for a registry host.
