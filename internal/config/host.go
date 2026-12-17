@@ -4,8 +4,8 @@ package config
 import (
 	"os"
 
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // HostConfig is the content of config.json under the state folder.
@@ -28,15 +28,22 @@ func SaveHostConfig(c HostConfig) error {
 	return util.WriteJSON(state.StatePath("config.json"), &c)
 }
 
-// KernelPath returns the guest kernel to use. The order is KOTO_KERNEL,
-// then config.json, then KOTO_HOME/vmlinux.
+// KernelPath returns the guest kernel to use.
+// KOTO_KERNEL wins, then config.json, then the installed default kernel.
 func KernelPath() string {
 	if k := os.Getenv("KOTO_KERNEL"); k != "" {
 		return k
 	}
+
 	if c := LoadHostConfig(); c.Kernel != "" {
 		return c.Kernel
 	}
+
+	defaultKernel := state.StatePath("kernels", "default", "vmlinux")
+	if _, err := os.Stat(defaultKernel); err == nil {
+		return defaultKernel
+	}
+
 	return state.StatePath("vmlinux")
 }
 

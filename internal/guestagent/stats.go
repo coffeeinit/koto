@@ -5,11 +5,11 @@ import (
 	"os"
 	"text/tabwriter"
 
-	"github.com/yourorg/koto/internal/agentproto"
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // CmdStats implements koto stats [--json] NAME...

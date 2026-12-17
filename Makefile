@@ -1,23 +1,47 @@
 VERSION    ?= 1.0.0
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS    := -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME)
+LDFLAGS    := -s -w -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME)
 BIN        := bin/koto
+INIT_BIN   := bin/koto-init
+PREFIX     ?= /usr/local/bin
 
-.PHONY: koto koto-init koto-full test clean
+.PHONY: koto koto-init koto-full build-all vet test test-race install clean
 
-# The host CLI. CGO is off so the binary is static.
+# Host CLI + single-binary fallback /koto-init (CGO_ENABLED=0 for fully static binary).
 koto:
-	CGO_ENABLED=0 go build -ldflags "$(LDFLAGS)" -o $(BIN) .
+	@mkdir -p bin
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) .
 
-# The guest init. Copied into every image as /koto-init.
+# Standalone minimal guest PID 1 init binary (kept slim for rootfs images).
 koto-init:
-	CGO_ENABLED=0 go build -o bin/koto-init ./guest
+	@mkdir -p bin
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(INIT_BIN) ./guest
 
-# Optional feature tags are not used in the split layout. All code is always built.
+# Build both host CLI and standalone slim /koto-init.
 koto-full: koto koto-init
+
+# Cross-compile static release binaries for linux/amd64 and linux/arm64.
+build-all:
+	@mkdir -p dist
+	@for arch in amd64 arm64; do \
+		echo "building linux/$$arch..."; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/koto-linux-$$arch .; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "-s -w" -o dist/koto-init-linux-$$arch ./guest; \
+	done
+	cd dist && sha256sum koto-* > SHA256SUMS
+
+vet:
+	go vet ./...
 
 test:
 	go test ./...
 
+test-race:
+	go test -race -v ./...
+
+install: koto-full
+	install -m 0755 $(BIN) $(PREFIX)/koto
+	install -m 0755 $(INIT_BIN) $(PREFIX)/koto-init
+
 clean:
-	rm -rf bin
+	rm -rf bin dist

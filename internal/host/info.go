@@ -10,15 +10,15 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
-	"github.com/yourorg/koto/internal/volume"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
 // HostMemTotal returns the total host memory in bytes, read from /proc/meminfo.

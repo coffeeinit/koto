@@ -3,9 +3,9 @@ package guestagent
 import (
 	"fmt"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // AgentGroup implements koto agent install|status|restart|logs VM.

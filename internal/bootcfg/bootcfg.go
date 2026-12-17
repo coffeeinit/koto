@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/agentproto"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // FCDrive is a drive entry for the Firecracker v1.19.0-dev API.

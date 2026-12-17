@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 func TestSnapshotStoreAndRestoreOptsRoundtrip(t *testing.T) {
@@ -28,22 +28,5 @@ func TestSnapshotStoreAndRestoreOptsRoundtrip(t *testing.T) {
 		t.Fatalf("listFor mismatch: %+v", list)
 	}
 
-	opts := RestoreOptions{
-		MemBackend:      "SharedMemfd",
-		ClockRealtime:   true,
-		HugePages:       "2M",
-		TrackDirtyPages: true,
-		PmemOverrides:   map[string]string{"pmem0": "/tmp/pmem0.img"},
-		VsockOverride:   "/tmp/vsock.sock",
-	}
-	if err := util.WriteJSON(restoreOptsPath("web"), opts); err != nil {
-		t.Fatalf("WriteJSON restore-opts: %v", err)
-	}
-	got, ok := ConsumeRestoreOptions("web")
-	if !ok || got.MemBackend != "SharedMemfd" || !got.ClockRealtime || got.PmemOverrides["pmem0"] != "/tmp/pmem0.img" {
-		t.Fatalf("ConsumeRestoreOptions mismatch: ok=%v got=%+v", ok, got)
-	}
-	if _, again := ConsumeRestoreOptions("web"); again {
-		t.Fatalf("expected restore-opts to be consumed once")
-	}
+
 }

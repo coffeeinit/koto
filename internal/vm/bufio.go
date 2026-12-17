@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 // newBufReader wraps a reader so that ReadString can be used on it.

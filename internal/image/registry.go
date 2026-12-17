@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // RegistryEntry records a named OCI registry configured via koto registry add.
@@ -101,12 +101,14 @@ func RegistryGroup(rest []string) error {
 			return errs.Fail(errs.ExitUsage, "usage: koto registry %s NAME", verb)
 		}
 		t := state.LoadTokens()
+		regs := loadRegistries()
+		tokKey := resolveRegistryTokenKey(args[0], regs)
 		delete(t, args[0])
+		delete(t, tokKey)
 		if err := state.SaveTokens(t); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		if verb == "rm" {
-			regs := loadRegistries()
 			delete(regs, args[0])
 			_ = saveRegistries(regs)
 		}
@@ -122,21 +124,31 @@ func RegistryGroup(rest []string) error {
 	}
 }
 
+func resolveRegistryTokenKey(nameOrHost string, regs map[string]RegistryEntry) string {
+	key := nameOrHost
+	if entry, ok := regs[nameOrHost]; ok && entry.URL != "" {
+		key = entry.URL
+	}
+	key = strings.TrimPrefix(strings.TrimPrefix(key, "https://"), "http://")
+	return strings.TrimRight(key, "/")
+}
+
 func searchCatalog(term string) error {
 	reg := config.DefaultRegistry()
 	if reg == "" {
 		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add NAME URL or KOTO_REGISTRY before searching")
 	}
-	baseURL := reg
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		if strings.HasPrefix(baseURL, "localhost") || strings.HasPrefix(baseURL, "127.0.0.1") {
-			baseURL = "http://" + baseURL
-		} else {
-			baseURL = "https://" + baseURL
-		}
-	}
+	baseURL, _ := registryBaseURL(ImageRef{Registry: reg})
 	hc := &http.Client{Timeout: 10 * time.Second}
-	resp, err := hc.Get(strings.TrimRight(baseURL, "/") + "/v2/_catalog")
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+"/v2/_catalog", nil)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	credHost := strings.TrimPrefix(strings.TrimPrefix(reg, "https://"), "http://")
+	if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+		req.SetBasicAuth(u, tok)
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return errs.Fail(errs.ExitHost, "registry catalog %s: %v", baseURL, err)
 	}
@@ -197,7 +209,7 @@ func TokenLogin(rest []string) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME [--username USER]")
 	}
-	registry := args[0]
+	registryKey := resolveRegistryTokenKey(args[0], loadRegistries())
 	fmt.Fprint(os.Stderr, "Token: ")
 	r := bufio.NewReader(os.Stdin)
 	line, err := r.ReadString('\n')
@@ -211,10 +223,10 @@ func TokenLogin(rest []string) error {
 	if username == "" {
 		username = "koto"
 	}
-	tokens[registry] = state.RegistryToken{Username: username, Token: tok}
+	tokens[registryKey] = state.RegistryToken{Username: username, Token: tok}
 	if err := state.SaveTokens(tokens); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	util.Outf("%s", registry)
+	util.Outf("%s", registryKey)
 	return nil
 }

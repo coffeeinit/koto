@@ -21,22 +21,33 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test ./...
+      - name: Vet & Test
+        run: |
+          go vet ./...
+          go test -race ./...
 
-      - name: Build
+      - name: Build static binaries (amd64 & arm64)
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           mkdir -p dist
           VERSION="${RELEASE_TAG#v}"
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-            go build -trimpath \
-            -ldflags "-s -w -X main.kotoVersion=${VERSION}" \
-            -o dist/koto .
-          tar -C dist -czf "dist/koto-linux-amd64.tar.gz" koto
-          cd dist
-          sha256sum koto-linux-amd64.tar.gz koto > SHA256SUMS
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME}"
+
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "dist/koto-linux-${arch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "-s -w" -o "dist/koto-init-linux-${arch}" ./guest
+
+            mkdir -p "dist/pkg-${arch}"
+            cp "dist/koto-linux-${arch}" "dist/pkg-${arch}/koto"
+            cp "dist/koto-init-linux-${arch}" "dist/pkg-${arch}/koto-init"
+            cp README.md LICENSE "dist/pkg-${arch}/"
+            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE
+            rm -rf "dist/pkg-${arch}"
+          done
+
+          (cd dist && sha256sum koto-* > SHA256SUMS)
 
       - name: Publish GitHub release
         env:
@@ -51,7 +62,8 @@ jobs:
               --notes-file RELEASE.md
 
           gh release upload "${GITHUB_REF_NAME}" \
-            dist/koto-linux-amd64.tar.gz \
-            dist/koto \
+            dist/koto-*.tar.gz \
+            dist/koto-linux-* \
+            dist/koto-init-linux-* \
             dist/SHA256SUMS \
             --clobber

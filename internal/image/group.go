@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // ImageGroup implements koto image <verb>.
@@ -191,24 +191,38 @@ func verifyImage(args []string) error {
 		util.Logf("FAIL  kernel missing (%s); run koto kernel install", kernel)
 		ok = false
 	}
-	if _, err := util.LookTool("unsquashfs"); err != nil {
-		return err
-	}
-	out, err := util.RunToolOut("unsquashfs", "-l", img.Rootfs())
-	if err != nil {
-		return err
-	}
-	hasInit := false
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasSuffix(strings.TrimSpace(line), "/koto-init") {
-			hasInit = true
+	if img.RootfsFormat == "ext4" || strings.HasSuffix(img.Rootfs(), ".ext4") {
+		if p, err := util.LookTool("debugfs"); err == nil {
+			out, err := util.RunToolOut(p, "-R", "stat /koto-init", img.Rootfs())
+			if err == nil && strings.Contains(out, "Type: regular") {
+				util.Outf("ok  /koto-init present (ext4)")
+			} else {
+				util.Logf("FAIL  /koto-init missing from ext4 rootfs")
+				ok = false
+			}
+		} else {
+			util.Outf("ok  ext4 rootfs present (%s)", util.HumanSize(img.Size))
 		}
-	}
-	if hasInit {
-		util.Outf("ok  /koto-init present")
 	} else {
-		util.Logf("FAIL  /koto-init missing from the rootfs")
-		ok = false
+		if _, err := util.LookTool("unsquashfs"); err != nil {
+			return err
+		}
+		out, err := util.RunToolOut("unsquashfs", "-l", img.Rootfs())
+		if err != nil {
+			return err
+		}
+		hasInit := false
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasSuffix(strings.TrimSpace(line), "/koto-init") {
+				hasInit = true
+			}
+		}
+		if hasInit {
+			util.Outf("ok  /koto-init present")
+		} else {
+			util.Logf("FAIL  /koto-init missing from the rootfs")
+			ok = false
+		}
 	}
 	if !ok {
 		return errs.Fail(errs.ExitFailed, "image %s failed verification", img.Ref().String())

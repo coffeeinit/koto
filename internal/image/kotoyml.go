@@ -8,10 +8,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/yamlx"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/yamlx"
 )
 
 // YMLVolume is one entry under volumes: in koto.yml.

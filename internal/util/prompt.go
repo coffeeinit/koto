@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 // Confirm asks the user to type y before a destructive step.

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // TargetVersion is the Firecracker Swagger/API version targeted by this package.

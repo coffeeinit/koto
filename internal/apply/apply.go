@@ -8,15 +8,15 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/compose"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/kernel"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
-	"github.com/yourorg/koto/internal/volume"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/compose"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/kernel"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
 func resolveManifestFile(file string) (string, error) {

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 var nftHandleRe = regexp.MustCompile(`handle (\d+)`)
@@ -45,16 +45,59 @@ func ParsePort(s string) (PortMap, error) {
 }
 
 // nftAddRule adds one rule with a unique comment and returns "chain:handle".
+// nftAddRule replaces rules with the same comment and returns the new handle.
 func nftAddRule(chain, comment string, args ...string) (string, error) {
-	full := append([]string{"add", "rule", "ip", "koto", chain}, args...)
-	full = append(full, "comment", `"`+comment+`"`)
-	if _, err := util.RunToolOut("nft", full...); err != nil {
-		return "", err
+	listRules := func() (string, error) {
+		return util.RunToolOut(
+			"nft", "-a", "list", "chain", "ip", "koto", chain,
+		)
 	}
-	out, err := util.RunToolOut("nft", "-a", "list", "chain", "ip", "koto", chain)
+
+	// Remove every old version of this logical rule.
+	out, err := listRules()
 	if err != nil {
 		return "", err
 	}
+
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(line, `comment "`+comment+`"`) {
+			continue
+		}
+
+		m := nftHandleRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+
+		if err := util.RunTool(
+			"nft", "delete", "rule",
+			"ip", "koto", chain,
+			"handle", m[1],
+		); err != nil {
+			return "", fmt.Errorf(
+				"remove old nft rule %s: %w",
+				comment, err,
+			)
+		}
+	}
+
+	// Install the current rule expression.
+	full := append(
+		[]string{"add", "rule", "ip", "koto", chain},
+		args...,
+	)
+	full = append(full, "comment", `"`+comment+`"`)
+
+	if _, err := util.RunToolOut("nft", full...); err != nil {
+		return "", err
+	}
+
+	// Find the new handle.
+	out, err = listRules()
+	if err != nil {
+		return "", err
+	}
+
 	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, `comment "`+comment+`"`) {
 			if m := nftHandleRe.FindStringSubmatch(line); m != nil {
@@ -62,45 +105,87 @@ func nftAddRule(chain, comment string, args ...string) (string, error) {
 			}
 		}
 	}
-	return "", errs.Fail(errs.ExitHost, "nft rule %s was added but its handle was not found", comment)
+
+	return "", errs.Fail(
+		errs.ExitHost,
+		"nft rule %s was added but its handle was not found",
+		comment,
+	)
 }
 
 // PortRulesUp adds the DNAT rules ONLY for explicitly published ports.
 // When no ports are requested, zero forwarding or localnet rules are created.
+// PortRulesUp adds DNAT rules for explicitly published ports.
 func PortRulesUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 	if len(ports) == 0 || ip == "" {
 		return ports, nil
 	}
+
 	for i := range ports {
 		p := &ports[i]
 		dst := fmt.Sprintf("%s:%d", ip, p.Guest)
 		base := fmt.Sprintf("koto-%s-%d-%s", ip, p.Host, p.Proto)
 
 		var handles []string
+
+		// Incoming traffic from external interfaces.
 		preArgs := []string{"iifname", "!=", n.Bridge}
+
 		if p.HostIP != "" {
 			preArgs = append(preArgs, "ip", "daddr", p.HostIP)
 		}
-		preArgs = append(preArgs, p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
+
+		preArgs = append(
+			preArgs,
+			p.Proto, "dport", strconv.Itoa(p.Host),
+			"dnat", "to", dst,
+		)
+
 		h1, err := nftAddRule("prerouting", base+"-pre", preArgs...)
 		if err != nil {
 			return ports, err
 		}
 		handles = append(handles, h1)
 
-		// Enable loopback DNAT on this bridge ONLY if the user explicitly publishes on 127.0.0.1 (or all host IPs)
-		if p.HostIP == "" || p.HostIP == "127.0.0.1" {
-			_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet", []byte("1"), 0o644)
-			h2, err := nftAddRule("output", base+"-out",
-				"ip", "daddr", "127.0.0.1", p.Proto, "dport", strconv.Itoa(p.Host), "dnat", "to", dst)
-			if err != nil {
-				_ = RemovePortRules(PortMap{Handles: handles})
-				return ports, err
-			}
-			handles = append(handles, h2)
+		// Locally generated traffic addressed to the host.
+		// A specific HostIP limits the rule to that address.
+		// An empty HostIP matches all local IPv4 addresses.
+		outArgs := []string{}
+
+		if p.HostIP != "" {
+			outArgs = append(outArgs, "ip", "daddr", p.HostIP)
+		} else {
+			outArgs = append(outArgs, "fib", "daddr", "type", "local")
 		}
+
+		outArgs = append(
+			outArgs,
+			p.Proto, "dport", strconv.Itoa(p.Host),
+			"dnat", "to", dst,
+		)
+
+		h2, err := nftAddRule("output", base+"-out", outArgs...)
+		if err != nil {
+			_ = RemovePortRules(PortMap{Handles: handles})
+			return ports, err
+		}
+		handles = append(handles, h2)
+
+		// Allow loopback DNAT through the bridge.
+		if p.HostIP == "" || p.HostIP == "127.0.0.1" {
+			if err := os.WriteFile(
+				"/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet",
+				[]byte("1"),
+				0o644,
+			); err != nil {
+				_ = RemovePortRules(PortMap{Handles: handles})
+				return ports, fmt.Errorf("enable route_localnet on %s: %w", n.Bridge, err)
+			}
+		}
+
 		p.Handles = handles
 	}
+
 	return ports, nil
 }
 

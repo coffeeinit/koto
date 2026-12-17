@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/yamlx"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/yamlx"
 )
 
 // service is one entry under services: in a compose file.

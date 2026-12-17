@@ -3,7 +3,7 @@ package vm
 import (
 	"testing"
 
-	"github.com/yourorg/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/fc"
 )
 
 func TestNetworkRateLimiterPayloadAndCPUTemplate(t *testing.T) {

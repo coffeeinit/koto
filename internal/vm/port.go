@@ -1,9 +1,9 @@
 package vm
 
 import (
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // PortGroup implements koto port ls|publish|inspect|update|rm.

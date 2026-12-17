@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"os"
 
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 func readDirNames(dir string) ([]string, error) {

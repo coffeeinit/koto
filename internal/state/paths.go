@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/events"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/events"
 )
 
 // Home returns the state folder. KOTO_HOME wins; the default is /var/lib/koto.

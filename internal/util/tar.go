@@ -4,12 +4,12 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 // TarDir writes every file and folder under srcDir into a tar stream.
@@ -53,63 +53,121 @@ func TarDir(w io.Writer, srcDir string) error {
 	})
 }
 
-// ExtractTar unpacks a tar stream (plain or gzip) into dest.
-// Paths that leave dest are refused.
+// ExtractTar safely unpacks a plain or gzip tar stream into dest.
 func ExtractTar(r io.Reader, dest string) error {
 	br := bufio.NewReader(r)
 	magic, _ := br.Peek(4)
+
 	var tr *tar.Reader
+
 	switch {
-	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b: // gzip
+	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b:
 		gz, err := gzip.NewReader(br)
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "gzip: %v", err)
 		}
 		defer gz.Close()
 		tr = tar.NewReader(gz)
-	case len(magic) >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 &&
-		magic[2] == 0x2f && magic[3] == 0xfd: // zstd
+
+	case len(magic) >= 4 &&
+		magic[0] == 0x28 && magic[1] == 0xb5 &&
+		magic[2] == 0x2f && magic[3] == 0xfd:
 		return errs.Fail(errs.ExitFailed, "zstd tarball not supported here; decompress it first")
+
 	default:
 		tr = tar.NewReader(br)
 	}
+
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return fmt.Errorf("open extraction root: %w", err)
+	}
+	defer root.Close()
+
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
+			return fmt.Errorf("read archive: %w", err)
+		}
+
+		name, err := SafeArchivePath(hdr.Name)
+		if err != nil {
 			return err
 		}
-		name := filepath.Clean(hdr.Name)
-		if filepath.IsAbs(name) || strings.HasPrefix(name, "..") {
-			return errs.Fail(errs.ExitFailed, "refusing unsafe path in archive: %q", hdr.Name)
+		if name == "." {
+			continue
 		}
-		target := filepath.Join(dest, name)
+
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
+			if err := root.MkdirAll(name, 0o755); err != nil {
+				return fmt.Errorf("create directory %s: %w", name, err)
 			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
+
+		case tar.TypeReg, tar.TypeRegA:
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return fmt.Errorf("create parent for %s: %w", name, err)
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+
+			f, err := root.OpenFile(
+				name,
+				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+				os.FileMode(hdr.Mode)&0o777,
+			)
 			if err != nil {
-				return err
+				return fmt.Errorf("create file %s: %w", name, err)
 			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
-				return err
+
+			_, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+
+			if copyErr != nil {
+				return fmt.Errorf("write file %s: %w", name, copyErr)
 			}
-			f.Close()
+			if closeErr != nil {
+				return fmt.Errorf("close file %s: %w", name, closeErr)
+			}
+
 		case tar.TypeSymlink:
-			if filepath.IsAbs(hdr.Linkname) || strings.Contains(hdr.Linkname, "..") {
-				continue // skip unsafe links
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return fmt.Errorf("create symlink parent %s: %w", name, err)
 			}
-			_ = os.MkdirAll(filepath.Dir(target), 0o755)
-			_ = os.Symlink(hdr.Linkname, target)
+			if err := root.RemoveAll(name); err != nil {
+				return fmt.Errorf("replace symlink %s: %w", name, err)
+			}
+			if err := root.Symlink(hdr.Linkname, name); err != nil {
+				return fmt.Errorf("create symlink %s: %w", name, err)
+			}
+
+		case tar.TypeLink:
+			target, err := SafeArchivePath(hdr.Linkname)
+			if err != nil || target == "." {
+				return fmt.Errorf("unsafe hard-link target %q", hdr.Linkname)
+			}
+
+			info, err := root.Stat(target)
+			if err != nil {
+				return fmt.Errorf("hard-link target %s: %w", target, err)
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("hard-link target is not a regular file: %s", target)
+			}
+
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				return err
+			}
+			if err := root.RemoveAll(name); err != nil {
+				return err
+			}
+			if err := root.Link(target, name); err != nil {
+				return fmt.Errorf("create hard link %s: %w", name, err)
+			}
+
+		default:
+			return fmt.Errorf("unsupported tar entry type %d for %s", hdr.Typeflag, name)
 		}
 	}
 }

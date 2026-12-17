@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 // RootHelp is the text for koto help with no command.
@@ -158,24 +158,41 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
 	"inspect": "usage: koto inspect [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--fs squashfs|ext4] [--label K=V] [--strip PATH] [CONTEXT]
+	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--fs squashfs|ext4] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
 Builds microVM images step-by-step (Step 1/N .. Step N/N) strictly from koto.yml
 YAML image recipes (no Dockerfile or external container daemon), pairs vmlinux kernels,
 preserves /init symlinks, installs /koto-init, and packs squashfs (zstd) or ext4.
+CONTEXT may be a local directory or a GitHub/Git URL (e.g. https://github.com/user/repo#main:subdir).
 `,
-	"convert": "usage: koto convert SRC [-t DEST:TAG] [--rootfs-format squashfs|ext4]\n\nFetches an OCI image via Koto's pure-Go OCI v2 client and packs a microVM rootfs.\n",
+	"convert": `usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]
+
+Converts exclusive OCI images (oci-layout dir, oci-archive:, oci://) or Docker images
+(docker save tar, docker-archive:, docker://, registry refs) into native Koto microVM
+squashfs or ext4 images with /koto-init. When -f koto.yml (or cwd koto.yml / GITHUB_URL)
+is used, reads image recipes, format, size, kernel, strip paths, and metadata from YAML.
+
+  -f, --file PATH                  Read image recipe(s)/defaults from koto.yml
+  -t, --tag DEST:TAG               Target Koto image reference
+  --fs, --format squashfs|ext4     Target rootfs format (default squashfs or koto.yml)
+  --size SIZE                      Target ext4 image size (e.g. 512M, 2G)
+  --comp zstd|gzip|xz|lz4          Squashfs compression algorithm (default zstd)
+  --source-format auto|oci|docker  Restrict/enforce OCI-only or Docker-only input
+  --kernel NAME|PATH               Pair vmlinux kernel with converted image
+  --strip PATH                     Exclude path/glob from converted rootfs (repeatable)
+  --label K=V                      Add image label (repeatable)
+`,
 	"images":  "usage: koto images [--json] [--digests] [-q] [--filter K=V] [--format TEMPLATE]\n",
 	"image": `usage: koto image <verb>
 
-  build [-f koto.yml] [-t TAG] [--fs]     Build microVM image from koto.yml
-  inspect IMAGE...                        Config, size, sha256, labels
-  verify IMAGE                            Check kernel, rootfs and digest
-  convert SRC [-t TAG] [--rootfs-format]  Convert OCI image to koto rootfs
-  prune [-f]                              Remove unused images
-  history IMAGE                           Steps and size per step
-  diff SRC IMAGE                          Compare image sizes
-  export IMAGE -o FILE / import FILE      Archive transfer
+  build [-f koto.yml] [-t TAG] [--fs]         Build microVM image from koto.yml or GitHub URL
+  inspect IMAGE...                            Config, size, sha256, labels
+  verify IMAGE                                Check kernel, rootfs (squashfs/ext4) and digest
+  convert [SRC|-f koto.yml] [-t TAG] [--fs]   Convert OCI/Docker image or koto.yml to microVM rootfs
+  prune [-f]                                  Remove unused images
+  history IMAGE                               Steps and size per step
+  diff SRC IMAGE                              Compare image sizes
+  export IMAGE -o FILE / import FILE          Archive transfer
 `,
 	"tag":  "usage: koto tag SRC DST\n",
 	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
