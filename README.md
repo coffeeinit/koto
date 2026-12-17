@@ -1,5 +1,7 @@
 <div align="center">
 
+<img width="1660" height="365" alt="koto-banner-dark" src="https://github.com/user-attachments/assets/bb1e6d07-3d16-4c94-ad36-365d6da8de40" />
+
 <h1>koto</h1>
 
 <p><b>Docker-style CLI for hardware-isolated Firecracker microVMs.</b><br/>
