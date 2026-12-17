@@ -1,0 +1,33 @@
+[
+  {
+    "Name": "alpine",
+    "Registry": "docker.io",
+    "Tag": "3.20",
+    "ID": "519d7c2511f1",
+    "Digest": "sha256:519d7c2511f195475ccfc49cf198ec72173f4d94a2db8915c899f50bd52216be",
+    "Size": 4308992,
+    "RootfsFormat": "squashfs",
+    "Created": "2026-12-16T17:59:04Z",
+    "Config": {
+      "Env": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      ],
+      "Cmd": [
+        "/bin/sh"
+      ],
+      "WorkingDir": "/"
+    },
+    "History": [
+      {
+        "Step": "pull docker.io/alpine:3.20 (squashfs)",
+        "Size": 4308992
+      }
+    ],
+    "Layers": [
+      {
+        "Step": "pull docker.io/alpine:3.20 (squashfs)",
+        "Size": 4308992
+      }
+    ]
+  }
+]

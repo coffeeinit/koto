@@ -1,11 +1,11 @@
 package vm
 
 import (
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/volume"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
 // NetworkHooks gives the network package the VM data and actions it needs.
@@ -108,6 +108,14 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	v, err := Load(vmName)
 	if err != nil {
 		return err
+	}
+	if v.State == "running" || v.State == "paused" {
+    return errs.Fail(
+        errs.ExitFailed,
+        "stop vm %s before attaching volume %s",
+        v.Name,
+        volName,
+    )
 	}
 	for _, m := range v.Mounts {
 		if m.Volume == volName {

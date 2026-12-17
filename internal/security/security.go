@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // VMView provides VM port/jailer/seccomp posture to security checks without import cycles.
@@ -38,10 +38,10 @@ type Hooks struct {
 
 // SeccompProfile describes a Firecracker seccomp filter profile ("basic" | "advanced" | "off" | custom JSON).
 type SeccompProfile struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Level       int      `json:"level"` // 0=off, 1=basic, 2=advanced (Firecracker default)
-	Filter      *Filter  `json:"filter,omitempty"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Level       int     `json:"level"` // 0=off, 1=basic, 2=advanced (Firecracker default)
+	Filter      *Filter `json:"filter,omitempty"`
 }
 
 // Filter matches Firecracker's JSON seccomp filter structure (vmm/api/vcpu threads).
@@ -165,6 +165,14 @@ func BuildSeccompArgs(vmDir, mode, customFilterPath string) ([]string, string, e
 	}
 	if norm == "off" {
 		return []string{"--no-seccomp"}, "", nil
+	}
+	if norm == "advanced" {
+		// Firecracker uses its built-in advanced seccomp filter by default.
+		return nil, "", nil
+	}
+	if norm == "advanced" {
+		// Firecracker uses its built-in advanced seccomp filter by default.
+		return nil, "", nil
 	}
 	if prof, ok := BuiltinProfiles()[norm]; ok {
 		dst := filepath.Join(vmDir, "seccomp.json")

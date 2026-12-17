@@ -1,0 +1,17 @@
+ok    /dev/kvm accessible
+ok    firecracker Firecracker v1.19.0-dev
+ok    jailer (chroot + seccomp + cgroups sandbox)
+ok    kernel -> /var/lib/koto/kernels/default/vmlinux
+ok    tool ip
+ok    tool nft
+ok    tool mkfs.ext4
+ok    tool mksquashfs (microVM rootfs & squashfs volumes)
+ok    tool unsquashfs (microVM rootfs & squashfs volumes)
+ok    tool e2fsck (ext4 volumes)
+ok    tool resize2fs (ext4 volumes)
+ok    tool dumpe2fs (ext4 volumes)
+ok    running as root (needed to start VMs)
+ok    bridge kotobr0 (created on first run)
+ok    ip_forward enabled
+ok    disk space 309.0GB free in /var/lib/koto
+all checks passed

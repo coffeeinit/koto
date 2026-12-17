@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // RemoveInRootfs deletes the paths in remove, except paths listed in keep.
@@ -52,6 +52,24 @@ func PackRootfs(rootDir, outFile string) (string, int64, error) {
 	return PackRootfsWithComp(rootDir, outFile, "zstd")
 }
 
+func installGuestInit(rootDir string) error {
+	src := os.Getenv("KOTO_INIT_BIN")
+	if src == "" {
+		cand := filepath.Join(filepath.Dir(util.SelfPath()), "koto-init")
+		if util.FileExists(cand) {
+			src = cand
+		} else if util.FileExists("/usr/local/bin/koto-init") {
+			src = "/usr/local/bin/koto-init"
+		} else {
+			src = util.SelfPath()
+		}
+	}
+	if err := util.CopyFile(src, filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
+		return errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
+	}
+	return nil
+}
+
 // PackRootfsWithComp installs /koto-init and packs a read-only squashfs image with the chosen compression.
 func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if comp == "" {
@@ -60,8 +78,8 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if comp != "zstd" && comp != "gzip" && comp != "xz" && comp != "lz4" {
 		return "", 0, errs.Fail(errs.ExitUsage, "invalid squashfs_comp %q (want zstd, gzip, xz, or lz4)", comp)
 	}
-	if err := util.CopyFile(util.SelfPath(), filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
-		return "", 0, errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
+	if err := installGuestInit(rootDir); err != nil {
+		return "", 0, err
 	}
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
@@ -75,8 +93,8 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 
 // PackRootfsExt4 installs /koto-init and packs an ext4 rootfs image.
 func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error) {
-	if err := util.CopyFile(util.SelfPath(), filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
-		return "", 0, errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
+	if err := installGuestInit(rootDir); err != nil {
+		return "", 0, err
 	}
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return "", 0, err

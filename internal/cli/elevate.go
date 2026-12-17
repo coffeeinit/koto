@@ -5,8 +5,8 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // Elevate re-runs koto as root through sudo, unless the command does not need root.

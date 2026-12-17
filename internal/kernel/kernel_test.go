@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yourorg/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 func TestKernelInstallVerifyAndUse(t *testing.T) {

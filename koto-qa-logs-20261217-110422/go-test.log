@@ -1,0 +1,398 @@
+koto 1.0.0 (built unknown, go1.26.8 (linux/amd64))
+target Firecracker 1.19.0-dev
+guest init 1.0.0 (/koto-init)
+firecracker Firecracker v1.19.0-dev
+kernel missing
+local
+local	http://127.0.0.1:42939
+sandboxes/py-sandbox
+3.20: Pulling from 127.0.0.1:42939/library/alpine:3.20
+[1/4] Fetching OCI manifest & blobs via HTTP v2 (127.0.0.1:42939)
+  layer 1/1  b230582d1a09 (149B)
+[2/4] Unpacked OCI rootfs & whiteout layers cleanly
+[3/4] Preparing /koto-init & microVM rootfs
+[4/4] Verifying rootfs SHA256 digest
+127.0.0.1:42939/library/alpine:3.20  25534a290bc6…  2.5MB
+alpine:3.20
+kernel/fc-6.1	install	6.1
+image/agent-sandbox-base	build	squashfs
+image/auto-built-worker	build	squashfs
+vm/e2e-sandbox-worker	create+start	agent-sandbox-base:latest
+kernel/fc-6.1	install	6.1
+image/agent-sandbox-base	build	squashfs
+image/auto-built-worker	build	squashfs
+vm/e2e-sandbox-worker	create+start	agent-sandbox-base:latest
+building microVM image agent-sandbox-base:latest (squashfs) from koto.yml (koto.yml)
+Step 1/7 : FROM alpine:3.20
+Step 2/7 : COPY minimal-rootfs/start.sh /start.sh
+Step 3/7 : SYMLINK /sbin/tini /init
+Step 4/7 : LABEL template.name="base"
+Step 5/7 : LABEL template.tools="sh,busybox"
+Step 6/7 : INSTALL /koto-init (preserving any /init symlink)
+Step 7/7 : PACK rootfs.squashfs (zstd)
+Successfully built agent-sandbox-base:latest (1b02a5aa36ee)  2.5MB
+image auto-built-worker:latest not present locally; building from koto.yml...
+building microVM image auto-built-worker:latest (squashfs) from koto.yml (koto.yml)
+Step 1/4 : FROM agent-sandbox-base:latest
+Step 2/4 : LABEL template.name="autoworker"
+Step 3/4 : INSTALL /koto-init (preserving any /init symlink)
+Step 4/4 : PACK rootfs.squashfs (zstd)
+Successfully built auto-built-worker:latest (0d3a95df8f13)  2.5MB
+auto-build-vm
+auto-pull-vm
+e2e-vm
+/tmp/v.sock
+[
+  {
+    "id": "e2e-vm",
+    "state": "exited",
+    "vmm_version": "1.19.0-dev",
+    "app_name": "koto"
+  }
+]
+e2e-vm
+pmem0
+pt0
+e2e-vm
+e2e-vm
+3 /tmp/v.sock
+[
+  {
+    "Name": "e2e-vm",
+    "Hostname": "e2e-vm",
+    "Image": "agent-sandbox-base:latest",
+    "State": "exited",
+    "CPUs": 4,
+    "MemoryMiB": 512,
+    "CPUTemplate": "C3",
+    "PCIeHotplugPorts": 2,
+    "Command": [
+      "/bin/sh"
+    ],
+    "Kernel": "/tmp/TestEndToEndWorkflow83021514/002/vmlinux-6.1",
+    "VsockPath": "/tmp/v.sock",
+    "VsockDmbMiB": 8,
+    "Pmem": [
+      {
+        "ID": "pmem0",
+        "PathOnHost": "/tmp/cache.img",
+        "ReadOnly": true
+      }
+    ],
+    "Passthrough": [
+      {
+        "ID": "pt0",
+        "HostDevice": "/dev/vfio/0",
+        "PCIAddress": "0000:03:00.0"
+      }
+    ],
+    "Balloon": {
+      "TargetMiB": 256,
+      "DeflateOnOOM": true
+    },
+    "Enclave": {
+      "Enabled": true
+    },
+    "SeccompMode": "advanced",
+    "Network": "default",
+    "IP": "10.44.0.4",
+    "MAC": "AA:FC:00:A9:18:F4",
+    "Restart": "no",
+    "ExitCode": 137,
+    "CreatedAt": "2026-12-17T05:35:24Z",
+    "FinishedAt": "2026-12-17T05:35:24Z",
+    "GuestIP": "10.44.0.4"
+  }
+]
+REPOSITORY           TAG      IMAGE ID       SIZE    CREATED
+library/alpine       3.20     25534a290bc6   2.5MB   0 seconds ago
+agent-sandbox-base   latest   1b02a5aa36ee   2.5MB   0 seconds ago
+alpine               3.20     25534a290bc6   2.5MB   0 seconds ago
+auto-built-worker    latest   0d3a95df8f13   2.5MB   0 seconds ago
+local
+e2e-isolated
+hardened-cli-vm
+firecracker=Firecracker v1.19.0-dev jailer=/usr/local/bin/jailer chroot_base=/tmp/TestEndToEndWorkflow83021514/001/koto-home/jailer
+[
+  {
+    "Enabled": true,
+    "ChrootBaseDir": "/tmp/TestEndToEndWorkflow83021514/001/koto-home/jailer",
+    "UID": 1200,
+    "GID": 1200,
+    "NewPidNS": true,
+    "CgroupVersion": "2",
+    "MemoryMiB": 512,
+    "NoFile": 2048
+  }
+]
+nofile=4096 fsize_mib=0
+[
+  {
+    "Argv": "--id hardened-cli-vm --exec-file /usr/local/bin/firecracker --uid 1200 --gid 1200 --chroot-base-dir /tmp/TestEndToEndWorkflow83021514/001/koto-home/jailer --cgroup-version 2 --new-pid-ns --cgroup memory.max=536870912 --resource-limit no-file=4096 -- --api-sock /run/firecracker.socket",
+    "ChrootRoot": "/tmp/TestEndToEndWorkflow83021514/001/koto-home/jailer/firecracker/hardened-cli-vm/root",
+    "Spec": {
+      "Enabled": true,
+      "ChrootBaseDir": "/tmp/TestEndToEndWorkflow83021514/001/koto-home/jailer",
+      "UID": 1200,
+      "GID": 1200,
+      "NewPidNS": true,
+      "CgroupVersion": "2",
+      "MemoryMiB": 512,
+      "NoFile": 4096
+    },
+    "VM": "hardened-cli-vm"
+  }
+]
+advanced   level=2  Firecracker v1.19.0-dev strict level 2 seccomp filter (KillProcess on unexpected syscalls).
+basic      level=1  Firecracker level 1 seccomp filter (Trap default with core VMM/API/vCPU syscalls).
+off        level=0  Disable Firecracker seccomp filtering (--no-seccomp); only recommended for kernel debugging.
+[
+  {
+    "name": "advanced",
+    "description": "Firecracker v1.19.0-dev strict level 2 seccomp filter (KillProcess on unexpected syscalls).",
+    "level": 2,
+    "filter": {
+      "vmm": {
+        "default_action": "KillProcess",
+        "filter_action": "Allow",
+        "filter": [
+          {
+            "syscall": "read"
+          },
+          {
+            "syscall": "write"
+          },
+          {
+            "syscall": "close"
+          },
+          {
+            "syscall": "openat"
+          },
+          {
+            "syscall": "fstat"
+          },
+          {
+            "syscall": "mmap"
+          },
+          {
+            "syscall": "mprotect"
+          },
+          {
+            "syscall": "munmap"
+          },
+          {
+            "syscall": "ioctl"
+          },
+          {
+            "syscall": "futex"
+          },
+          {
+            "syscall": "epoll_wait"
+          },
+          {
+            "syscall": "epoll_ctl"
+          },
+          {
+            "syscall": "epoll_create1"
+          },
+          {
+            "syscall": "eventfd2"
+          },
+          {
+            "syscall": "timerfd_create"
+          },
+          {
+            "syscall": "timerfd_settime"
+          },
+          {
+            "syscall": "rt_sigreturn"
+          },
+          {
+            "syscall": "exit_group"
+          }
+        ]
+      },
+      "api": {
+        "default_action": "KillProcess",
+        "filter_action": "Allow",
+        "filter": [
+          {
+            "syscall": "read"
+          },
+          {
+            "syscall": "write"
+          },
+          {
+            "syscall": "close"
+          },
+          {
+            "syscall": "openat"
+          },
+          {
+            "syscall": "fstat"
+          },
+          {
+            "syscall": "mmap"
+          },
+          {
+            "syscall": "mprotect"
+          },
+          {
+            "syscall": "munmap"
+          },
+          {
+            "syscall": "ioctl"
+          },
+          {
+            "syscall": "futex"
+          },
+          {
+            "syscall": "epoll_wait"
+          },
+          {
+            "syscall": "epoll_ctl"
+          },
+          {
+            "syscall": "epoll_create1"
+          },
+          {
+            "syscall": "eventfd2"
+          },
+          {
+            "syscall": "timerfd_create"
+          },
+          {
+            "syscall": "timerfd_settime"
+          },
+          {
+            "syscall": "rt_sigreturn"
+          },
+          {
+            "syscall": "exit_group"
+          }
+        ]
+      },
+      "vcpu": {
+        "default_action": "KillProcess",
+        "filter_action": "Allow",
+        "filter": [
+          {
+            "syscall": "read"
+          },
+          {
+            "syscall": "write"
+          },
+          {
+            "syscall": "close"
+          },
+          {
+            "syscall": "openat"
+          },
+          {
+            "syscall": "fstat"
+          },
+          {
+            "syscall": "mmap"
+          },
+          {
+            "syscall": "mprotect"
+          },
+          {
+            "syscall": "munmap"
+          },
+          {
+            "syscall": "ioctl"
+          },
+          {
+            "syscall": "futex"
+          },
+          {
+            "syscall": "epoll_wait"
+          },
+          {
+            "syscall": "epoll_ctl"
+          },
+          {
+            "syscall": "epoll_create1"
+          },
+          {
+            "syscall": "eventfd2"
+          },
+          {
+            "syscall": "timerfd_create"
+          },
+          {
+            "syscall": "timerfd_settime"
+          },
+          {
+            "syscall": "rt_sigreturn"
+          },
+          {
+            "syscall": "exit_group"
+          }
+        ]
+      }
+    }
+  }
+]
+ok    /tmp/TestEndToEndWorkflow83021514/001/koto-home permissions
+ok    registry token file permissions
+ok    /dev/kvm present (mode -rw-rw----)
+ok    network default isolates host localhost (127.0.0.0/8 blocked)
+ok    network default policy outbound=nat inbound_default=deny
+ok    network e2e-isolated isolates host localhost (127.0.0.0/8 blocked)
+ok    network e2e-isolated policy outbound=none inbound_default=deny
+ok    no exposed ports on running VMs
+security check passed
+None    Host CPU pass-through (no Firecracker masking)
+C3      Intel Cascade Lake baseline
+T2      Cross-generation Intel Skylake/Cascade Lake compatibility
+T2S     T2 + Spectre/Meltdown mitigations
+T2CL    T2 + AVX-512 / Ice Lake compatibility
+T2A     AMD Milan/Genoa uniform CPUID profile
+V1N1    ARM Neoverse N1 uniform profile
+C3: Intel Cascade Lake baseline (Firecracker built-in machine-config cpu_template)
+/tmp/TestEndToEndWorkflow83021514/002/cpu-config.json
+valid
+vm=hardened-cli-vm mode=basic seccomp_json=/tmp/TestEndToEndWorkflow83021514/001/koto-home/vms/hardened-cli-vm/seccomp.json
+--- FAIL: TestEndToEndWorkflow (0.17s)
+    e2e_test.go:334: expected >=5 Firecracker api.sock calls, got []
+FAIL
+FAIL	github.com/coffeeinit/koto	0.180s
+?   	github.com/coffeeinit/koto/guest	[no test files]
+?   	github.com/coffeeinit/koto/internal/agentproto	[no test files]
+ok  	github.com/coffeeinit/koto/internal/apply	0.009s
+ok  	github.com/coffeeinit/koto/internal/bootcfg	0.017s
+ok  	github.com/coffeeinit/koto/internal/cli	0.010s
+?   	github.com/coffeeinit/koto/internal/compose	[no test files]
+ok  	github.com/coffeeinit/koto/internal/config	0.009s
+ok  	github.com/coffeeinit/koto/internal/errs	0.014s
+?   	github.com/coffeeinit/koto/internal/events	[no test files]
+ok  	github.com/coffeeinit/koto/internal/fc	0.022s
+?   	github.com/coffeeinit/koto/internal/guestagent	[no test files]
+?   	github.com/coffeeinit/koto/internal/guestinit	[no test files]
+?   	github.com/coffeeinit/koto/internal/host	[no test files]
+ok  	github.com/coffeeinit/koto/internal/image	0.115s
+ok  	github.com/coffeeinit/koto/internal/jailer	0.014s
+fc-6.1
+ok  sha256 matches
+ok  ELF kernel image
+fc-6.1
+--- FAIL: TestKernelInstallVerifyAndUse (0.00s)
+    kernel_test.go:32: kernel rm -f (force=true): kernel fc-6.1 is the current default; koto kernel use another one first
+FAIL
+FAIL	github.com/coffeeinit/koto/internal/kernel	0.008s
+?   	github.com/coffeeinit/koto/internal/misc	[no test files]
+ok  	github.com/coffeeinit/koto/internal/network	0.008s
+?   	github.com/coffeeinit/koto/internal/osbase	[no test files]
+?   	github.com/coffeeinit/koto/internal/profile	[no test files]
+ok  	github.com/coffeeinit/koto/internal/security	0.009s
+ok  	github.com/coffeeinit/koto/internal/snapshot	0.014s
+ok  	github.com/coffeeinit/koto/internal/state	0.006s
+?   	github.com/coffeeinit/koto/internal/supervisor	[no test files]
+?   	github.com/coffeeinit/koto/internal/system	[no test files]
+ok  	github.com/coffeeinit/koto/internal/util	0.004s
+ok  	github.com/coffeeinit/koto/internal/vm	0.004s
+ok  	github.com/coffeeinit/koto/internal/volume	0.005s
+ok  	github.com/coffeeinit/koto/internal/yamlx	0.003s
+FAIL

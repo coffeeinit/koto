@@ -11,8 +11,8 @@ func TestSeccompProfilesAndBuildArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildSeccompArgs advanced: %v", err)
 	}
-	if len(args) != 2 || args[0] != "--level" || args[1] != "2" || cfgPath == "" {
-		t.Fatalf("unexpected args=%v cfgPath=%s", args, cfgPath)
+	if len(args) != 0 || cfgPath != "" {
+		t.Fatalf("expected Firecracker built-in advanced seccomp, got args=%v cfgPath=%s", args, cfgPath)
 	}
 
 	offArgs, _, err := BuildSeccompArgs(vmDir, "off", "")

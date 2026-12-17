@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/yourorg/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/errs"
 )
 
 var (
@@ -20,6 +20,20 @@ type ImageRef struct {
 	Registry string // "" when the name has no registry host
 	Repo     string // e.g. "web/nginx"
 	Tag      string
+}
+
+func validRepoName(repo string) bool {
+	if !repoRe.MatchString(repo) {
+		return false
+	}
+
+	for _, part := range strings.Split(repo, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+
+	return true
 }
 
 // ParseImageRef parses an image name. The default tag is latest.
@@ -43,11 +57,18 @@ func ParseImageRef(s string) (ImageRef, error) {
 	if ref.Repo == "" || ref.Tag == "" {
 		return ImageRef{}, errs.Fail(errs.ExitUsage, "invalid image name %q (want repo/name:tag)", s)
 	}
-	if !repoRe.MatchString(ref.Repo) {
+	if !validRepoName(ref.Repo) {
 		return ImageRef{}, errs.Fail(errs.ExitUsage, "invalid image name %q: images are lowercase repo/name:tag", s)
 	}
 	if !tagRe.MatchString(ref.Tag) {
 		return ImageRef{}, errs.Fail(errs.ExitUsage, "invalid image tag %q", ref.Tag)
+	}
+	if ref.Registry != "" {
+		if ref.Registry == "." || ref.Registry == ".." ||
+			strings.ContainsAny(ref.Registry, `/\?#@`) {
+			return ImageRef{}, errs.Fail(errs.ExitUsage,
+				"invalid image registry %q", ref.Registry)
+		}
 	}
 	return ref, nil
 }

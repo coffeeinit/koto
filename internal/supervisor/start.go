@@ -15,17 +15,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yourorg/koto/internal/bootcfg"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/jailer"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/security"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
-	"github.com/yourorg/koto/internal/volume"
+	"github.com/coffeeinit/koto/internal/bootcfg"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/security"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
 // guestCID is the vsock context id of the guest.
@@ -89,8 +89,10 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		v.Ports = ports
 	}
+	v.State = "created"
 	v.StopRequested = false
 	v.ExitCode = nil
+
 	if err := vm.Save(v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -715,4 +717,3 @@ func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
 	}
 	return &eff
 }
-

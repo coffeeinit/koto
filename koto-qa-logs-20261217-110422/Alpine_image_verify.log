@@ -1,0 +1,3 @@
+ok  rootfs sha256 matches
+ok  kernel present
+ok  /koto-init present

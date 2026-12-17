@@ -1,0 +1,12 @@
+[
+  {
+    "Name": "koto-qa-20261217-110422-clone",
+    "Format": "ext4",
+    "Size": 67108864,
+    "Created": "2026-12-17T05:34:39Z",
+    "Used": "64.0MB",
+    "Free": "55.8MB",
+    "AttachedVMs": null,
+    "Path": "/var/lib/koto/volumes/koto-qa-20261217-110422-clone.ext4"
+  }
+]

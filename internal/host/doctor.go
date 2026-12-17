@@ -7,12 +7,12 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 func homeDir() string { return state.Home() }

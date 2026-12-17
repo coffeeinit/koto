@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/yourorg/koto/internal/agentproto"
+	"github.com/coffeeinit/koto/internal/agentproto"
 )
 
 // afVsock is the address family of vsock sockets (AF_VSOCK).

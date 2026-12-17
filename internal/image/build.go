@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // BuildGroup implements koto build / koto image build and koto build cache ls|prune.
@@ -67,16 +67,27 @@ func Build(rest []string) error {
 			return errs.Fail(errs.ExitUsage, "invalid --fs/--format %q (squashfs or ext4)", fsFormat)
 		}
 	}
-	contextDir := "."
+	contextSpec := "."
 	if len(args) > 1 {
 		return errs.Fail(errs.ExitUsage, "build takes at most one CONTEXT")
 	}
 	if len(args) == 1 {
-		contextDir = args[0]
+		contextSpec = args[0]
 	}
-	contextDir, err = filepath.Abs(contextDir)
+
+	contextDir, repoDefaultName, gitCleanup, isGit, err := ResolveGitContext(contextSpec)
 	if err != nil {
-		return errs.Fail(errs.ExitUsage, "bad context: %v", err)
+		return err
+	}
+	defer gitCleanup()
+
+	if !isGit {
+		contextDir, err = filepath.Abs(contextDir)
+		if err != nil {
+			return errs.Fail(errs.ExitUsage, "bad context: %v", err)
+		}
+	} else if ymlFile != "" && !filepath.IsAbs(ymlFile) {
+		ymlFile = filepath.Join(contextDir, ymlFile)
 	}
 
 	if ymlFile == "" {
@@ -89,7 +100,7 @@ func Build(rest []string) error {
 		}
 	}
 	if ymlFile == "" || !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (Koto builds microVM images strictly from koto.yml; use koto pull for prebuilt OCI images)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (Koto builds microVM images strictly from koto.yml; use koto pull or koto convert for OCI/Docker images)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
@@ -99,6 +110,13 @@ func Build(rest []string) error {
 	y, err := LoadKotoYML(ymlFile)
 	if err != nil {
 		return err
+	}
+	if isGit && y.Name == "" && len(y.Images) == 1 && repoDefaultName != "" {
+		imgName := repoDefaultName
+		if y.Tag != "" {
+			imgName += ":" + y.Tag
+		}
+		y.Images[0].Name = imgName
 	}
 	for _, s := range y.Unused {
 		util.Logf("warning: koto.yml section %q is not used during image build; ignoring it", s)
@@ -178,8 +196,16 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			return err
 		}
 		imgCtx := contextDir
+		var perImgCleanup func()
 		if yi.Context != "" {
-			if filepath.IsAbs(yi.Context) {
+			if IsGitContext(yi.Context) {
+				resolved, _, cleanupFn, _, gerr := ResolveGitContext(yi.Context)
+				if gerr != nil {
+					return gerr
+				}
+				imgCtx = resolved
+				perImgCleanup = cleanupFn
+			} else if filepath.IsAbs(yi.Context) {
 				imgCtx = yi.Context
 			} else {
 				imgCtx = filepath.Join(filepath.Dir(ymlPath), yi.Context)
@@ -206,10 +232,14 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no build steps (set from/packages/copy/symlinks/run/steps)", yi.Name, ymlPath)
 		}
 		util.Outf("building microVM image %s (%s) from %s (koto.yml)", ref.String(), imgFS, ymlPath)
-		if err := buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
+		err = buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
 			SizeMiB:      sizeMiB,
 			SquashfsComp: yi.SquashfsComp,
-		}); err != nil {
+		})
+		if perImgCleanup != nil {
+			perImgCleanup()
+		}
+		if err != nil {
 			return err
 		}
 	}

@@ -5,10 +5,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // Group implements koto network <verb>. Commands that need VM data use h.

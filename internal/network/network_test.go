@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yourorg/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 func TestNetworkStorePortsAndIPAllocator(t *testing.T) {

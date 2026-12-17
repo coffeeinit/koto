@@ -16,8 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 func e2eGzipTar(t *testing.T, files map[string]string) []byte {

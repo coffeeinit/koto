@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 func TestOrderServicesAndDiffDryRun(t *testing.T) {

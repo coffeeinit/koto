@@ -3,19 +3,20 @@ package vm
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/jailer"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // VMMount is one volume or host folder attached to a VM.
@@ -266,12 +267,10 @@ func List() []*KotoVM {
 }
 
 // TapName returns the host tap device name for a VM (at most 15 characters).
+// TapName returns a deterministic, unique host TAP name (15 characters max).
 func (v *KotoVM) TapName() string {
-	n := v.Name
-	if len(n) > 12 {
-		n = n[:12]
-	}
-	return "kt-" + n
+	sum := sha256.Sum256([]byte(v.Name))
+	return "kt-" + hex.EncodeToString(sum[:])[:12]
 }
 
 // PortsString lists the published ports for display.

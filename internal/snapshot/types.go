@@ -6,7 +6,7 @@ package snapshot
 import (
 	"path/filepath"
 
-	"github.com/yourorg/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 // Meta is the snapshot.json record of one snapshot.

@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/yourorg/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 // cutEq splits KEY=VALUE.

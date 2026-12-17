@@ -8,13 +8,13 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/host"
-	"github.com/yourorg/koto/internal/snapshot"
-	"github.com/yourorg/koto/internal/supervisor"
-	"github.com/yourorg/koto/internal/util"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/host"
+	"github.com/coffeeinit/koto/internal/snapshot"
+	"github.com/coffeeinit/koto/internal/supervisor"
+	"github.com/coffeeinit/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // consoleCmd implements koto console <attach|detach|logs|inspect> NAME (or koto console NAME).

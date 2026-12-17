@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yourorg/koto/internal/cli"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/fc"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // Hooks gives the jailer commands the VM checks and actions they need.
@@ -126,9 +126,6 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		"--gid", strconv.Itoa(gid),
 		"--chroot-base-dir", base,
 		"--cgroup-version", cgVer,
-	}
-	if s.NumaNode >= 0 {
-		args = append(args, "--numa-node", strconv.Itoa(s.NumaNode))
 	}
 	if s.NetNS != "" {
 		args = append(args, "--netns", s.NetNS)

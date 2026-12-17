@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // ImageConfig is the runtime config stored with an image.
@@ -55,8 +55,13 @@ func (i *Image) Dir() string {
 	return state.StatePath("images", i.Ref().DirKey(), i.Tag)
 }
 
-// Rootfs returns the path of the squashfs root filesystem.
-func (i *Image) Rootfs() string { return filepath.Join(i.Dir(), "rootfs.squashfs") }
+// Rootfs returns the path of the root filesystem (rootfs.squashfs or rootfs.ext4).
+func (i *Image) Rootfs() string {
+	if i.RootfsFormat == "ext4" {
+		return filepath.Join(i.Dir(), "rootfs.ext4")
+	}
+	return filepath.Join(i.Dir(), "rootfs.squashfs")
+}
 
 // LoadImage reads an image record by reference.
 func LoadImage(ref ImageRef) (*Image, error) {
@@ -67,13 +72,24 @@ func LoadImage(ref ImageRef) (*Image, error) {
 	return &img, nil
 }
 
-// ResolveImage accepts name or name:tag (default tag latest).
+// ResolveImage accepts name or name:tag (default tag latest), checking local images first
+// and falling back to images pulled under the configured default registry.
 func ResolveImage(s string) (*Image, error) {
 	ref, err := ParseImageRef(s)
 	if err != nil {
 		return nil, err
 	}
-	return LoadImage(ref)
+	if img, lerr := LoadImage(ref); lerr == nil {
+		return img, nil
+	}
+	if ref.Registry == "" {
+		if pullRef, perr := ResolvePullRef(s); perr == nil && pullRef != ref {
+			if img, lerr := LoadImage(pullRef); lerr == nil {
+				return img, nil
+			}
+		}
+	}
+	return nil, errs.NotFound("image", ref.String())
 }
 
 // SaveImage writes image.json into the image folder.

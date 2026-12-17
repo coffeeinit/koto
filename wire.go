@@ -1,17 +1,17 @@
 package main
 
 import (
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/events"
-	"github.com/yourorg/koto/internal/guestagent"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/jailer"
-	"github.com/yourorg/koto/internal/network"
-	"github.com/yourorg/koto/internal/security"
-	"github.com/yourorg/koto/internal/snapshot"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/supervisor"
-	"github.com/yourorg/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/events"
+	"github.com/coffeeinit/koto/internal/guestagent"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/security"
+	"github.com/coffeeinit/koto/internal/snapshot"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/supervisor"
+	"github.com/coffeeinit/koto/internal/vm"
 )
 
 // vmCmds gives the VM package the functions that live in other packages.

@@ -1,0 +1,477 @@
+KOTO IMAGE COVERAGE REVIEW
+2026-12-17T10:44:20+05:30
+
+========== 1. OCI PULL TESTS ==========
+45:func TestPullOCINativeWithLayersAndWhiteouts(t *testing.T) {
+48:	layer1 := makeGzipTar(t, map[string]string{
+51:		"tmp/a.txt":    "remove-via-whiteout",
+53:	layer2 := makeGzipTar(t, map[string]string{
+57:	l1Digest := shaHex(layer1)
+58:	l2Digest := shaHex(layer2)
+74:		"config":        map[string]any{"digest": cfgDigest, "size": len(cfgBytes)},
+75:		"layers": []map[string]any{
+76:			{"digest": l1Digest, "size": len(layer1)},
+77:			{"digest": l2Digest, "size": len(layer2)},
+89:			_, _ = w.Write(layer1)
+91:			_, _ = w.Write(layer2)
+109:		t.Fatalf("expected etc/old.conf removed by .wh.old.conf whiteout")
+117:func TestPushOCINative(t *testing.T) {
+128:			dg := r.URL.Query().Get("digest")
+146:	layer := makeGzipTar(t, map[string]string{"rootfs.squashfs": "fake-rootfs"})
+149:	mDigest, err := PushOCINative(ref, layer, cfg, "sandbox/py:v1")
+154:		t.Fatalf("unexpected push artifacts: digest=%s blobs=%d manifest=%d", mDigest, len(uploadedBlobs), len(manifestBody))
+158:func TestBasicAuthAndSavedHTTPRegistryRoundTrip(t *testing.T) {
+182:			dg := r.URL.Query().Get("digest")
+226:	layer := makeGzipTar(t, map[string]string{
+232:	if _, err := PushOCINative(ref, layer, imgJSON, "team/app:v1"); err != nil {
+
+========== 2. WHITEOUT EXTRACTION ==========
+426-	}
+427-	_, _ = tmpBlob.Seek(0, io.SeekStart)
+428-	var rdr io.Reader = tmpBlob
+429-	magic := make([]byte, 2)
+430-	n, _ := tmpBlob.Read(magic)
+431-	_, _ = tmpBlob.Seek(0, io.SeekStart)
+432-	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+433-		gz, gerr := gzip.NewReader(tmpBlob)
+434-		if gerr != nil {
+435-			tmpBlob.Close()
+436-			return errs.Fail(errs.ExitFailed, "gzip layer: %v", gerr)
+437-		}
+438-		defer gz.Close()
+439-		rdr = gz
+440-	}
+441-	err = extractOCITar(rdr, rootfs)
+442-	tmpBlob.Close()
+443-	return err
+444-}
+445-
+446:func extractOCITar(r io.Reader, rootfs string) error {
+447-	tr := tar.NewReader(r)
+448-	for {
+449-		hdr, err := tr.Next()
+450-		if err == io.EOF {
+451-			return nil
+452-		}
+453-		if err != nil {
+454-			return errs.Fail(errs.ExitFailed, "tar layer: %v", err)
+455-		}
+456-		clean := filepath.Clean("/" + hdr.Name)
+457-		rel := strings.TrimPrefix(clean, "/")
+458-		if rel == "" || rel == "." {
+459-			continue
+460-		}
+461-		base := filepath.Base(rel)
+462-		dir := filepath.Dir(rel)
+463-		if base == ".wh..wh..opq" {
+464-			entries, _ := os.ReadDir(filepath.Join(rootfs, dir))
+465-			for _, e := range entries {
+466-				_ = os.RemoveAll(filepath.Join(rootfs, dir, e.Name()))
+467-			}
+468-			continue
+469-		}
+470-		if strings.HasPrefix(base, ".wh.") {
+471-			target := strings.TrimPrefix(base, ".wh.")
+472-			_ = os.RemoveAll(filepath.Join(rootfs, dir, target))
+473-			continue
+474-		}
+475-		dest := filepath.Join(rootfs, rel)
+476-		if !strings.HasPrefix(dest, rootfs+string(os.PathSeparator)) && dest != rootfs {
+477-			continue
+478-		}
+479-		switch hdr.Typeflag {
+480-		case tar.TypeDir:
+481-			_ = os.MkdirAll(dest, os.FileMode(hdr.Mode)&0o777)
+482-		case tar.TypeSymlink:
+483-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+484-			_ = os.Remove(dest)
+485-			_ = os.Symlink(hdr.Linkname, dest)
+486-		case tar.TypeLink:
+487-			linkTarget := filepath.Join(rootfs, strings.TrimPrefix(filepath.Clean("/"+hdr.Linkname), "/"))
+488-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+489-			_ = os.Remove(dest)
+490-			_ = os.Link(linkTarget, dest)
+491-		case tar.TypeReg:
+492-			_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+493-			f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777)
+494-			if err != nil {
+495-				return errs.Fail(errs.ExitFailed, "write %s: %v", rel, err)
+496-			}
+497-			_, cerr := io.Copy(f, tr)
+498-			f.Close()
+499-			if cerr != nil {
+500-				return errs.Fail(errs.ExitFailed, "extract %s: %v", rel, cerr)
+501-			}
+502-		}
+503-	}
+504-}
+
+========== 3. COMPLETE OCI TEST FIXTURES ==========
+package image
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/coffeeinit/koto/internal/state"
+)
+
+func makeGzipTar(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for name, body := range entries {
+		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar header %s: %v", name, err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatalf("tar write %s: %v", name, err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	return buf.Bytes()
+}
+
+func shaHex(b []byte) string {
+	s := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+func TestPullOCINativeWithLayersAndWhiteouts(t *testing.T) {
+	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
+
+	layer1 := makeGzipTar(t, map[string]string{
+		"bin/sh":       "#!/bin/sh\n",
+		"etc/old.conf": "stale",
+		"tmp/a.txt":    "remove-via-whiteout",
+	})
+	layer2 := makeGzipTar(t, map[string]string{
+		"etc/.wh.old.conf": "",
+		"etc/app.conf":     "new=1\n",
+	})
+	l1Digest := shaHex(layer1)
+	l2Digest := shaHex(layer2)
+
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"architecture": "amd64",
+		"os":           "linux",
+		"config": map[string]any{
+			"Cmd":        []string{"/bin/sh"},
+			"WorkingDir": "/workspace",
+			"Labels":     map[string]string{"template.name": "test"},
+		},
+	})
+	cfgDigest := shaHex(cfgBytes)
+
+	manifestBytes, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"digest": cfgDigest, "size": len(cfgBytes)},
+		"layers": []map[string]any{
+			{"digest": l1Digest, "size": len(layer1)},
+			{"digest": l2Digest, "size": len(layer2)},
+		},
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v2/sandbox/base/manifests/latest":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(manifestBytes)
+		case r.URL.Path == "/v2/sandbox/base/blobs/"+cfgDigest:
+			_, _ = w.Write(cfgBytes)
+		case r.URL.Path == "/v2/sandbox/base/blobs/"+l1Digest:
+			_, _ = w.Write(layer1)
+		case r.URL.Path == "/v2/sandbox/base/blobs/"+l2Digest:
+			_, _ = w.Write(layer2)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ref := ImageRef{Registry: host, Repo: "sandbox/base", Tag: "latest"}
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := PullOCINative(ref, bundle); err != nil {
+		t.Fatalf("PullOCINative: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(bundle, "rootfs", "bin", "sh")); err != nil {
+		t.Fatalf("expected bin/sh: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(bundle, "rootfs", "etc", "old.conf")); !os.IsNotExist(err) {
+		t.Fatalf("expected etc/old.conf removed by .wh.old.conf whiteout")
+	}
+	gotApp, err := os.ReadFile(filepath.Join(bundle, "rootfs", "etc", "app.conf"))
+	if err != nil || string(gotApp) != "new=1\n" {
+		t.Fatalf("unexpected etc/app.conf: %q err=%v", string(gotApp), err)
+	}
+}
+
+func TestPushOCINative(t *testing.T) {
+	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
+	uploadedBlobs := map[string][]byte{}
+	var manifestBody []byte
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandbox/py/blobs/uploads/":
+			w.Header().Set("Location", "/v2/sandbox/py/blobs/uploads/u-1")
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/sandbox/py/blobs/uploads/u-1":
+			dg := r.URL.Query().Get("digest")
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			uploadedBlobs[dg] = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/sandbox/py/manifests/v1":
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			manifestBody = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	ref := ImageRef{Registry: host, Repo: "sandbox/py", Tag: "v1"}
+	layer := makeGzipTar(t, map[string]string{"rootfs.squashfs": "fake-rootfs"})
+	cfg := []byte(`{"Name":"sandbox/py","Tag":"v1"}`)
+
+	mDigest, err := PushOCINative(ref, layer, cfg, "sandbox/py:v1")
+	if err != nil {
+		t.Fatalf("PushOCINative: %v", err)
+	}
+	if !strings.HasPrefix(mDigest, "sha256:") || len(uploadedBlobs) != 2 || len(manifestBody) == 0 {
+		t.Fatalf("unexpected push artifacts: digest=%s blobs=%d manifest=%d", mDigest, len(uploadedBlobs), len(manifestBody))
+	}
+}
+
+func TestBasicAuthAndSavedHTTPRegistryRoundTrip(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	if err := state.EnsureHome(); err != nil {
+		t.Fatalf("EnsureHome: %v", err)
+	}
+
+	var mu sync.Mutex
+	blobs := map[string][]byte{}
+	manifests := map[string][]byte{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "koto" || p != "secret-pass" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="koto-registry"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/team/app/blobs/uploads/":
+			w.Header().Set("Location", "/v2/team/app/blobs/uploads/u-1")
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/blobs/uploads/u-1":
+			dg := r.URL.Query().Get("digest")
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			blobs[dg] = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/manifests/v1":
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			manifests["v1"] = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/team/app/manifests/v1":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(manifests["v1"])
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/team/app/blobs/"):
+			dg := strings.TrimPrefix(r.URL.Path, "/v2/team/app/blobs/")
+			_, _ = w.Write(blobs[dg])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Save registry explicitly as http:// without KOTO_INSECURE_REGISTRY set
+	host := strings.TrimPrefix(srv.URL, "http://")
+	if err := saveRegistries(map[string]RegistryEntry{"local": {Name: "local", URL: srv.URL}}); err != nil {
+		t.Fatalf("saveRegistries: %v", err)
+	}
+	if base, _ := registryBaseURL(ImageRef{Registry: host, Repo: "team/app"}); base != srv.URL {
+		t.Fatalf("expected registryBaseURL=%q, got %q", srv.URL, base)
+	}
+	if err := state.SaveTokens(map[string]state.RegistryToken{
+		host: {Username: "koto", Token: "secret-pass"},
+	}); err != nil {
+		t.Fatalf("SaveTokens: %v", err)
+	}
+
+	rootfsPayload := []byte("ext4-fake-image-bytes")
+	sum := sha256.Sum256(rootfsPayload)
+	imgJSON, _ := json.Marshal(Image{
+		Name:         "team/app",
+		Tag:          "v1",
+		Digest:       "sha256:" + hex.EncodeToString(sum[:]),
+		RootfsFormat: "ext4",
+	})
+	layer := makeGzipTar(t, map[string]string{
+		"image.json":  string(imgJSON),
+		"rootfs.ext4": string(rootfsPayload),
+	})
+	ref := ImageRef{Registry: host, Repo: "team/app", Tag: "v1"}
+
+	if _, err := PushOCINative(ref, layer, imgJSON, "team/app:v1"); err != nil {
+		t.Fatalf("PushOCINative with BasicAuth: %v", err)
+	}
+
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := PullOCINative(ref, bundle); err != nil {
+		t.Fatalf("PullOCINative with BasicAuth: %v", err)
+	}
+	img, err := imageFromBundle(ref, bundle)
+	if err != nil {
+		t.Fatalf("imageFromBundle ext4: %v", err)
+	}
+	if img.RootfsFormat != "ext4" || img.Digest != "sha256:"+hex.EncodeToString(sum[:]) {
+		t.Fatalf("unexpected ext4 image restored from bundle: %+v", img)
+	}
+}
+
+========== 4. PRUNE DEPENDENCIES ==========
+internal/image/deps.go:13:type Deps struct {
+internal/image/deps.go:18:func (d Deps) vms() []VMRef {
+internal/image/group.go:15:// ImageGroup implements koto image <verb>.
+internal/image/group.go:16:func ImageGroup(rest []string, deps Deps) error {
+internal/image/group.go:105:		for _, v := range deps.vms() {
+internal/image/group.go:233:func pruneImages(args []string, deps Deps) error {
+internal/image/group.go:245:	for _, v := range deps.vms() {
+internal/image/group.go:309:func RmiCmd(rest []string, deps Deps) error {
+internal/image/group.go:325:		for _, v := range deps.vms() {
+
+========== 5. ARCHIVE IMPORT VALIDATION ==========
+internal/image/archive.go-1-package image
+internal/image/archive.go-2-
+internal/image/archive.go-3-import (
+internal/image/archive.go-4-	"archive/tar"
+internal/image/archive.go-5-	"io/fs"
+internal/image/archive.go-6-	"os"
+internal/image/archive.go-7-	"path/filepath"
+internal/image/archive.go-8-
+internal/image/archive.go-9-	"github.com/coffeeinit/koto/internal/errs"
+internal/image/archive.go-10-	"github.com/coffeeinit/koto/internal/state"
+internal/image/archive.go-11-	"github.com/coffeeinit/koto/internal/util"
+internal/image/archive.go-12-)
+internal/image/archive.go-13-
+internal/image/archive.go-14-// ExportImageArchive writes an image folder as one tar file.
+internal/image/archive.go:15:func ExportImageArchive(img *Image, output string) error {
+internal/image/archive.go-16-	f, err := os.Create(output)
+internal/image/archive.go-17-	if err != nil {
+internal/image/archive.go-18-		return errs.Fail(errs.ExitFailed, "export image: %v", err)
+internal/image/archive.go-19-	}
+internal/image/archive.go-20-	tw := tar.NewWriter(f)
+internal/image/archive.go-21-	err = filepath.WalkDir(img.Dir(), func(p string, d fs.DirEntry, err error) error {
+internal/image/archive.go-22-		if err != nil || d.IsDir() {
+internal/image/archive.go-23-			return err
+internal/image/archive.go-24-		}
+internal/image/archive.go-25-		rel, err := filepath.Rel(img.Dir(), p)
+internal/image/archive.go-26-		if err != nil {
+internal/image/archive.go-27-			return err
+internal/image/archive.go-28-		}
+internal/image/archive.go-29-		return util.TarAddFile(tw, rel, p)
+internal/image/archive.go-30-	})
+internal/image/archive.go-31-	closeErr := tw.Close()
+internal/image/archive.go-32-	fileErr := f.Close()
+internal/image/archive.go-33-	if err == nil {
+internal/image/archive.go-34-		err = closeErr
+internal/image/archive.go-35-	}
+internal/image/archive.go-36-	if err == nil {
+internal/image/archive.go-37-		err = fileErr
+internal/image/archive.go-38-	}
+internal/image/archive.go-39-	if err != nil {
+internal/image/archive.go-40-		return errs.Fail(errs.ExitFailed, "export image: %v", err)
+internal/image/archive.go-41-	}
+internal/image/archive.go-42-	util.Outf("%s", output)
+internal/image/archive.go-43-	return nil
+internal/image/archive.go-44-}
+internal/image/archive.go-45-
+internal/image/archive.go-46-// SaveCmd implements koto save IMAGE [-o FILE].
+internal/image/archive.go:47:func SaveCmd(rest []string) error {
+internal/image/archive.go-48-	var output string
+internal/image/archive.go-49-	fs := newFlagsFor()
+internal/image/archive.go-50-	fs.Str("o,output", &output)
+internal/image/archive.go-51-	args, err := fs.Parse(rest, "usage: koto save IMAGE [-o FILE]")
+internal/image/archive.go-52-	if err != nil {
+internal/image/archive.go-53-		return err
+internal/image/archive.go-54-	}
+internal/image/archive.go-55-	if len(args) != 1 {
+internal/image/archive.go-56-		return errs.Fail(errs.ExitUsage, "usage: koto save IMAGE [-o FILE]")
+internal/image/archive.go-57-	}
+internal/image/archive.go-58-	img, err := ResolveImage(args[0])
+internal/image/archive.go-59-	if err != nil {
+internal/image/archive.go-60-		return err
+internal/image/archive.go-61-	}
+internal/image/archive.go-62-	if output == "" {
+internal/image/archive.go-63-		output = img.Name + "-" + img.Tag + ".tar"
+internal/image/archive.go-64-	}
+internal/image/archive.go-65-	return ExportImageArchive(img, output)
+internal/image/archive.go-66-}
+internal/image/archive.go-67-
+internal/image/archive.go-68-// LoadCmd implements koto load FILE.
+internal/image/archive.go:69:func LoadCmd(rest []string) error {
+internal/image/archive.go-70-	if len(rest) != 1 {
+internal/image/archive.go-71-		return errs.Fail(errs.ExitUsage, "usage: koto load FILE")
+internal/image/archive.go-72-	}
+internal/image/archive.go-73-	f, err := os.Open(rest[0])
+internal/image/archive.go-74-	if err != nil {
+internal/image/archive.go-75-		return errs.Fail(errs.ExitFailed, "load: %v", err)
+internal/image/archive.go-76-	}
+internal/image/archive.go-77-	defer f.Close()
+internal/image/archive.go-78-	tmp := state.StatePath("tmp", "image-load-"+util.RandSuffix(8))
+internal/image/archive.go-79-	if err := os.MkdirAll(tmp, 0o700); err != nil {
+internal/image/archive.go-80-		return errs.Fail(errs.ExitFailed, "%v", err)
+internal/image/archive.go-81-	}
+internal/image/archive.go-82-	defer os.RemoveAll(tmp)
+internal/image/archive.go-83-	if err := util.ExtractTar(f, tmp); err != nil {
+internal/image/archive.go-84-		return errs.Fail(errs.ExitFailed, "load: %v", err)
+internal/image/archive.go-85-	}
+internal/image/archive.go-86-	var img Image
+internal/image/archive.go-87-	if err := util.ReadJSON(filepath.Join(tmp, "image.json"), &img); err != nil {
+internal/image/archive.go-88-		return errs.Fail(errs.ExitFailed, "load: archive has no image.json")
+internal/image/archive.go-89-	}
+internal/image/archive.go-90-	if _, err := LoadImage(img.Ref()); err == nil {
+internal/image/archive.go-91-		return errs.Fail(errs.ExitFailed, "image %s already exists", img.Ref().String())
+internal/image/archive.go-92-	}
+internal/image/archive.go-93-	_ = os.MkdirAll(img.Dir(), 0o700)
+internal/image/archive.go-94-	if err := util.CopyTree(tmp, img.Dir()); err != nil {
+internal/image/archive.go-95-		return errs.Fail(errs.ExitFailed, "load: %v", err)
+internal/image/archive.go-96-	}
+internal/image/archive.go-97-	if err := SaveImage(&img); err != nil {
+internal/image/archive.go-98-		return errs.Fail(errs.ExitFailed, "load: %v", err)
+internal/image/archive.go-99-	}
+internal/image/archive.go-100-	util.Outf("%s", img.Ref().String())
+internal/image/archive.go-101-	return nil
+internal/image/archive.go-102-}
+
+========== 6. EXISTING IMAGE DIFF TESTS ==========
+internal/image/group.go:56:			return errs.Fail(errs.ExitUsage, "usage: koto image diff IMAGE-A IMAGE-B")
+internal/image/group.go:66:		util.Outf("%s -> %s: %s", a.Ref().String(), b.Ref().String(), util.HumanSize(b.Size-a.Size))
+
+========== END ==========

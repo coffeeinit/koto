@@ -12,7 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/coffeeinit/koto/internal/state"
 )
 
 func makeGzipTar(t *testing.T, entries map[string]string) []byte {
@@ -152,3 +155,93 @@ func TestPushOCINative(t *testing.T) {
 	}
 }
 
+func TestBasicAuthAndSavedHTTPRegistryRoundTrip(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	if err := state.EnsureHome(); err != nil {
+		t.Fatalf("EnsureHome: %v", err)
+	}
+
+	var mu sync.Mutex
+	blobs := map[string][]byte{}
+	manifests := map[string][]byte{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "koto" || p != "secret-pass" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="koto-registry"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/team/app/blobs/uploads/":
+			w.Header().Set("Location", "/v2/team/app/blobs/uploads/u-1")
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/blobs/uploads/u-1":
+			dg := r.URL.Query().Get("digest")
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			blobs[dg] = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/manifests/v1":
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			manifests["v1"] = buf.Bytes()
+			w.WriteHeader(http.StatusCreated)
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/team/app/manifests/v1":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(manifests["v1"])
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/team/app/blobs/"):
+			dg := strings.TrimPrefix(r.URL.Path, "/v2/team/app/blobs/")
+			_, _ = w.Write(blobs[dg])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Save registry explicitly as http:// without KOTO_INSECURE_REGISTRY set
+	host := strings.TrimPrefix(srv.URL, "http://")
+	if err := saveRegistries(map[string]RegistryEntry{"local": {Name: "local", URL: srv.URL}}); err != nil {
+		t.Fatalf("saveRegistries: %v", err)
+	}
+	if base, _ := registryBaseURL(ImageRef{Registry: host, Repo: "team/app"}); base != srv.URL {
+		t.Fatalf("expected registryBaseURL=%q, got %q", srv.URL, base)
+	}
+	if err := state.SaveTokens(map[string]state.RegistryToken{
+		host: {Username: "koto", Token: "secret-pass"},
+	}); err != nil {
+		t.Fatalf("SaveTokens: %v", err)
+	}
+
+	rootfsPayload := []byte("ext4-fake-image-bytes")
+	sum := sha256.Sum256(rootfsPayload)
+	imgJSON, _ := json.Marshal(Image{
+		Name:         "team/app",
+		Tag:          "v1",
+		Digest:       "sha256:" + hex.EncodeToString(sum[:]),
+		RootfsFormat: "ext4",
+	})
+	layer := makeGzipTar(t, map[string]string{
+		"image.json":  string(imgJSON),
+		"rootfs.ext4": string(rootfsPayload),
+	})
+	ref := ImageRef{Registry: host, Repo: "team/app", Tag: "v1"}
+
+	if _, err := PushOCINative(ref, layer, imgJSON, "team/app:v1"); err != nil {
+		t.Fatalf("PushOCINative with BasicAuth: %v", err)
+	}
+
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	if err := PullOCINative(ref, bundle); err != nil {
+		t.Fatalf("PullOCINative with BasicAuth: %v", err)
+	}
+	img, err := imageFromBundle(ref, bundle)
+	if err != nil {
+		t.Fatalf("imageFromBundle ext4: %v", err)
+	}
+	if img.RootfsFormat != "ext4" || img.Digest != "sha256:"+hex.EncodeToString(sum[:]) {
+		t.Fatalf("unexpected ext4 image restored from bundle: %+v", img)
+	}
+}

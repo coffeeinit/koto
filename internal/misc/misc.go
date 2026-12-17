@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/yourorg/koto/internal/config"
-	"github.com/yourorg/koto/internal/errs"
-	"github.com/yourorg/koto/internal/image"
-	"github.com/yourorg/koto/internal/state"
-	"github.com/yourorg/koto/internal/util"
+	"github.com/coffeeinit/koto/internal/config"
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // InitCmd implements koto init [--simple|--full|--compose]. It writes a starter koto.yml.
@@ -137,11 +137,60 @@ func CompletionCmd(rest []string) error {
 	shell := "bash"
 	if len(rest) == 1 {
 		shell = rest[0]
-	}
-	if shell != "bash" && shell != "zsh" && shell != "fish" {
+	} else if len(rest) > 1 {
 		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
 	}
-	fmt.Printf("# koto %s completion\ncomplete -c koto\n", shell)
+	const cmds = "run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
+	switch shell {
+	case "bash":
+		fmt.Printf(`# koto v1.0.0 bash completion
+_koto_completions() {
+  local cur prev
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  if [[ ${COMP_CWORD} -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "%s" -- "${cur}") )
+    return 0
+  fi
+  case "${COMP_WORDS[1]}" in
+    image) COMPREPLY=( $(compgen -W "build ls inspect verify convert prune history diff export import save load mount unmount tag rm pull push" -- "${cur}") ) ;;
+    volume) COMPREPLY=( $(compgen -W "create ls inspect attach detach resize clone check format backup restore snapshot rm" -- "${cur}") ) ;;
+    network) COMPREPLY=( $(compgen -W "create ls inspect connect disconnect update policy dns route prune rm ip nat firewall" -- "${cur}") ) ;;
+    jailer) COMPREPLY=( $(compgen -W "status verify config cgroups limits netns inspect logs cleanup start stop" -- "${cur}") ) ;;
+    security) COMPREPLY=( $(compgen -W "check profile" -- "${cur}") ) ;;
+    cpu-template) COMPREPLY=( $(compgen -W "list show init validate" -- "${cur}") ) ;;
+    snapshot) COMPREPLY=( $(compgen -W "create ls inspect restore export import prune rm" -- "${cur}") ) ;;
+    registry) COMPREPLY=( $(compgen -W "ls add inspect login logout rm search" -- "${cur}") ) ;;
+    kernel) COMPREPLY=( $(compgen -W "ls install inspect verify use remove" -- "${cur}") ) ;;
+    build) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --strip --label --no-cache" -- "${cur}") ) ;;
+    convert) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --size --comp --source-format --kernel --strip --label" -- "${cur}") ) ;;
+    run|create) COMPREPLY=( $(compgen -W "-d --name -f --file --pull --cpus --memory --cpu-template --cpu-config -p -v --tmpfs --network --dns --egress --egress-allow --egress-deny --inbound-allow --allow-localhost --jailer --seccomp --seccomp-filter -e -w -u --rm" -- "${cur}") ) ;;
+  esac
+}
+complete -F _koto_completions koto
+`, cmds)
+	case "zsh":
+		fmt.Printf(`#compdef koto
+# koto v1.0.0 zsh completion
+_koto() {
+  local -a subcmds
+  subcmds=(%s)
+  if (( CURRENT == 2 )); then
+    _describe 'command' subcmds
+  else
+    _files
+  fi
+}
+compdef _koto koto
+`, cmds)
+	case "fish":
+		fmt.Printf("# koto v1.0.0 fish completion\ncomplete -c koto -f\n")
+		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "pull", "push", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "registry", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
+			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
+		}
+	default:
+		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
+	}
 	return nil
 }
 
