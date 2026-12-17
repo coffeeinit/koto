@@ -1,2 +1,0 @@
-VM                                 LABEL        TYPE   IMAGE                   SIZE      CREATED
-koto-qa-20261217-110422-snapshot   release-qa   Full   docker.io/alpine:3.20   256.0MB   0 seconds ago

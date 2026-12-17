@@ -1,2 +1,0 @@
-STEP   COMMAND                                 SIZE
-0      pull docker.io/alpine:3.20 (squashfs)   4.1MB

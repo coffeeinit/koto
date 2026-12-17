@@ -1,2 +1,0 @@
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.Version=1.0.0 -X main.BuildTime=2026-12-17T05:34:22Z" -o bin/koto .
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/koto-init ./guest
