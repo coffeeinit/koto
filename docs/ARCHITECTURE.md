@@ -30,3 +30,17 @@ Koto is a minimalist, single-binary microVM orchestrator written in pure Go with
 - `internal/image/` — `koto.yml` parser/validator, rootfs builder, OCI Distribution v2 client, OCI/Docker converter, and GitHub context fetcher
 - `internal/volume/` — `ext4`, `squashfs`, and `raw` block volumes with `--seed` & `--label` support
 - `../koto-registry/` — Companion OCI Distribution v2 server with pluggable `engine.StorageEngine` interface over an embedded WAL/CAS store
+
+## Roadmap: Web UI and node/cluster (owner direction, 2026-12-18)
+
+- **v1:** single-host CLI talking directly to per-VM Firecracker
+  `api.sock` Unix sockets (`internal/fc/client.go`); no HTTP
+  daemon/server, no remote API. `api.sock` stays local-only.
+- **Future Web UI (koto-central):** backend co-located on the
+  host, driving koto through the CLI JSON contract / internal
+  library packages (see `docs/UI-READINESS.md`). The UI is the
+  only remote surface and owns auth; `api.sock` is never exposed.
+- **v1.1:** node/cluster features, only after v1 is stable,
+  public, and user fixes are in — revising the earlier v2-only
+  placement of cluster work. Further features follow
+  incrementally. Not implemented in v1.

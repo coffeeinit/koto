@@ -67,3 +67,23 @@ is proven on a KVM host and the owner decides.
   add them with the command, using `cli.ListFlags`/`RenderRows`.
 - No auth/multi-user in CLI; koto-central owns users/sessions and
   must run the CLI as a privileged service account only.
+
+## Architecture and roadmap (owner direction, 2026-12-18)
+
+- **v1 (now): single-host CLI, local socket only.** The CLI talks
+  directly to each VM's Firecracker `api.sock` Unix socket via
+  `internal/fc/client.go`. There is no HTTP daemon/server in the
+  codebase and no remote API. `api.sock` is a local-only control
+  surface and must never be exposed remotely.
+- **Future Web UI (koto-central):** the backend runs on the same
+  host as koto/Firecracker and talks to koto via the CLI JSON
+  contract above (or, later, the internal library packages). It
+  never proxies `api.sock` to the network. The Web UI is the only
+  remote surface, so authentication/authorisation live there.
+- **v1.1: node/cluster, after v1 is stable.** Cluster features
+  come only after v1 is stable, public, and user-reported issues
+  are fixed. This revises the earlier placement of cluster work
+  as v2-only (see `docs/koto-cli-kubernetes-v2-release.md`):
+  node/cluster is now the first post-v1 step (v1.1), with further
+  features added incrementally afterwards. Roadmap only — no
+  cluster code is implemented in v1.
