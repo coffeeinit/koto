@@ -116,7 +116,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --cgroup-cpu / --cgroup-mem Cgroup v2 CPU quota (us) and memory limit
   --seccomp MODE              advanced (default) | basic | off | FILE
   --seccomp-filter FILE       Custom Firecracker seccomp JSON or BPF filter
-  --balloon MiB               Enable virtio-balloon target memory
+  --balloon MiB [--balloon-stats-interval S]  virtio-balloon (stats on, 1s default)
   --mem-hotplug MiB           Enable virtio-mem hotplug max size
   --entropy                   Enable virtio-rng entropy device
   --mmds                      Enable MMDS metadata service (V2)

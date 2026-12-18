@@ -95,6 +95,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Bool("entropy", &entropy)
 	fs.Bool("mmds", &mmds)
 	fs.Str("balloon", &balloonStr)
+	var balloonStatsInterval int
+	fs.Int("balloon-stats-interval", &balloonStatsInterval)
 	fs.Str("mem-hotplug", &memHotplugStr)
 
 	// Security & Isolation flags (CLI parity when no koto.yml is referenced)
@@ -706,7 +708,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if targetMiB > memMiB {
 			return errs.Fail(errs.ExitUsage, "invalid --balloon %q (larger than --memory %dMiB)", balloonStr, memMiB)
 		}
-		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true}
+		interval := balloonStatsInterval
+		if interval == 0 {
+			interval = 1 // stats on by default so vm balloon stats works
+		}
+		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true, StatsPollingIntervalS: interval}
 	}
 	var hotplugCfg *MemoryHotplugConfig
 	if memHotplugStr != "" {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
@@ -116,7 +117,7 @@ func downloadComposer(dst string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if hex.EncodeToString(h.Sum(nil)) != composerSHA256 {
+	if hex.EncodeToString(h.Sum(nil)) != strings.TrimPrefix(composerSHA256, "sha256:") {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("sha256 mismatch during download")
 	}

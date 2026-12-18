@@ -179,7 +179,8 @@ run volume-create ok "$KOTO" volume create "$VOL"
 run volume-ls ok "$KOTO" volume ls
 run volume-inspect ok "$KOTO" volume inspect "$VOL"
 run volume-rm ok "$KOTO" volume rm -f "$VOL"
-run network-create ok "$KOTO" network create "$NET" --subnet 10.99.0.0/24
+NETSUB="10.$((SUFFIX % 150 + 60)).0.0/24"
+run network-create ok "$KOTO" network create "$NET" --subnet "$NETSUB"
 run network-ls ok "$KOTO" network ls
 run network-inspect ok "$KOTO" network inspect "$NET"
 run network-rm ok "$KOTO" network rm -f "$NET"
@@ -222,12 +223,12 @@ db_read() { case "$1" in
   mariadb) echo "mariadb -uroot -pkototest -N -e 'select v from koto.t'";;
   sqlite) echo "python3 -c \"import sqlite3; print(sqlite3.connect('/data/koto.db').execute('select v from t').fetchone()[0])\"";;
 esac; }
-db_ready() { # db vm
-  local i
+db_ready() { # db vm - 3 consecutive pings (postgres temp init server race)
+  local i ok=0
   for i in $(seq 1 90); do
     if timeout 15 "$KOTO" exec "$2" /bin/sh -c "$(db_ping "$1")" >>"$REPORT" 2>&1; then
-      log "db $1 ready on $2 (try $i)"; return 0
-    fi
+      ok=$((ok+1)); [ "$ok" -ge 3 ] && { log "db $1 ready on $2 (try $i)"; return 0; }
+    else ok=0; fi
     sleep 2
   done
   log "db $1 NOT ready on $2"; "$KOTO" logs "$2" >>"$REPORT" 2>&1 || true; return 1
@@ -258,7 +259,7 @@ db_case() { # db mode squash_image ext4_image datadir
   timeout 180 "$KOTO" run -d --name "$vm" --memory 512MiB "${envargs[@]}" "${volargs[@]}" "$img" "${cmdargs[@]}" >>"$REPORT" 2>&1 || return 1
   wait_running "$vm" || return 1
   db_ready "$db" "$vm" || return 1
-  timeout 60 "$KOTO" exec "$vm" /bin/sh -c "$(db_write "$db" "$tok")" >>"$REPORT" 2>&1 || { log "db write failed"; return 1; }
+  local wi; for wi in $(seq 1 15); do timeout 60 "$KOTO" exec "$vm" /bin/sh -c "$(db_write "$db" "$tok")" >>"$REPORT" 2>&1 && break; [ "$wi" = 15 ] && { log "db write failed"; return 1; }; sleep 2; done
   db_expect "$db" "$vm" "$tok" present "after-write" || return 1
   timeout 180 "$KOTO" vm restart "$vm" >>"$REPORT" 2>&1 || return 1
   wait_running "$vm" || return 1
@@ -433,9 +434,9 @@ run cli-volume-backup ok --timeout 120 "$KOTO" volume backup "koto-test-covvol-$
 run cli-volume-restore ok --timeout 120 "$KOTO" volume restore "koto-test-covvol3-$SUFFIX" -f "$WORK/vol-backup.gz"
 run cli-volume-rm2 ok "$KOTO" volume rm -f "koto-test-covvol-$SUFFIX" "koto-test-covvol2-$SUFFIX" "koto-test-covvol3-$SUFFIX"
 run cli-network-policy-ls ok "$KOTO" network policy ls
-run cli-network-create2 ok "$KOTO" network create "koto-test-covnet-$SUFFIX" --subnet 10.98.0.0/24
+run cli-network-create2 ok "$KOTO" network create "koto-test-covnet-$SUFFIX" --subnet "10.$((SUFFIX % 40 + 210)).0.0/24"
 run cli-network-ip-ls ok "$KOTO" network ip ls "koto-test-covnet-$SUFFIX"
-run cli-network-update ok "$KOTO" network update "koto-test-covnet-$SUFFIX" --subnet 10.98.0.0/24
+run cli-network-update ok "$KOTO" network update "koto-test-covnet-$SUFFIX" --subnet "10.$((SUFFIX % 40 + 210)).0.0/24"
 run cli-network-rm2 ok "$KOTO" network rm -f "koto-test-covnet-$SUFFIX"
 run cli-compose-config ok "$KOTO" compose -f "$WORK/compose/compose.yml" config
 run cli-snapshot-ls2 ok "$KOTO" snapshot ls
@@ -450,6 +451,7 @@ if [ -e /dev/kvm ]; then
   run cli-vm-ip ok "$KOTO" vm ip "$COV"
   run cli-vm-env ok "$KOTO" vm env ls "$COV"
   run cli-vm-diff ok "$KOTO" vm diff "$COV"
+  run cli-vm-health-check-set ok "$KOTO" vm health-check set "$COV" "true"
   run cli-vm-health ok "$KOTO" vm health "$COV"
   echo "cp-payload-$SUFFIX" >"$WORK/cp.txt"
   run cli-cp-in ok "$KOTO" cp "$WORK/cp.txt" "$COV:/tmp/cp.txt"
@@ -457,15 +459,15 @@ if [ -e /dev/kvm ]; then
   run cli-cp-verify ok sh -c "grep -q cp-payload-$SUFFIX $WORK/cp-out.txt"
   run cli-port-ls ok "$KOTO" port ls "$COV"
   run cli-vm-commit ok --timeout 300 "$KOTO" vm commit "$COV" "koto-test-commit-$SUFFIX:latest"
-  run cli-vm-export ok --timeout 300 "$KOTO" vm export "$COV" -o "$WORK/cov-vm.tar"
   run cli-pause ok --timeout 60 "$KOTO" pause "$COV"
   run cli-unpause ok --timeout 60 "$KOTO" unpause "$COV"
+  run cli-stop ok --timeout 120 "$KOTO" stop "$COV"
+  run cli-wait ok --timeout 60 "$KOTO" wait "$COV"
+  run cli-vm-export ok --timeout 300 "$KOTO" vm export "$COV" -o "$WORK/cov-vm.tar"
   run cli-rename ok "$KOTO" rename "$COV" "$COV2"
-  run cli-cov-exec-after-rename ok exec_retry "$COV2" /bin/sh -c 'echo renamed-ok'
-  run cli-stop ok --timeout 120 "$KOTO" stop "$COV2"
-  run cli-wait ok --timeout 60 "$KOTO" wait "$COV2"
   run cli-update ok "$KOTO" update "$COV2" --cpus 1 --memory 256
   run cli-start ok --timeout 120 "$KOTO" start "$COV2"
+  run cli-cov-exec-after-rename ok exec_retry "$COV2" /bin/sh -c 'echo renamed-ok'
   run cli-cov-wait2 ok wait_running "$COV2"
   run cli-restart ok --timeout 180 "$KOTO" restart "$COV2"
   run cli-cov-wait3 ok wait_running "$COV2"
