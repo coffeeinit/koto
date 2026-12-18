@@ -960,7 +960,7 @@ func DriveCmd(rest []string) error {
 			return errs.NotFound("drive", driveID)
 		}
 		val := ""
-		if len(sub) >= 3 && !strings.HasPrefix(sub[2], "-") {
+		if len(sub) >= 3 {
 			val = sub[2]
 		}
 		switch verb {
@@ -968,7 +968,9 @@ func DriveCmd(rest []string) error {
 			var p string
 			fs := cli.NewFlags()
 			fs.Str("path", &p)
-			_, _ = fs.Parse(sub[2:], "")
+			if _, perr := fs.Parse(sub[2:], ""); perr != nil {
+				return perr
+			}
 			if p != "" {
 				val = p
 			}
@@ -1050,7 +1052,27 @@ func DriveCmd(rest []string) error {
 		}
 		for i, m := range v.Mounts {
 			if sub[1] == m.DriveID || sub[1] == m.Volume || sub[1] == strconv.Itoa(i+1) {
-				return cli.InspectObjects([]any{m}, "")
+				if len(sub) <= 2 {
+					return cli.InspectObjects([]any{m}, "")
+				}
+				var phys, align, minIO, optIO int
+				fs := cli.NewFlags()
+				fs.Int("physical-block-exp", &phys)
+				fs.Int("alignment-offset", &align)
+				fs.Int("min-io-size", &minIO)
+				fs.Int("opt-io-size", &optIO)
+				if _, perr := fs.Parse(sub[2:], cli.UsageVmDriveTopology); perr != nil {
+					return perr
+				}
+				if phys < 0 || align < 0 || minIO < 0 || optIO < 0 {
+					return errs.Fail(errs.ExitUsage, "topology values must be >= 0")
+				}
+				v.Mounts[i].Topology = &fc.DriveTopology{PhysicalBlockExp: phys, AlignmentOffset: align, MinIOSize: minIO, OptIOSize: optIO}
+				if err := saveOrFail(v); err != nil {
+					return err
+				}
+				util.Outf("%s %s topology set (applies at next start)", v.Name, sub[1])
+				return nil
 			}
 		}
 		return errs.NotFound("drive", sub[1])

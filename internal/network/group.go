@@ -1,6 +1,7 @@
 package network
 
 import (
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -120,6 +121,24 @@ func createNetwork(args []string) error {
 	}
 	if bridge == "" {
 		bridge = bridgeNameFor(name)
+	}
+	if gw := net.ParseIP(gateway); gw == nil {
+		return errs.Fail(errs.ExitUsage, "invalid --gateway %q", gateway)
+	} else if _, ipnet, perr := net.ParseCIDR(normal); perr != nil || !ipnet.Contains(gw) {
+		return errs.Fail(errs.ExitUsage, "gateway %s is not inside subnet %s", gateway, normal)
+	}
+	if mtu != 0 && (mtu < 68 || mtu > 65535) {
+		return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535)", mtu)
+	}
+	for _, d := range dns {
+		if net.ParseIP(d) == nil {
+			return errs.Fail(errs.ExitUsage, "invalid --dns %q", d)
+		}
+	}
+	for _, other := range List() {
+		if other.Name != name && subnetsOverlap(normal, other.Subnet) {
+			return errs.Fail(errs.ExitFailed, "subnet %s overlaps network %s (%s)", normal, other.Name, other.Subnet)
+		}
 	}
 	n := &Network{
 		Name:             name,
@@ -429,4 +448,13 @@ func dnsCmd(args []string, h Hooks) error {
 		}
 	}
 	return nil
+}
+
+func subnetsOverlap(a, b string) bool {
+	_, na, err1 := net.ParseCIDR(a)
+	_, nb, err2 := net.ParseCIDR(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return na.Contains(nb.IP) || nb.Contains(na.IP)
 }

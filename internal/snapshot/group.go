@@ -36,7 +36,7 @@ func Group(rest []string, h Hooks) error {
 		}
 		return importArchive(args[0], h)
 	case "prune":
-		return prune(h)
+		return prune(args, h)
 	case "ls":
 		return ls(args, h)
 	case "restore":
@@ -317,17 +317,49 @@ func removeSnap(args []string) error {
 	return nil
 }
 
-func prune(h Hooks) error {
+func prune(args []string, h Hooks) error {
+	force := false
+	var filter string
+	for _, a := range args {
+		switch a {
+		case "-f", "--force":
+			force = true
+		default:
+			if filter != "" {
+				return errs.Fail(errs.ExitUsage, cli.UsageSnapshotPrune)
+			}
+			filter = a
+		}
+	}
+	if !force {
+		return errs.Fail(errs.ExitUsage, "snapshot prune deletes snapshots permanently; pass -f to confirm (optionally: koto snapshot prune -f VM)")
+	}
 	count := 0
+	var freed int64
 	for _, vmName := range h.names() {
+		if filter != "" && vmName != filter {
+			continue
+		}
 		dir := filepath.Join(vmDir(vmName), "snapshots")
-		entries, _ := os.ReadDir(dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			p := filepath.Join(dir, e.Name())
+			_ = filepath.Walk(p, func(_ string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					freed += info.Size()
+				}
+				return nil
+			})
+			if err := os.RemoveAll(p); err != nil {
+				return errs.Fail(errs.ExitFailed, "prune %s: %v", p, err)
+			}
 			count++
 		}
 	}
-	util.Outf("removed %d snapshots", count)
+	util.Outf("removed %d snapshots (%s reclaimed)", count, util.HumanSize(freed))
 	return nil
 }
 

@@ -92,7 +92,16 @@ func RegistryGroup(rest []string) error {
 		if len(args) != 2 {
 			return errs.Fail(errs.ExitUsage, cli.UsageRegistryAdd)
 		}
+		if err := util.ValidName("registry", args[0]); err != nil {
+			return err
+		}
+		if !strings.Contains(args[1], ".") && !strings.Contains(args[1], ":") && !strings.Contains(args[1], "localhost") {
+			return errs.Fail(errs.ExitUsage, "invalid registry URL %q (want host[:port] or https://host)", args[1])
+		}
 		regs := loadRegistries()
+		if _, exists := regs[args[0]]; exists {
+			return errs.Fail(errs.ExitFailed, "registry %q already exists; rm it first to replace", args[0])
+		}
 		regs[args[0]] = RegistryEntry{Name: args[0], URL: args[1]}
 		if err := saveRegistries(regs); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
@@ -113,7 +122,7 @@ func RegistryGroup(rest []string) error {
 		for _, name := range args {
 			if e, ok := regs[name]; ok {
 				objs = append(objs, e)
-			} else if cfg.Registry != "" {
+			} else if name == "default" && cfg.Registry != "" {
 				objs = append(objs, RegistryEntry{Name: name, URL: cfg.Registry})
 			} else {
 				return errs.NotFound("registry", name)

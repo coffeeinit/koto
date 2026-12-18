@@ -36,11 +36,16 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 	if err := vm.Save(v); err != nil {
 		return err
 	}
-	sig := img.Config.StopSignal
+	sig := v.StopSignal
+	if sig == "" {
+		sig = img.Config.StopSignal
+	}
 	if sig == "" {
 		sig = "SIGTERM"
 	}
-	_ = guestSignal(v, sig)
+	if err := guestSignal(v, sig); err != nil {
+		util.Logf("warn  stop %s: guest signal %s failed (%v); waiting then killing", v.Name, sig, err)
+	}
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	for time.Now().Before(deadline) {
 		v, err = vm.Load(v.Name)
@@ -211,13 +216,26 @@ func CmdKill(rest []string) error {
 		if v.State != "running" && v.State != "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is not running", name)
 		}
+		if !validSignal(sig) {
+			return errs.Fail(errs.ExitUsage, "invalid signal %q (e.g. KILL, TERM, SIGTERM, 9)", sig)
+		}
 		v.StopRequested = true
-		_ = vm.Save(v)
+		if err := vm.Save(v); err != nil {
+			return err
+		}
 		if v.State == "paused" {
 			_ = fc.NewClient(vm.APIPath(name)).SetState("Resumed")
 		}
-		if err := guestSignal(v, sig); err != nil {
+		// kill (default KILL) must stop the Firecracker process, not
+		// just signal the guest workload. Explicit non-KILL signals
+		// are delivered to the workload only.
+		if sig == "KILL" || sig == "SIGKILL" || sig == "9" {
 			KillProcess(v)
+			if err := WaitVMState(name, "exited", 10*time.Second); err != nil {
+				return err
+			}
+		} else if err := guestSignal(v, sig); err != nil {
+			return err
 		}
 		state.EmitEvent("vm", name, "kill", sig)
 		util.Outf("%s", name)
@@ -300,3 +318,18 @@ func CmdWait(rest []string) error {
 
 // Unused helper kept so fmt stays referenced when messages are trimmed later.
 var _ = fmt.Sprint
+
+func validSignal(sig string) bool {
+	s := sig
+	if len(s) > 3 && s[:3] == "SIG" {
+		s = s[3:]
+	}
+	switch s {
+	case "HUP", "INT", "QUIT", "TERM", "KILL", "USR1", "USR2", "PIPE", "ALRM", "CONT", "STOP":
+		return true
+	}
+	if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
+		return true
+	}
+	return false
+}

@@ -262,11 +262,29 @@ func Group(rest []string, h Hooks) error {
 		fmt.Print(string(data))
 		return nil
 	case "cleanup":
-		if len(args) != 1 {
+		force := false
+		var names []string
+		for _, a := range args {
+			if a == "-f" || a == "--force" {
+				force = true
+			} else {
+				names = append(names, a)
+			}
+		}
+		if len(names) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageJailerCleanup)
 		}
+		args = names
 		if err := ensureVMExists(h, args[0]); err != nil {
 			return err
+		}
+		if !force {
+			if data, rerr := os.ReadFile(state.StatePath("vms", args[0], "vm.json")); rerr == nil {
+				if strings.Contains(string(data), `"State": "running"`) || strings.Contains(string(data), `"State":"running"`) ||
+					strings.Contains(string(data), `"State": "paused"`) || strings.Contains(string(data), `"State":"paused"`) {
+					return errs.Fail(errs.ExitFailed, "vm %s is running/paused; stop it first or pass --force", args[0])
+				}
+			}
 		}
 		s, err := LoadSpec(args[0])
 		if err != nil {

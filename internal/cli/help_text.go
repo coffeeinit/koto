@@ -545,6 +545,7 @@ to clear it.
 	UsageSnapshotLs                     = "usage: koto snapshot ls [NAME]\n"
 	UsageSnapshotRestore                = "usage: koto snapshot restore <NAME --label L|VM/LABEL>"
 	UsageSnapshotRestore3492            = "usage: koto snapshot restore NAME --label L [--mem-backend File|Uffd|SharedMemfd] [--clock-realtime] [--huge-pages Snapshot|None|Transparent|2M] [--track-dirty-pages] [--drive-override ID=PATH] [--pmem-override ID=PATH] [--network-override ID=DEV] [--vsock-override UDS]\n"
+	UsageSnapshotPrune                  = "usage: koto snapshot prune [-f] [VM]"
 	UsageSnapshotRm                     = "usage: koto snapshot rm NAME --label L [-f]\n"
 	UsageSnapshotRm5E9D                 = "usage: koto snapshot rm NAME --label L"
 	UsageStart                          = "usage: koto start NAME..."

@@ -133,6 +133,9 @@ func tapBridgeCmd(verb string, rest []string) error {
 				return errs.Fail(errs.ExitFailed, "%s is used by network %s", name, n.Name)
 			}
 		}
+		if !isTapOrBridge(name) {
+			return errs.Fail(errs.ExitUsage, "refusing to delete %s: not a tap or bridge interface", name)
+		}
 		if err := util.RequireRoot("network " + verb + " rm"); err != nil {
 			return err
 		}
@@ -240,4 +243,16 @@ func routeCmd(rest []string) error {
 		return util.RunTool("ip", append([]string{"route", verb}, rest[1:]...)...)
 	}
 	return errs.Fail(errs.ExitUsage, cli.UsageNetworkRouteCa10)
+}
+
+// isTapOrBridge checks sysfs: bridges have /sys/class/net/<n>/bridge,
+// taps have tun_flags. Physical NICs (eth0) have neither.
+func isTapOrBridge(name string) bool {
+	if _, err := os.Stat("/sys/class/net/" + name + "/bridge"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/sys/class/net/" + name + "/tun_flags"); err == nil {
+		return true
+	}
+	return false
 }

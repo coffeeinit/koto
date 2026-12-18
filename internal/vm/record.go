@@ -23,23 +23,24 @@ import (
 
 // VMMount is one volume or host folder attached to a VM.
 type VMMount struct {
-	DriveID     string          `json:"DriveID,omitempty"`
-	Volume      string          `json:"Volume,omitempty"`   // koto volume name
-	HostPath    string          `json:"HostPath,omitempty"` // host folder, packed at start
-	PathOnHost  string          `json:"PathOnHost,omitempty"`
-	Dest        string          `json:"Dest"`
-	FSType      string          `json:"FSType,omitempty"` // ext4 | squashfs | raw
-	RO          bool            `json:"RO,omitempty"`
-	IOEngine    string          `json:"IOEngine,omitempty"`
-	CacheType   string          `json:"CacheType,omitempty"`
-	NumQueues   int             `json:"NumQueues,omitempty"`
-	BlkSize     int             `json:"BlkSize,omitempty"`
-	Discard     bool            `json:"Discard,omitempty"`
-	ImageFormat string          `json:"ImageFormat,omitempty"`
-	DmbSizeMiB  int             `json:"DmbSizeMiB,omitempty"`
-	PartUUID    string          `json:"PartUUID,omitempty"`
-	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
-	IsRoot      bool            `json:"IsRoot,omitempty"`
+	DriveID     string            `json:"DriveID,omitempty"`
+	Volume      string            `json:"Volume,omitempty"`   // koto volume name
+	HostPath    string            `json:"HostPath,omitempty"` // host folder, packed at start
+	PathOnHost  string            `json:"PathOnHost,omitempty"`
+	Dest        string            `json:"Dest"`
+	FSType      string            `json:"FSType,omitempty"` // ext4 | squashfs | raw
+	RO          bool              `json:"RO,omitempty"`
+	IOEngine    string            `json:"IOEngine,omitempty"`
+	CacheType   string            `json:"CacheType,omitempty"`
+	NumQueues   int               `json:"NumQueues,omitempty"`
+	BlkSize     int               `json:"BlkSize,omitempty"`
+	Discard     bool              `json:"Discard,omitempty"`
+	ImageFormat string            `json:"ImageFormat,omitempty"`
+	DmbSizeMiB  int               `json:"DmbSizeMiB,omitempty"`
+	PartUUID    string            `json:"PartUUID,omitempty"`
+	RateLimiter *fc.RateLimiter   `json:"RateLimiter,omitempty"`
+	Topology    *fc.DriveTopology `json:"Topology,omitempty"`
+	IsRoot      bool              `json:"IsRoot,omitempty"`
 }
 
 // TmpfsMount is a memory-backed folder inside the guest.
@@ -143,6 +144,9 @@ type KotoVM struct {
 	BootArgs         string                `json:"BootArgs,omitempty"`
 	InitPath         string                `json:"InitPath,omitempty"`
 	VsockPath        string                `json:"VsockPath,omitempty"`
+	VsockCID         int                   `json:"VsockCID,omitempty"`
+	VsockDisabled    bool                  `json:"VsockDisabled,omitempty"`
+	ExtraInterfaces  []VMInterface         `json:"ExtraInterfaces,omitempty"`
 	VsockDmbMiB      int                   `json:"VsockDmbMiB,omitempty"`
 	HealthCheck      string                `json:"HealthCheck,omitempty"`
 	Liveness         string                `json:"Liveness,omitempty"`
@@ -208,6 +212,24 @@ func ConsolePath(name string) string { return filepath.Join(Dir(name), "console.
 
 // APIPath returns the Firecracker API socket path.
 func APIPath(name string) string { return filepath.Join(Dir(name), "api.sock") }
+
+// VMInterface is an extra network interface persisted on the VM record.
+type VMInterface struct {
+	ID         string `json:"ID"`
+	HostDev    string `json:"HostDev"`
+	MAC        string `json:"MAC,omitempty"`
+	MTU        int    `json:"MTU,omitempty"`
+	Queues     int    `json:"Queues,omitempty"`
+	DmbSizeMiB int    `json:"DmbSizeMiB,omitempty"`
+}
+
+// VsockCIDOf returns the guest vsock CID (default 3).
+func VsockCIDOf(v *KotoVM) int {
+	if v.VsockCID >= 3 {
+		return v.VsockCID
+	}
+	return 3
+}
 
 // VsockPathOf returns the vsock socket path of a VM.
 func VsockPathOf(v *KotoVM) string {

@@ -265,6 +265,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 			DmbSizeMiB:  m.DmbSizeMiB,
 			PartUUID:    m.PartUUID,
 			RateLimiter: m.RateLimiter,
+			Topology:    m.Topology,
 		}
 		if m.Volume != "" {
 			if vol, verr := volume.Load(m.Volume); verr == nil {
@@ -713,17 +714,26 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			return err
 		}
 	}
-	vsockUDS := vm.VsockPathOf(v)
-	if chrootMap != nil {
-		vsockUDS = "/run/vsock.sock"
+	for _, e := range v.ExtraInterfaces {
+		if err := client.PutNetworkInterface(fc.NetworkInterface{
+			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, Queues: e.Queues, DmbSizeMiB: e.DmbSizeMiB,
+		}); err != nil {
+			return err
+		}
 	}
-	if err := client.PutVsock(fc.Vsock{
-		VsockID:    "vsock0",
-		GuestCID:   guestCID,
-		UDSPath:    vsockUDS,
-		DmbSizeMiB: v.VsockDmbMiB,
-	}); err != nil {
-		return err
+	if !v.VsockDisabled {
+		vsockUDS := vm.VsockPathOf(v)
+		if chrootMap != nil {
+			vsockUDS = "/run/vsock.sock"
+		}
+		if err := client.PutVsock(fc.Vsock{
+			VsockID:    "vsock0",
+			GuestCID:   vm.VsockCIDOf(v),
+			UDSPath:    vsockUDS,
+			DmbSizeMiB: v.VsockDmbMiB,
+		}); err != nil {
+			return err
+		}
 	}
 	if v.Balloon != nil {
 		if err := client.PutBalloon(fc.Balloon{

@@ -64,10 +64,22 @@ func LogsCmd(rest []string) error {
 	if source == "supervisor" {
 		path = SupLogPath(name)
 	}
-	offset := streamLogTailFiltered(path, tailN, timestamps, grep, since)
+	if since != "" {
+		if _, err := time.Parse(time.RFC3339, since); err != nil {
+			if d, derr := time.ParseDuration(since); derr != nil || d <= 0 {
+				return errs.Fail(errs.ExitUsage, "invalid --since %q (RFC3339 timestamp or duration like 10m)", since)
+			} else {
+				since = time.Now().Add(-d).Format(time.RFC3339)
+			}
+		}
+	}
 	if export != "" {
+		if follow {
+			return errs.Fail(errs.ExitUsage, "--export cannot be combined with --follow")
+		}
 		return exportLog(path, export, grep, since)
 	}
+	offset := streamLogTailFiltered(path, tailN, timestamps, grep, since)
 	if !follow {
 		return nil
 	}
@@ -98,7 +110,9 @@ func LogsCmd(rest []string) error {
 					if i < 0 {
 						break
 					}
-					PrintConsoleLine(buf[:i], timestamps)
+					if line := buf[:i]; (grep == "" || strings.Contains(line, grep)) && (since == "" || len(line) > 20 && line[:20] >= since[:20]) {
+						PrintConsoleLine(line, timestamps)
+					}
 					buf = buf[i+1:]
 				}
 			}

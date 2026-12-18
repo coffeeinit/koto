@@ -57,6 +57,7 @@ type MountInput struct {
 	DmbSizeMiB  int
 	PartUUID    string
 	RateLimiter *fc.RateLimiter
+	Topology    *fc.DriveTopology
 }
 
 // TmpfsInput describes one memory-backed folder.
@@ -167,6 +168,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 			ImageFormat: m.ImageFormat,
 			DmbSizeMiB:  m.DmbSizeMiB,
 			RateLimiter: m.RateLimiter,
+			Topology:    m.Topology,
 		})
 		if m.Dest != "" && fsType != "raw" {
 			gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: ro, FSType: fsType})

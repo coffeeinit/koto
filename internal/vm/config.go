@@ -27,9 +27,10 @@ func InstanceInfoCmd(rest []string) error {
 	}
 	if v.State == "running" || v.State == "paused" {
 		info, err := fc.NewClient(APIPath(v.Name)).GetInstanceInfo()
-		if err == nil {
-			return cli.InspectObjects([]any{info}, "")
+		if err != nil {
+			return err
 		}
+		return cli.InspectObjects([]any{info}, "")
 	}
 	return cli.InspectObjects([]any{fc.InstanceInfo{
 		ID:         v.Name,
@@ -1327,10 +1328,11 @@ func ConfigCmd(rest []string) error {
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		var next KotoVM
-		if err := json.Unmarshal(data, &next); err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+		next, err := decodeVMConfig(data)
+		if err != nil {
+			return err
 		}
+		_ = next
 		util.Outf("valid")
 		return nil
 	}
@@ -1395,13 +1397,27 @@ func ConfigCmd(rest []string) error {
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		var next KotoVM
-		if err := json.Unmarshal(data, &next); err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+		if v.State == "running" || v.State == "paused" {
+			return errs.Fail(errs.ExitFailed, "stop vm %s before applying config", v.Name)
 		}
-		next.Name = v.Name
-		next.State = v.State
-		if err := Save(&next); err != nil {
+		next, err := decodeVMConfig(data)
+		if err != nil {
+			return err
+		}
+		// Preserve identity/runtime fields the file must not wipe.
+		next.Name, next.State = v.Name, v.State
+		next.IP, next.MAC, next.PID, next.FCPID = v.IP, v.MAC, v.PID, v.FCPID
+		next.CreatedAt = v.CreatedAt
+		if len(next.Mounts) == 0 {
+			next.Mounts = v.Mounts
+		}
+		if next.Image == "" {
+			next.Image = v.Image
+		}
+		if next.Network == "" {
+			next.Network = v.Network
+		}
+		if err := Save(next); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		util.Outf("%s", v.Name)
@@ -1428,6 +1444,12 @@ func NetworkInterfaceCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		if rest[3] != "eth0" {
+			return errs.Fail(errs.ExitUsage, "mac set only supports eth0 (got %q); extra interfaces set MAC at add time", rest[3])
+		}
+		if _, err := net.ParseMAC(rest[4]); err != nil {
+			return errs.Fail(errs.ExitUsage, "invalid MAC %q", rest[4])
+		}
 		v.MAC = rest[4]
 		if err := saveOrFail(v); err != nil {
 			return err
@@ -1445,6 +1467,9 @@ func NetworkInterfaceCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		util.Outf("eth0 %s %s", v.MAC, v.IP)
+		for _, e := range v.ExtraInterfaces {
+			util.Outf("%s %s %s", e.ID, e.MAC, e.HostDev)
+		}
 	case "add":
 		var id, hostDev, mac string
 		var mtu, queues, dmb int
@@ -1458,17 +1483,31 @@ func NetworkInterfaceCmd(rest []string) error {
 		if _, err := fs.Parse(rest[2:], cli.UsageVmNetworkInterfaceAdd); err != nil {
 			return err
 		}
-		if id != "" && hostDev != "" && (v.State == "running" || v.State == "paused") {
-			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
-				IfaceID:     id,
-				HostDevName: hostDev,
-				GuestMAC:    mac,
-				MTU:         mtu,
-				Queues:      queues,
-				DmbSizeMiB:  dmb,
-			})
+		if id == "" || hostDev == "" {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceAdd)
 		}
-		util.Outf("%s", v.MAC)
+		if mac != "" {
+			if _, err := net.ParseMAC(mac); err != nil {
+				return errs.Fail(errs.ExitUsage, "invalid --mac %q", mac)
+			}
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.ID == id {
+				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
+			}
+		}
+		if v.State == "running" || v.State == "paused" {
+			if err := fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
+				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
+			}); err != nil {
+				return err
+			}
+		}
+		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb})
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		util.Outf("%s", id)
 	case "rm":
 		var force bool
 		fs := cli.NewFlags()
@@ -1485,6 +1524,16 @@ func NetworkInterfaceCmd(rest []string) error {
 			if err := fc.NewClient(APIPath(v.Name)).DeleteNetworkInterface(ifaceID, force); err != nil {
 				return err
 			}
+		}
+		kept := v.ExtraInterfaces[:0]
+		for _, e := range v.ExtraInterfaces {
+			if e.ID != ifaceID {
+				kept = append(kept, e)
+			}
+		}
+		v.ExtraInterfaces = kept
+		if err := saveOrFail(v); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 	case "mac":
@@ -1556,7 +1605,11 @@ func VsockCmd(rest []string, c Cmds) error {
 	}
 	switch verb {
 	case "ls", "list", "inspect", "show":
-		util.Outf("%d %s", guestCID, VsockPathOf(v))
+		if v.VsockDisabled {
+			util.Outf("disabled")
+		} else {
+			util.Outf("%d %s", VsockCIDOf(v), VsockPathOf(v))
+		}
 	case "set":
 		var uds string
 		var dmb, cid int
@@ -1578,6 +1631,13 @@ func VsockCmd(rest []string, c Cmds) error {
 			return errs.Fail(errs.ExitUsage, "--uds-path must be absolute and at most 100 bytes")
 		}
 		v.VsockPath = uds
+		v.VsockDisabled = false
+		if cid != 0 {
+			if cid < 3 {
+				return errs.Fail(errs.ExitUsage, "invalid --cid %d (minimum 3)", cid)
+			}
+			v.VsockCID = cid
+		}
 		if dmb > 0 {
 			v.VsockDmbMiB = dmb
 		}
@@ -1593,6 +1653,7 @@ func VsockCmd(rest []string, c Cmds) error {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before removing its vsock device", v.Name)
 		}
 		v.VsockPath = ""
+		v.VsockDisabled = true
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -1649,4 +1710,24 @@ func vsockConnect(v *KotoVM, portText string) error {
 		return errs.Fail(errs.ExitFailed, "vsock stream: %v", copyErr)
 	}
 	return nil
+}
+
+// decodeVMConfig strictly decodes + validates a VM config file.
+func decodeVMConfig(data []byte) (*KotoVM, error) {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	var next KotoVM
+	if err := dec.Decode(&next); err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+	}
+	if next.CPUs < 0 || next.CPUs > 64 {
+		return nil, errs.Fail(errs.ExitUsage, "invalid CPUs %d (1..64)", next.CPUs)
+	}
+	if next.MemoryMiB < 0 || (next.MemoryMiB > 0 && next.MemoryMiB < 16) {
+		return nil, errs.Fail(errs.ExitUsage, "invalid MemoryMiB %d (minimum 16)", next.MemoryMiB)
+	}
+	if next.Restart != "" && next.Restart != "no" && next.Restart != "on-failure" && next.Restart != "always" {
+		return nil, errs.Fail(errs.ExitUsage, "invalid Restart %q", next.Restart)
+	}
+	return &next, nil
 }
