@@ -103,6 +103,9 @@ func TestExtractOCITarStickyDir(t *testing.T) {
 	tw := tar.NewWriter(&buf)
 	for _, h := range []*tar.Header{
 		{Name: "tmp/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		{Name: "var/tmp/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		{Name: "root/", Typeflag: tar.TypeDir, Mode: 0o700},
+		{Name: "var/cache/nginx/", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "usr/bin/su", Typeflag: tar.TypeReg, Mode: 0o4755, Size: 2},
 	} {
 		if err := tw.WriteHeader(h); err != nil {

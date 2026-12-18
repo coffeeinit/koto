@@ -188,6 +188,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		DNS:             dnsServers,
 		DisableDNS:      disableDNS,
 		StopSignal:      stopSig,
+		KeepAlive:       !v.AutoRemove,
 		RootfsPath:      img.Rootfs(),
 		RootfsFormat:    img.RootfsFormat,
 		RootReadWrite:   img.RootfsFormat == "ext4",

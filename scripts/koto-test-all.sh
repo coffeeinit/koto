@@ -22,7 +22,7 @@ cleanup() {
   if [ "${KOTO_TEST_KEEP:-0}" != "1" ]; then
     "$KOTO" vm rm -f "$VM" "$VM2" "$VM3" >>"$REPORT" 2>&1 || true
     "$KOTO" volume rm -f "$VOL" >>"$REPORT" 2>&1 || true
-    "$KOTO" network rm "$NET" >>"$REPORT" 2>&1 || true
+    "$KOTO" network rm -f "$NET" >>"$REPORT" 2>&1 || true
   fi
   rm -rf "$WORK"
 }
@@ -33,7 +33,14 @@ run() {
   local t="$TIMEOUT"
   if [ "${1:-}" = "--timeout" ]; then t="$2"; shift 2; fi
   log ""; log "=== TEST $name (timeout ${t}s): $*"
-  timeout "$t" "$@" >>"$REPORT" 2>&1; local rc=$?
+  # timeout(1) cannot exec bash functions (wait_running/exec_retry):
+  # run those in-process; they have their own internal deadlines.
+  local rc
+  if declare -F "$1" >/dev/null; then
+    "$@" >>"$REPORT" 2>&1; rc=$?
+  else
+    timeout "$t" "$@" >>"$REPORT" 2>&1; rc=$?
+  fi
   log "--- exit=$rc (expect $expect)"
   if { [ "$expect" = ok ] && [ $rc -eq 0 ]; } || { [ "$expect" = fail ] && [ $rc -ne 0 ]; }; then
     PASS=$((PASS+1)); RESULTS+=("PASS  $name"); log "PASS $name"
@@ -168,7 +175,7 @@ run volume-rm ok "$KOTO" volume rm -f "$VOL"
 run network-create ok "$KOTO" network create "$NET" --subnet 10.99.0.0/24
 run network-ls ok "$KOTO" network ls
 run network-inspect ok "$KOTO" network inspect "$NET"
-run network-rm ok "$KOTO" network rm "$NET"
+run network-rm ok "$KOTO" network rm -f "$NET"
 
 section "Compose"
 mkdir -p "$WORK/compose"

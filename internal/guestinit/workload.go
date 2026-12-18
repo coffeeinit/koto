@@ -17,6 +17,12 @@ type workloadState struct {
 	stopSignal string
 }
 
+func (w *workloadState) pidValue() int {
+	w.Lock()
+	defer w.Unlock()
+	return w.pid
+}
+
 func (w *workloadState) setPID(pid int) {
 	w.Lock()
 	w.pid = pid

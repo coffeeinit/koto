@@ -8,6 +8,19 @@ func MergeCommand(img *Image, override []string) []string {
 	if len(override) > 0 {
 		cmd = override
 	}
+	// Older VM records stored entrypoint+cmd already merged in Command;
+	// do not prepend entrypoint twice (nginx entrypoint loop).
+	if len(img.Config.Entrypoint) > 0 && len(cmd) >= len(img.Config.Entrypoint) {
+		same := true
+		for i, e := range img.Config.Entrypoint {
+			if cmd[i] != e {
+				same = false
+			}
+		}
+		if same {
+			return append([]string(nil), cmd...)
+		}
+	}
 	var out []string
 	out = append(out, img.Config.Entrypoint...)
 	out = append(out, cmd...)

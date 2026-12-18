@@ -352,6 +352,10 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		userCmd = userCmd[1:]
 	}
 	command := image.MergeCommand(img, userCmd)
+	storedCmd := userCmd
+	if len(storedCmd) == 0 {
+		storedCmd = img.Config.Cmd
+	}
 	if len(command) == 0 {
 		return errs.Fail(errs.ExitUsage, "no command: the image has no CMD/ENTRYPOINT and no COMMAND was given")
 	}
@@ -621,7 +625,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		State: "created", CPUs: cpus, MemoryMiB: memMiB,
 		SMT: smt, CPUTemplate: cpuTemplate, CustomCPUConfig: customCPU, HugePages: hugePages,
 		TrackDirtyPages: trackDirty, PCIeHotplugPorts: pcieHotplugPorts,
-		Env: image.MergeEnv(img.Config.Env, env), Command: command,
+		Env: image.MergeEnv(img.Config.Env, env), Command: storedCmd,
 		Entrypoint: img.Config.Entrypoint, User: user, WorkingDir: workdir,
 		StopSignal: stopSignal, StopTimeout: stopTimeout,
 		BootArgs: strings.Join(kernelArgs, " "),

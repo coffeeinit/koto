@@ -246,3 +246,15 @@ func TestGroupConfigAndServiceSelection(t *testing.T) {
 		t.Fatalf("ps -p: %v", err)
 	}
 }
+
+// Regression (user report): Docker form `koto compose -f FILE ps`
+// must not say unknown compose command "-f".
+func TestComposeDockerFormFileBeforeVerb(t *testing.T) {
+	p := writeCompose(t, "services:\n  web:\n    image: alpine:3.20\n")
+	if err := Group([]string{"-f", p, "config"}, vm.Cmds{}); err != nil {
+		t.Fatalf("compose -f file config: %v", err)
+	}
+	if err := Group([]string{"-f", p, "ps"}, vm.Cmds{}); err != nil {
+		t.Fatalf("compose -f file ps: %v", err)
+	}
+}

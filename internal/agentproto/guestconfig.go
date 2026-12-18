@@ -24,6 +24,10 @@ type GuestConfig struct {
 	// WritableOverlayDevice is an ext4 volume device holding the overlay
 	// upper/work dirs for persistent writes on a squashfs root.
 	WritableOverlayDevice string `json:"WritableOverlayDevice,omitempty"`
+	// KeepAlive: VM stays up (agent serving exec) after workload exits,
+	// until koto stop. MicroVM semantics, not container semantics:
+	// alpine /bin/sh exiting must not kill the VM.
+	KeepAlive bool `json:"KeepAlive,omitempty"`
 }
 
 // Vsock constants shared by the host and the guest.

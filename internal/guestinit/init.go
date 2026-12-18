@@ -48,8 +48,10 @@ func RunInit() int {
 	go runVsockAgent(cfg, wl)
 
 	if len(cfg.Command) == 0 {
-		guestLogf("no command configured; nothing to run")
-		fmt.Fprintln(os.Stdout, "koto-init: workload exited code=0")
+		guestLogf("no command configured; agent-only VM")
+		if cfg.KeepAlive {
+			reapLoop(0) // serve exec until koto stop powers off
+		}
 		syscall.Sync()
 		powerOff()
 		return 0
@@ -88,6 +90,14 @@ func RunInit() int {
 	guestLogf("started %s pid=%d cwd=%s", cfg.Command[0], cmd.Process.Pid, cmd.Dir)
 	code := reapLoop(cmd.Process.Pid)
 	guestLogf("workload exited code=%d", code)
+	fmt.Fprintf(os.Stdout, "koto-init: workload exited code=%d\n", code)
+	wl.setPID(0)
+	if cfg.KeepAlive {
+		// MicroVM stays up for exec/snapshot/stats until koto stop,
+		// even if workload was /bin/sh or nginx master exited.
+		guestLogf("keep-alive: VM stays running, agent serving exec")
+		reapLoop(0)
+	}
 	syscall.Sync()
 	powerOff()
 	return code

@@ -84,6 +84,7 @@ type ConfigInput struct {
 	SeedDir             string
 	Mounts              []MountInput
 	Tmpfs               []TmpfsInput
+	KeepAlive           bool
 }
 
 // BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0.
@@ -124,6 +125,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		Env:          in.Env,
 		DNS:          dns,
 		StopSignal:   in.StopSignal,
+		KeepAlive:    in.KeepAlive,
 	}
 	for i, m := range in.Mounts {
 		if i > 23 {

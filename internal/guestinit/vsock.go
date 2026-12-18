@@ -90,6 +90,12 @@ func handleAgentConn(f *os.File, cfg agentproto.GuestConfig, wl *workloadState) 
 		if req.Op == "shutdown" {
 			sig = ""
 		}
+		if req.Op == "shutdown" && wl.pidValue() <= 0 {
+			send(agentproto.Msg{Type: "ok"})
+			syscall.Sync()
+			powerOff()
+			return
+		}
 		if err := wl.signal(sig); err != nil {
 			send(agentproto.Msg{Type: "error", Message: err.Error()})
 		} else {
