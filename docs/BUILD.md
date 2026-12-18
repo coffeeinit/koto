@@ -28,30 +28,38 @@ devtmpfs provides `/dev`). Unknown tar entry types fail with an
 actionable error instead of being silently dropped. Squashfs packing
 uses `-mkfs-time 0` for reproducible image timestamps.
 
-## BuildKit decision (v1: leave it, adopt later behind koto.yml)
+## Builders: koto.yml native, Railpack zero-config, BuildKit engine
 
-Current builder: pure-Go, koto.yml steps (from/packages/copy/run),
-layer/blob dedup on pull, no daemon, zero external Go deps, slim
-static binary. It is not a Dockerfile builder by design.
+GitHub repos usually have no koto.yml, so `koto build` auto-detects
+(local dir or cloned GitHub repo), in this order:
 
-BuildKit would add: content-addressed cache mounts, parallel
-multi-stage graph, secret/SSH mounts that never land in layers,
-remote cache, multi-platform, provenance/SBOM. Costs: a daemon
-(buildkitd) or embedded library, Dockerfile semantics koto
-deliberately avoids, rootless setup complexity, bigger binary,
-another trust boundary on the node.
+1. **koto.yml** — native, deterministic recipe (pure-Go builder:
+   from/packages/copy/run, layer/blob dedup, no daemon, slim binary).
+2. **Dockerfile / Containerfile** — BuildKit engine via user-installed
+   `buildctl` (preferred) or `docker buildx`, exporting an OCI tarball
+   into the existing convert pipeline (`--format ext4|squashfs`).
+3. **Railpack auto-detect** — `package.json`, `requirements.txt`,
+   `pyproject.toml`, `go.mod`, `Cargo.toml`, `Gemfile`, `composer.json`,
+   `pom.xml`, `build.gradle`, `mix.exs`, `Procfile`, … Railpack
+   (Railway's zero-config builder, itself on BuildKit) builds the app;
+   koto takes its exported rootfs + detected start command
+   (railpack.json / Procfile / package.json `start`) and packs
+   squashfs/ext4 with `/koto-init`.
+4. Nothing recognizable → clear error suggesting a koto.yml.
 
-**Recommendation: do not adopt in v1.** The beta claim is the
-Firecracker CLI; build cache/multi-stage are not on that path.
-Migration path when needed (v1.1+): optional `koto build --buildkit`
-that shells out to a user-installed `buildctl` to produce an OCI
-image, then feeds the existing convert pipeline
-(`--format ext4|squashfs`). koto.yml stays the native recipe;
-secrets stay out of layers either way. Revisit if users demand
-Dockerfile builds or shared remote cache.
-Sources: BuildKit capabilities per Docker docs summaries
-(cache/secret mounts, multi-stage, remote cache, rootless buildkitd):
-https://www.varcore.dev/blog/container-image-builds-buildkit-buildah-and-kaniko-compared/
+Force a path with `--builder auto|koto|dockerfile|railpack`
+(`-f Dockerfile` also works). External builders are never faked:
+missing `railpack`/`buildctl`/`docker` (or no BuildKit engine /
+`BUILDKIT_HOST`) fails with install guidance, and `koto doctor`
+reports railpack/buildctl/buildkitd/docker presence + versions as
+warnings (native koto.yml builds need none of them).
+
+Decision: **Railpack = zero-config GitHub path, BuildKit = engine
+under it + Dockerfile path, koto.yml = native deterministic path.**
+BuildKit is shelled out to, never embedded: no daemon in koto, no
+bigger binary, cache/multi-stage/secret mounts come from the user's
+BuildKit. Railpack CLI: `railpack build --name NAME --output DIR
+CONTEXT` (https://railpack.com/reference/cli).
 
 ## How Fly.io / AWS do rootfs (verified notes)
 
@@ -82,12 +90,13 @@ it are rejected. `.kotoignore` in the context root excludes paths
 (glob per line, `#` comments, trailing `/` = directory); `.git` is
 always excluded.
 
-GitHub / git URL (shallow clone, koto.yml found at repo root or
-subdir, clone removed after build, credentials in URLs are redacted
-from logs/errors and never stored):
+GitHub / git URL (shallow clone, clone removed after build,
+credentials in URLs are redacted from logs/errors and never stored).
+Repos without koto.yml build via Dockerfile/Railpack auto-detect:
 
     koto build github.com/owner/repo[@ref][#subdir] [--json]
     koto build https://github.com/owner/repo.git#branch:subdir
+    koto build --builder railpack github.com/owner/repo
     koto convert github.com/owner/repo@ref
 
 This is the entry point koto-central calls: backend runs the build

@@ -56,6 +56,8 @@ func RegistryGroup(rest []string) error {
 		cfg := config.LoadHostConfig()
 		if cfg.Registry != "" {
 			util.Outf("default\t%s", cfg.Registry)
+		} else {
+			util.Outf("default\t%s (koto-registry, docs/REGISTRY.md)", DefaultLocalRegistry)
 		}
 		return nil
 	case "add":
@@ -136,7 +138,7 @@ func resolveRegistryTokenKey(nameOrHost string, regs map[string]RegistryEntry) s
 func searchCatalog(term string) error {
 	reg := config.DefaultRegistry()
 	if reg == "" {
-		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add NAME URL or KOTO_REGISTRY before searching")
+		reg = DefaultLocalRegistry
 	}
 	baseURL, _ := registryBaseURL(ImageRef{Registry: reg})
 	hc := &http.Client{Timeout: 10 * time.Second}

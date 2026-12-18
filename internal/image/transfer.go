@@ -14,7 +14,11 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// ResolveRegistryRef parses an image name and adds the default registry when none is given.
+// DefaultLocalRegistry is where koto-registry listens by default.
+const DefaultLocalRegistry = "localhost:5000"
+
+// ResolveRegistryRef parses an image name and adds the default registry
+// when none is given: configured registry, else local koto-registry.
 func ResolveRegistryRef(s string) (ImageRef, error) {
 	ref, err := ParseImageRef(s)
 	if err != nil {
@@ -23,7 +27,7 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 	if ref.Registry == "" {
 		reg := config.DefaultRegistry()
 		if reg == "" {
-			return ImageRef{}, errs.Fail(errs.ExitUsage, "no default registry: use REGISTRY/REPO:TAG, or set KOTO_REGISTRY (or run koto registry add)")
+			reg = DefaultLocalRegistry
 		}
 		ref.Registry = reg
 	}
