@@ -345,6 +345,12 @@ func TagCmd(rest []string) error {
 }
 
 // RmiCmd implements koto rmi [-f] IMAGE...
+// IMAGE may be name[:tag] or an image ID (short/full digest, as
+// printed by `koto images -q`), like Docker. Removing by ID removes
+// every tag of that image (needs -f when several tags share the ID).
+// Every argument is attempted; failures are reported per image and
+// the first error is returned at the end, so
+// `koto images -q | xargs koto rmi -f` cleans up everything it can.
 func RmiCmd(rest []string, deps Deps) error {
 	var force bool
 	fs := cli.NewFlags()
@@ -356,11 +362,65 @@ func RmiCmd(rest []string, deps Deps) error {
 	if len(args) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageRmi)
 	}
+	var firstErr error
+	removed := map[string]bool{} // image dirs already removed (duplicate IDs/refs)
+	done := map[string]bool{}    // args already removed (images -q repeats IDs per tag)
 	for _, a := range args {
-		img, err := ResolveImage(a)
-		if err != nil {
-			return err
+		if done[a] {
+			continue
 		}
+		if err := rmiOne(a, force, deps, removed); err != nil {
+			util.Outf("rmi: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		} else {
+			done[a] = true
+		}
+	}
+	return firstErr
+}
+
+func rmiOne(a string, force bool, deps Deps, removed map[string]bool) error {
+	// ID form expands to all tags sharing the digest; name form is
+	// exactly one image. Name lookup wins over ID when both match.
+	var imgs []*Image
+	if img, err := ResolveImage(a); err == nil {
+		imgs = []*Image{img}
+		if byID, isID, ierr := ResolveImagesByID(a); ierr == nil && isID && len(byID) > 0 {
+			// a was an ID (ResolveImage fell back to it), not a name:
+			// only treat as ID when no image is literally named a.
+			ref := mustRef(a)
+			literal := false
+			for _, other := range ListImages() {
+				if other.Name == ref.Repo && other.Tag == ref.Tag {
+					literal = true
+				}
+			}
+			if !literal {
+				imgs = byID
+			}
+		}
+	} else {
+		return err
+	}
+	var pending []*Image
+	for _, img := range imgs {
+		if !removed[img.Dir()] {
+			pending = append(pending, img)
+		}
+	}
+	if len(pending) == 0 {
+		return nil // duplicate ID/ref: already removed in this run
+	}
+	if len(pending) > 1 && !force {
+		refs := make([]string, len(pending))
+		for i, img := range pending {
+			refs[i] = img.Ref().String()
+		}
+		return errs.Fail(errs.ExitFailed, "image ID %s has %d tags (%s); remove by name:tag or use -f to remove all", a, len(pending), strings.Join(refs, ", "))
+	}
+	for _, img := range pending {
 		for _, v := range deps.vms() {
 			if v.Image == img.Ref().String() || v.Image == img.Name+":"+img.Tag {
 				if !force {
@@ -368,16 +428,30 @@ func RmiCmd(rest []string, deps Deps) error {
 				}
 			}
 		}
-		if err := util.Confirm(force, "remove image "+img.Ref().String()); err != nil {
-			return err
-		}
+	}
+	names := make([]string, len(pending))
+	for i, img := range pending {
+		names[i] = img.Ref().String()
+	}
+	if err := util.Confirm(force, "remove image "+strings.Join(names, ", ")); err != nil {
+		return err
+	}
+	for _, img := range pending {
 		if err := os.RemoveAll(img.Dir()); err != nil {
-			return errs.Fail(errs.ExitFailed, "rmi: %v", err)
+			return errs.Fail(errs.ExitFailed, "rmi %s: %v", img.Ref().String(), err)
 		}
+		removed[img.Dir()] = true
 		state.EmitEvent("image", img.Ref().String(), "delete", "")
 		util.Outf("%s", img.Ref().String())
 	}
 	return nil
+}
+
+// mustRef parses a as an image ref, returning a zero ref on error
+// (LoadImage on it simply misses).
+func mustRef(a string) ImageRef {
+	ref, _ := ParseImageRef(a)
+	return ref
 }
 
 func historyCmd(args []string) error {

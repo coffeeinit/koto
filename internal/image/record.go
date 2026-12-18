@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
@@ -74,9 +75,63 @@ func LoadImage(ref ImageRef) (*Image, error) {
 	return &img, nil
 }
 
+// imageIDHex reports whether s looks like an image ID: bare hex
+// (short 12-char ID from `koto images -q`, or a longer prefix/full
+// digest) or sha256:<hex>. Minimum 4 hex chars, like Docker prefixes.
+func imageIDHex(s string) (string, bool) {
+	h := strings.TrimPrefix(strings.ToLower(s), "sha256:")
+	if len(h) < 4 || len(h) > 64 {
+		return "", false
+	}
+	for _, c := range h {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return "", false
+		}
+	}
+	return h, true
+}
+
+// ResolveImagesByID returns every tag whose image ID/digest matches
+// the given ID prefix. ok=false means s is not ID-shaped. A prefix
+// matching several distinct digests is an ambiguity error.
+func ResolveImagesByID(s string) (imgs []*Image, ok bool, err error) {
+	h, isID := imageIDHex(s)
+	if !isID {
+		return nil, false, nil
+	}
+	digests := map[string]bool{}
+	for _, img := range ListImages() {
+		digest := strings.TrimPrefix(strings.ToLower(img.Digest), "sha256:")
+		id := strings.ToLower(img.ID)
+		if id == "" {
+			id = util.ShortDigest(digest)
+		}
+		if strings.HasPrefix(digest, h) || strings.HasPrefix(id, h) {
+			imgs = append(imgs, img)
+			digests[digest] = true
+		}
+	}
+	if len(digests) > 1 {
+		return nil, true, errs.Fail(errs.ExitFailed, "image ID %q is ambiguous: matches %d images, use a longer ID or name:tag", s, len(digests))
+	}
+	return imgs, true, nil
+}
+
 // ResolveImage accepts name or name:tag (default tag latest), checking local images first
 // and falling back to images pulled under the configured default registry.
+// It also accepts an image ID (short/full digest, as printed by
+// `koto images -q`), like Docker.
 func ResolveImage(s string) (*Image, error) {
+	if strings.HasPrefix(strings.ToLower(s), "sha256:") {
+		imgs, _, ierr := ResolveImagesByID(s)
+		if ierr != nil {
+			return nil, ierr
+		}
+		if len(imgs) > 0 {
+			return imgs[0], nil
+		}
+		return nil, errs.NotFound("image", s)
+	}
 	ref, err := ParseImageRef(s)
 	if err != nil {
 		return nil, err
@@ -108,6 +163,14 @@ func ResolveImage(s string) (*Image, error) {
 		if fallback != nil {
 			return fallback, nil
 		}
+	}
+	// Name lookup failed: try image ID (koto images -q output).
+	if imgs, isID, ierr := ResolveImagesByID(s); ierr != nil {
+		return nil, ierr
+	} else if isID && len(imgs) > 0 {
+		return imgs[0], nil
+	} else if isID {
+		return nil, errs.NotFound("image", s)
 	}
 	return nil, errs.NotFound("image", ref.String())
 }

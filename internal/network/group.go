@@ -246,10 +246,30 @@ func removeNetwork(args []string, h Hooks) error {
 	if err != nil {
 		return err
 	}
-	if len(args) != 1 {
+	if len(args) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageNetworkRm)
 	}
-	n, err := Load(args[0])
+	// Every network attempted (network ls -q | xargs network rm -f);
+	// first error returned at the end.
+	var firstErr error
+	seen := map[string]bool{}
+	for _, name := range args {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if err := removeOneNetwork(name, force, h); err != nil {
+			util.Outf("network rm: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func removeOneNetwork(name string, force bool, h Hooks) error {
+	n, err := Load(name)
 	if err != nil {
 		return err
 	}

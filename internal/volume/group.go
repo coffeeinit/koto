@@ -499,22 +499,40 @@ func rmCmd(args []string, h Hooks) error {
 	if len(args) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVolumeRm)
 	}
+	// Every volume attempted (volume ls -q | xargs volume rm -f);
+	// first error returned at the end.
+	var firstErr error
+	seen := map[string]bool{}
 	for _, name := range args {
-		if _, err := Load(name); err != nil {
-			return err
+		if seen[name] {
+			continue
 		}
-		if att := AttachedTo(h, name); len(att) > 0 {
-			return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", name, att[0].Name)
+		seen[name] = true
+		if err := rmOneVolume(name, force, h); err != nil {
+			util.Outf("volume rm: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		if err := util.Confirm(force, "remove volume "+name); err != nil {
-			return err
-		}
-		if err := Remove(name); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		state.EmitEvent("volume", name, "rm", "")
-		util.Outf("%s", name)
 	}
+	return firstErr
+}
+
+func rmOneVolume(name string, force bool, h Hooks) error {
+	if _, err := Load(name); err != nil {
+		return err
+	}
+	if att := AttachedTo(h, name); len(att) > 0 {
+		return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", name, att[0].Name)
+	}
+	if err := util.Confirm(force, "remove volume "+name); err != nil {
+		return err
+	}
+	if err := Remove(name); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	state.EmitEvent("volume", name, "rm", "")
+	util.Outf("%s", name)
 	return nil
 }
 
