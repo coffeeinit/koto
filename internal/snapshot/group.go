@@ -194,15 +194,6 @@ func restore(args []string, h Hooks) error {
 	if len(args) != 1 || label == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRestore)
 	}
-	if memBackend == "" {
-		memBackend = "File"
-	}
-	if memBackend != "File" && memBackend != "Uffd" && memBackend != "SharedMemfd" {
-		return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (File, Uffd or SharedMemfd)", memBackend)
-	}
-	if hugePages != "" && hugePages != "Snapshot" && !fc.IsValidHugePages(hugePages) {
-		return errs.Fail(errs.ExitUsage, "invalid --huge-pages %q (Snapshot, None, Transparent or 2M)", hugePages)
-	}
 
 	v, err := loadVM(h, args[0])
 	if err != nil {
@@ -211,13 +202,24 @@ func restore(args []string, h Hooks) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before restoring a snapshot", v.Name)
 	}
-	snap := snapDir(v.Name, label)
-	var meta Meta
-	if readMeta(filepath.Join(snap, "snapshot.json"), &meta) == nil && meta.SnapshotVersion != "" && meta.SnapshotVersion != SnapshotFormatVersion {
-		return errs.Fail(errs.ExitFailed, "snapshot %s/%s format %s is incompatible with Firecracker %s (snapshot format %s)", v.Name, label, meta.SnapshotVersion, fc.TargetVersion, SnapshotFormatVersion)
-	}
-	if !util.FileExists(filepath.Join(snap, "vmstate")) {
-		return errs.NotFound("snapshot", v.Name+"/"+label)
+	// Pre-validate everything (flags, snapshot files/metadata, overrides)
+	// before any side effect: root check, host network setup, the
+	// restore-opts file, or the supervisor.
+	params, err := validateRestore(v, label, restoreOptions{
+		memBackend:    memBackend,
+		memPath:       memPath,
+		hugePages:     hugePages,
+		vsockOverride: vsockOverride,
+		resume:        resume,
+		clockRealtime: clockRealtime,
+		trackDirty:    trackDirty,
+		enableDiff:    enableDiff,
+		driveSpecs:    driveOverrides,
+		pmemSpecs:     pmemOverrides,
+		netSpecs:      netOverrides,
+	})
+	if err != nil {
+		return err
 	}
 	if err := util.RequireRoot("snapshot restore"); err != nil {
 		return err
@@ -226,47 +228,6 @@ func restore(args []string, h Hooks) error {
 		if err := h.PrepareRestore(v.Name); err != nil {
 			return err
 		}
-	}
-
-	backendPath := filepath.Join(snap, "mem")
-	if memPath != "" {
-		backendPath = memPath
-	}
-	params := fc.SnapshotLoadParams{
-		SnapshotPath: filepath.Join(snap, "vmstate"),
-		MemBackend: &fc.MemBackend{
-			BackendType: memBackend,
-			BackendPath: backendPath,
-		},
-		EnableDiffSnapshots: enableDiff,
-		TrackDirtyPages:     trackDirty,
-		ResumeVM:            resume,
-		ClockRealtime:       clockRealtime,
-		HugePages:           hugePages,
-	}
-	for _, spec := range driveOverrides {
-		id, p, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || p == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --drive-override %q (want ID=PATH)", spec)
-		}
-		params.DriveOverrides = append(params.DriveOverrides, fc.DriveOverride{DriveID: id, PathOnHost: p})
-	}
-	for _, spec := range pmemOverrides {
-		id, p, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || p == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --pmem-override %q (want ID=PATH)", spec)
-		}
-		params.PmemOverrides = append(params.PmemOverrides, fc.PmemOverride{ID: id, PathOnHost: p})
-	}
-	for _, spec := range netOverrides {
-		id, dev, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || dev == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --network-override %q (want ID=HOSTDEV)", spec)
-		}
-		params.NetworkOverrides = append(params.NetworkOverrides, fc.NetworkOverride{IfaceID: id, HostDevName: dev})
-	}
-	if vsockOverride != "" {
-		params.VsockOverride = &fc.VsockOverride{UDSPath: vsockOverride}
 	}
 	if err := util.WriteJSON(restoreOptsPath(v.Name), &params); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -284,7 +245,7 @@ func restore(args []string, h Hooks) error {
 		return errs.Fail(errs.ExitHost, "cannot start supervisor: %v", err)
 	}
 	go func() { _ = cmd.Wait() }()
-	state.EmitEvent("snapshot", v.Name+"/"+label, "restore", memBackend)
+	state.EmitEvent("snapshot", v.Name+"/"+label, "restore", params.MemBackend.BackendType)
 	util.Outf("%s", v.Name)
 	return nil
 }

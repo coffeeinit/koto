@@ -252,3 +252,38 @@ services:
 		t.Fatalf("defaults inheritance failed: %+v", ws)
 	}
 }
+
+// jailer: false (top-level, service, or defaults) is an explicit opt-out
+// of the new-VM jailer default: it must parse to a non-nil disabled
+// YMLJailer, not to "unspecified".
+func TestKotoYMLJailerFalseIsExplicitOptOut(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{
+		"simple.yml":  "name: x\nfrom: alpine:3.20\njailer: false\n",
+		"full.yml":    "koto: 1\ndefaults:\n  jailer: false\nservices:\n  worker:\n    image: alpine:3.20\n",
+		"service.yml": "koto: 1\nservices:\n  worker:\n    image: alpine:3.20\n    jailer: false\n",
+	}
+	for file, content := range cases {
+		p := filepath.Join(dir, file)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		y, err := LoadKotoYML(p)
+		if err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		var prof YMLService
+		if len(y.Services) > 0 {
+			prof = y.Services[0]
+		} else {
+			var ok bool
+			prof, ok = y.ResolveRunProfile("")
+			if !ok {
+				t.Fatalf("%s: no run profile", file)
+			}
+		}
+		if prof.Jailer == nil || prof.Jailer.Enabled {
+			t.Fatalf("%s: jailer: false must parse as explicit opt-out, got %+v", file, prof.Jailer)
+		}
+	}
+}

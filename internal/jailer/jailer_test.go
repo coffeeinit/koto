@@ -1,6 +1,7 @@
 package jailer
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,5 +42,77 @@ func TestJailerSpecAndBuildArgs(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in jailer argv %q", want, joined)
 		}
+	}
+}
+
+func TestProbeAvailability(t *testing.T) {
+	errMissing := &os.PathError{Op: "exec", Path: "jailer", Err: os.ErrNotExist}
+	cases := []struct {
+		name       string
+		lookPath   func(string) (string, error)
+		version    func(string) (string, error)
+		wantUsable bool
+		wantReason string
+	}{
+		{
+			name:       "missing",
+			lookPath:   func(string) (string, error) { return "", errMissing },
+			version:    func(string) (string, error) { return "", nil },
+			wantReason: "not found on PATH",
+		},
+		{
+			name:       "not executable",
+			lookPath:   func(string) (string, error) { return "/usr/local/bin/jailer", os.ErrPermission },
+			version:    func(string) (string, error) { return "", nil },
+			wantReason: "not executable",
+		},
+		{
+			name:       "version fails",
+			lookPath:   func(string) (string, error) { return "/usr/local/bin/jailer", nil },
+			version:    func(string) (string, error) { return "", os.ErrInvalid },
+			wantReason: "--version failed",
+		},
+		{
+			name:       "version empty",
+			lookPath:   func(string) (string, error) { return "/usr/local/bin/jailer", nil },
+			version:    func(string) (string, error) { return " \n", nil },
+			wantReason: "printed nothing",
+		},
+		{
+			name:       "usable",
+			lookPath:   func(string) (string, error) { return "/usr/local/bin/jailer", nil },
+			version:    func(string) (string, error) { return "Jailer v1.19.0\n", nil },
+			wantUsable: true,
+		},
+	}
+	for _, tc := range cases {
+		a := probe(tc.lookPath, tc.version)
+		if a.Usable != tc.wantUsable {
+			t.Errorf("%s: usable=%v, want %v (%+v)", tc.name, a.Usable, tc.wantUsable, a)
+		}
+		if tc.wantUsable && (a.Version != "Jailer v1.19.0" || a.Reason != "") {
+			t.Errorf("%s: %+v", tc.name, a)
+		}
+		if !tc.wantUsable && !strings.Contains(a.Reason, tc.wantReason) {
+			t.Errorf("%s: reason %q missing %q", tc.name, a.Reason, tc.wantReason)
+		}
+	}
+}
+
+func TestRemoveSpecClearsStaleConfig(t *testing.T) {
+	t.Setenv("KOTO_HOME", filepath.Join(t.TempDir(), "koto"))
+	if err := SaveSpec("web-vm", DefaultSpec()); err != nil {
+		t.Fatalf("SaveSpec: %v", err)
+	}
+	if err := RemoveSpec("web-vm"); err != nil {
+		t.Fatalf("RemoveSpec: %v", err)
+	}
+	s, err := LoadSpec("web-vm")
+	if err != nil || s.Enabled {
+		t.Fatalf("spec after RemoveSpec: %+v err=%v", s, err)
+	}
+	// Removing again (no spec) is not an error.
+	if err := RemoveSpec("web-vm"); err != nil {
+		t.Fatalf("RemoveSpec absent: %v", err)
 	}
 }

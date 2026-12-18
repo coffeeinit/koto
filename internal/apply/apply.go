@@ -311,6 +311,11 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if s.MMDSVersion != "" {
 			rargs = append(rargs, "--mmds")
 		}
+		if s.Jailer != nil && !s.Jailer.Enabled {
+			// Explicit opt-out: without this, the new-VM jailer default
+			// would override jailer: false.
+			rargs = append(rargs, "--no-jailer")
+		}
 		if s.Jailer != nil && s.Jailer.Enabled {
 			rargs = append(rargs, "--jailer")
 			if s.Jailer.UID > 0 {

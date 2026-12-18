@@ -114,6 +114,10 @@ func BootSourceCmd(rest []string) error {
 		if len(args) != 0 || kernel == "" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBootSourceSet)
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		v.Kernel = kernel
 		if argsText != "" {
 			v.BootArgs = argsText
@@ -121,15 +125,14 @@ func BootSourceCmd(rest []string) error {
 		if initrd != "" {
 			v.Initrd = initrd
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutBootSource(fc.BootSource{
 				KernelImagePath: kernel,
 				BootArgs:        argsText,
 				InitrdPath:      initrd,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -215,6 +218,18 @@ func MachineConfigCmd(rest []string) error {
 		if pciePorts >= 0 && pciePorts > 31 {
 			return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pciePorts)
 		}
+		var memBackendType, memBackendPath string
+		if memBackend != "" {
+			typ, path, ok := strings.Cut(memBackend, ":")
+			if !ok || (typ != "File" && typ != "SharedMemfd") || path == "" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want File:/path or SharedMemfd:/path)", memBackend)
+			}
+			memBackendType, memBackendPath = typ, path
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		patch := fc.MachineConfigPatch{}
 		if cpus > 0 {
 			v.CPUs = cpus
@@ -245,18 +260,13 @@ func MachineConfigCmd(rest []string) error {
 			patch.PCIeHotplugPorts = &pciePorts
 		}
 		if memBackend != "" {
-			typ, path, ok := strings.Cut(memBackend, ":")
-			if !ok || (typ != "File" && typ != "SharedMemfd") || path == "" {
-				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want File:/path or SharedMemfd:/path)", memBackend)
-			}
-			v.MemBackendType, v.MemBackendPath = typ, path
-			patch.MemBackend = &fc.MemBackend{BackendType: typ, BackendPath: path}
+			v.MemBackendType, v.MemBackendPath = memBackendType, memBackendPath
+			patch.MemBackend = &fc.MemBackend{BackendType: memBackendType, BackendPath: memBackendPath}
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PatchMachineConfig(patch)
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -334,12 +344,15 @@ func CPUConfigCmd(rest []string) error {
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				return errs.Fail(errs.ExitUsage, "invalid cpu-config json: %v", err)
 			}
-			v.CustomCPUConfig = &cfg
-			if err := saveOrFail(v); err != nil {
+			orig, err := cloneVM(v)
+			if err != nil {
 				return err
 			}
-			if v.State == "running" || v.State == "paused" {
+			v.CustomCPUConfig = &cfg
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return client.PutCpuConfig(cfg)
+			}); err != nil {
+				return err
 			}
 			util.Outf("%s", v.Name)
 			return nil
@@ -351,12 +364,15 @@ func CPUConfigCmd(rest []string) error {
 		if !fc.IsValidCPUTemplate(template) {
 			return errs.Fail(errs.ExitUsage, "invalid CPU template %q (valid: %s)", template, strings.Join(fc.ValidCPUTemplates, ", "))
 		}
-		v.CPUTemplate = template
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.CPUTemplate = template
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PatchMachineConfig(fc.MachineConfigPatch{CPUTemplate: &template})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", template)
 		return nil
@@ -400,17 +416,27 @@ func BalloonCmd(rest []string) error {
 			if ack {
 				req = &fc.BalloonHintingStart{AcknowledgeOnStop: true}
 			}
+			var orig *KotoVM
 			if v.Balloon != nil {
+				var err error
+				if orig, err = cloneVM(v); err != nil {
+					return err
+				}
 				v.Balloon.FreePageHinting = true
-				_ = saveOrFail(v)
 			}
-			return client.StartBalloonHinting(req)
+			return recordBeforeAPI(v, orig, true, func() error {
+				return client.StartBalloonHinting(req)
+			})
 		case "stop":
+			var orig *KotoVM
 			if v.Balloon != nil {
+				var err error
+				if orig, err = cloneVM(v); err != nil {
+					return err
+				}
 				v.Balloon.FreePageHinting = false
-				_ = saveOrFail(v)
 			}
-			return client.StopBalloonHinting()
+			return recordBeforeAPI(v, orig, true, client.StopBalloonHinting)
 		default:
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonHintingF61D)
 		}
@@ -423,14 +449,15 @@ func BalloonCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		if v.Balloon == nil {
 			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 		}
 		v.Balloon.FreePageReporting = rest[1] == "enable"
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutBalloon(fc.Balloon{
 				AmountMiB:             v.Balloon.TargetMiB,
 				DeflateOnOOM:          v.Balloon.DeflateOnOOM,
@@ -438,6 +465,8 @@ func BalloonCmd(rest []string) error {
 				FreePageReporting:     v.Balloon.FreePageReporting,
 				FreePageHinting:       v.Balloon.FreePageHinting,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -478,6 +507,10 @@ func BalloonCmd(rest []string) error {
 		if len(args) != 0 || target < 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonSet8471)
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		v.Balloon = &BalloonConfig{
 			TargetMiB:             target,
 			DeflateOnOOM:          deflateOnOOM,
@@ -485,10 +518,7 @@ func BalloonCmd(rest []string) error {
 			FreePageReporting:     reporting,
 			FreePageHinting:       hinting,
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			if err := client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target}); err != nil {
 				return client.PutBalloon(fc.Balloon{
 					AmountMiB:             target,
@@ -498,6 +528,9 @@ func BalloonCmd(rest []string) error {
 					FreePageHinting:       hinting,
 				})
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -553,8 +586,12 @@ func EntropyCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmEntropySet)
 		}
 		if disable {
+			orig, err := cloneVM(v)
+			if err != nil {
+				return err
+			}
 			v.Entropy = &EntropyConfig{Enabled: false}
-			return saveOrFail(v)
+			return recordBeforeAPI(v, orig, false, nil)
 		}
 		var rl *fc.RateLimiter
 		if bwStr != "" {
@@ -576,12 +613,15 @@ func EntropyCmd(rest []string) error {
 			}
 			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
 		}
-		v.Entropy = &EntropyConfig{Enabled: true, RateLimiter: rl}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Entropy = &EntropyConfig{Enabled: true, RateLimiter: rl}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutEntropy(fc.EntropyDevice{RateLimiter: rl})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -643,12 +683,15 @@ func SerialCmd(rest []string) error {
 			}
 			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
 		}
-		v.Serial = &SerialConfig{OutPath: outPath, RateLimiter: rl}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Serial = &SerialConfig{OutPath: outPath, RateLimiter: rl}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: outPath, RateLimiter: rl})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -694,14 +737,17 @@ func HotplugCmd(rest []string) error {
 		if len(args) != 0 || totalSize <= 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
 		}
-		v.MemoryHotplug = &MemoryHotplugConfig{TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.MemoryHotplug = &MemoryHotplugConfig{TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutHotplugMemory(fc.HotplugMemory{
 				TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -791,12 +837,15 @@ func EnclaveCmd(rest []string) error {
 		raw, _ := json.Marshal(cfg)
 		var cfgMap map[string]any
 		_ = json.Unmarshal(raw, &cfgMap)
-		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfgMap}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfgMap}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutEnclave(cfg)
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -874,12 +923,15 @@ func PmemCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemAdd93Eb)
 		}
 		p := VMPmemConfig{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev}
-		v.Pmem = append(v.Pmem, p)
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Pmem = append(v.Pmem, p)
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutPmem(fc.Pmem{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", id)
 		return nil
@@ -917,13 +969,14 @@ func PmemCmd(rest []string) error {
 		if !found {
 			return errs.NotFound("pmem", id)
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := client.DeletePmem(id, force); err != nil {
-				return err
-			}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
 		}
 		v.Pmem = kept
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.DeletePmem(id, force)
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", id)
@@ -972,12 +1025,15 @@ func DevicePassthroughCmd(rest []string) error {
 			ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
 			IOMMUGroup: iommuGroup, MSIVectors: msi, BarSizeMiB: barMiB,
 		}
-		v.Passthrough = append(v.Passthrough, dev)
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Passthrough = append(v.Passthrough, dev)
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutDevicePassthrough(fc.DevicePassthrough{ID: id, SBDF: pciAddr})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", id)
 		return nil
@@ -1015,13 +1071,14 @@ func DevicePassthroughCmd(rest []string) error {
 		if !found {
 			return errs.NotFound("device-passthrough", id)
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := client.DeleteDevicePassthrough(id, force); err != nil {
-				return err
-			}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
 		}
 		v.Passthrough = kept
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.DeleteDevicePassthrough(id, force)
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", id)
@@ -1101,6 +1158,10 @@ func MMDSCmd(rest []string) error {
 			if len(args) != 0 {
 				return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsConfigSet5046)
 			}
+			orig, err := cloneVM(v)
+			if err != nil {
+				return err
+			}
 			if v.MMDS == nil {
 				v.MMDS = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254"}
 			}
@@ -1122,10 +1183,7 @@ func MMDSCmd(rest []string) error {
 			} else if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 				v.MMDS.Interfaces = []string{"eth0"}
 			}
-			if err := saveOrFail(v); err != nil {
-				return err
-			}
-			if v.State == "running" || v.State == "paused" {
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 					Version:           v.MMDS.Version,
 					IPv4Address:       v.MMDS.IPv4Address,
@@ -1133,6 +1191,8 @@ func MMDSCmd(rest []string) error {
 					ImdsCompat:        v.MMDS.ImdsCompat,
 					DisableHostGet:    v.MMDS.DisableHostGet,
 				})
+			}); err != nil {
+				return err
 			}
 			util.Outf("%s", v.Name)
 			return nil
@@ -1152,18 +1212,19 @@ func MMDSCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{Enabled: true}
 		}
 		v.MMDS.Version = version
-		if err := saveOrFail(v); err != nil {
-			return err
+		ifaces := v.MMDS.Interfaces
+		if len(ifaces) == 0 && v.Network != "none" {
+			ifaces = []string{"eth0"}
 		}
-		if v.State == "running" || v.State == "paused" {
-			ifaces := v.MMDS.Interfaces
-			if len(ifaces) == 0 && v.Network != "none" {
-				ifaces = []string{"eth0"}
-			}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 				Version:           v.MMDS.Version,
 				IPv4Address:       v.MMDS.IPv4Address,
@@ -1171,6 +1232,8 @@ func MMDSCmd(rest []string) error {
 				ImdsCompat:        v.MMDS.ImdsCompat,
 				DisableHostGet:    v.MMDS.DisableHostGet,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.MMDS.Version)
 		return nil
@@ -1186,6 +1249,10 @@ func MMDSCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
 	case "enable":
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254"}
 		} else {
@@ -1194,10 +1261,8 @@ func MMDSCmd(rest []string) error {
 		if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 			v.MMDS.Interfaces = []string{"eth0"}
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" {
+		// Live only when running (not paused), as before.
+		if err := recordBeforeAPI(v, orig, v.State == "running", func() error {
 			return client.PutMMDSConfig(fc.MmdsConfig{
 				Version:           v.MMDS.Version,
 				IPv4Address:       v.MMDS.IPv4Address,
@@ -1205,23 +1270,29 @@ func MMDSCmd(rest []string) error {
 				ImdsCompat:        v.MMDS.ImdsCompat,
 				DisableHostGet:    v.MMDS.DisableHostGet,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	case "disable":
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{}
 		}
 		v.MMDS.Enabled = false
-		if err := saveOrFail(v); err != nil {
+		// Firecracker has no MMDS off switch: clear the data now,
+		// persisted Enabled=false stops re-apply on next boot. If the
+		// clear fails the record rolls back to Enabled=true.
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PutMMDS(map[string]any{})
+		}); err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			// Firecracker has no MMDS off switch: clear the data now,
-			// persisted Enabled=false stops re-apply on next boot.
-			if err := client.PutMMDS(map[string]any{}); err != nil {
-				return err
-			}
+		if isLive(v) {
 			util.Outf("%s (mmds data cleared; fully off after restart)", v.Name)
 			return nil
 		}
@@ -1496,15 +1567,16 @@ func NetworkInterfaceCmd(rest []string) error {
 				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
 			}
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
-				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
-			}); err != nil {
-				return err
-			}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
 		}
 		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb})
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
+				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
+			})
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", id)
@@ -1520,19 +1592,20 @@ func NetworkInterfaceCmd(rest []string) error {
 		if len(args) > 0 {
 			ifaceID = args[0]
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := fc.NewClient(APIPath(v.Name)).DeleteNetworkInterface(ifaceID, force); err != nil {
-				return err
-			}
-		}
-		kept := v.ExtraInterfaces[:0]
+		kept := make([]VMInterface, 0, len(v.ExtraInterfaces))
 		for _, e := range v.ExtraInterfaces {
 			if e.ID != ifaceID {
 				kept = append(kept, e)
 			}
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		v.ExtraInterfaces = kept
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).DeleteNetworkInterface(ifaceID, force)
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", v.Name)

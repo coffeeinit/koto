@@ -201,30 +201,21 @@ func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, 
 	return dst, nil
 }
 
-// executePlanInBuilder runs exec steps inside the builder rootfs.
-// Labelled chroot backend: used where a builder microVM is unavailable
-// (tests/no KVM); requires root. The microVM builder backend (boot the
-// base image as a throwaway VM, exec via guest agent, snapshot rootfs)
-// is the production path on KVM hosts — same plan, same output.
-func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, rep *progressReporter) error {
-	if os.Geteuid() != 0 {
-		return errs.Fail(errs.ExitHost, "packer builder (chroot backend) needs root; on a KVM host the builder microVM backend will run steps isolated — re-run with sudo")
-	}
-	if plan.Provider == "php" {
-		if err := ensureComposer(builderRootfs, rep); err != nil {
-			return err
-		}
-	}
-	appDir := filepath.Join(builderRootfs, "app")
-	if err := util.CopyTree(contextDir, appDir); err != nil {
-		return errs.Fail(errs.ExitBuild, "copy context into builder rootfs: %v", err)
-	}
+// executePlanInChrootFn is the chroot executor, a var so tests can
+// stub it when asserting backend selection.
+var executePlanInChrootFn = executePlanInChroot
+
+// executePlanInChroot runs exec steps inside the builder rootfs via a
+// root chroot on the host kernel. This is only the labelled fallback
+// for hosts without KVM (or KOTO_BUILDER_VM=0 opt-out); on KVM hosts
+// executePlanInBuilder dispatches to the builder microVM instead.
+// builderRootfs is already prepared (context at /app) by the caller.
+func executePlanInChroot(plan *packer.Plan, builderRootfs string, rep *progressReporter) error {
 	// DNS for package installs inside chroot.
 	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
 		_ = os.MkdirAll(filepath.Join(builderRootfs, "etc"), 0o755)
 		_ = os.WriteFile(filepath.Join(builderRootfs, "etc", "resolv.conf"), b, 0o644)
 	}
-	rep.stage("build", "builder", "running install/build steps in builder rootfs (chroot backend, labelled; microVM backend on KVM hosts)")
 	for _, st := range plan.Steps {
 		for _, c := range st.Commands {
 			switch c.Kind {
@@ -309,6 +300,11 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	rootfs := filepath.Join(bundle, "rootfs")
 	defer os.RemoveAll(tmp)
 	if why := plan.NeedsExternal(); why != "" {
+		// Fail fast on KOTO_BUILDER_VM=1 without KVM / invalid values,
+		// before pulling a builder base we would not use.
+		if _, _, err := selectBuilderBackend(); err != nil {
+			return err
+		}
 		builderRootfs, err := resolveBuilderRootfs(plan.Provider, tmp, rep)
 		if err != nil {
 			return err

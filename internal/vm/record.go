@@ -217,6 +217,9 @@ func APIPath(name string) string { return filepath.Join(Dir(name), "api.sock") }
 type VMInterface struct {
 	ID         string `json:"ID"`
 	HostDev    string `json:"HostDev"`
+	Network    string `json:"Network,omitempty"`
+	IP         string `json:"IP,omitempty"`
+	Prefix     int    `json:"Prefix,omitempty"`
 	MAC        string `json:"MAC,omitempty"`
 	MTU        int    `json:"MTU,omitempty"`
 	Queues     int    `json:"Queues,omitempty"`
@@ -338,8 +341,14 @@ func List() []*KotoVM {
 
 // TapName returns the host tap device name for a VM (at most 15 characters).
 // TapName returns a deterministic, unique host TAP name (15 characters max).
-func (v *KotoVM) TapName() string {
-	sum := sha256.Sum256([]byte(v.Name))
+func (v *KotoVM) TapName() string { return TapNameFor(v.Name, 0) }
+
+// TapNameFor returns the tap for eth<idx> (0 = primary).
+func TapNameFor(name string, idx int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s#%d", name, idx)))
+	if idx == 0 {
+		sum = sha256.Sum256([]byte(name))
+	}
 	return "kt-" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -398,6 +407,18 @@ func CleanupVM(v *KotoVM) {
 		return
 	}
 	v.Ports = network.PortsDown(v.Ports)
+	for _, e := range v.ExtraInterfaces {
+		if e.HostDev != "" {
+			network.VMNetDown(e.HostDev)
+		}
+		if e.Network != "" {
+			if n, err := network.Load(e.Network); err == nil {
+				n.Members = util.RemoveString(n.Members, v.Name)
+				delete(n.Aliases, v.Name)
+				_ = network.Save(n)
+			}
+		}
+	}
 	if v.Network != "" && v.Network != "none" {
 		network.VMNetDown(v.TapName())
 		if n, err := network.Load(v.Network); err == nil {

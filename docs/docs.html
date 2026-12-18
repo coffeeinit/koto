@@ -170,7 +170,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 
 <section id="security"><h2>Security</h2>
 <p>Run <code>koto security check</code> to audit host permissions, localhost isolation, seccomp and exposed ports.</p>
-<ul class="l"><li><b>Jailer.</b> <code>--jailer</code> stages files into a chroot, drops UID and GID, adds a PID namespace and applies cgroups v2 limits.</li>
+<ul class="l"><li><b>Jailer.</b> On by default for new VMs when a usable <code>jailer</code> binary is present (warned fallback when it is not; <code>--no-jailer</code> opts out): stages files into a chroot, drops UID and GID, adds a PID namespace and applies cgroups v2 limits. Existing VMs keep their stored setting.</li>
 <li><b>Seccomp.</b> Defaults to <code>advanced</code> (strict, kills the process on a violation). Also <code>basic</code>, <code>off</code> or a custom <code>.json</code> or <code>.bpf</code> filter.</li>
 <li><b>Network.</b> Host <code>127.0.0.0/8</code> and host-local sockets are blocked from guests unless you pass <code>--allow-localhost</code>. No host ports are published unless you pass <code>-p</code>.</li></ul></section>
 
@@ -237,7 +237,8 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <tr><td><code>--cpus</code></td><td>Number of vCPUs</td></tr>
 <tr><td><code>-p [HOST_IP:]HOST:GUEST[/tcp|udp]</code></td><td>Publish a port</td></tr>
 <tr><td><code>--tmpfs /cache:size=64M,mode=0755</code></td><td>Mount a RAM-backed filesystem</td></tr>
-<tr><td><code>--jailer</code></td><td>Launch Firecracker through the jailer</td></tr>
+<tr><td><code>--jailer</code></td><td>Launch Firecracker through the jailer (default for new VMs when a usable jailer binary is present)</td></tr>
+<tr><td><code>--no-jailer</code></td><td>Opt out of the default jailer isolation for this VM</td></tr>
 <tr><td><code>--cpu-config file.json</code></td><td>Use a custom CPU config</td></tr>
 <tr><td><code>--allow-localhost</code></td><td>Let the guest reach host localhost</td></tr></table></div>
 <h3>Network policy flags</h3>

@@ -36,6 +36,7 @@ func RunInit() int {
 	// paths preserving image dir skeletons (nginx log/cache dirs).
 	mountWritableTmpfs()
 	bringUpInterfaces()
+	configureInterfaces(cfg)
 	makeDevLinks()
 	copyEtc()
 	applyHostname(cfg)

@@ -14,7 +14,13 @@ import (
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
-func init() { vm.GrowFSHook = guestagent.GrowFS }
+func init() {
+	vm.GrowFSHook = guestagent.GrowFS
+	// Packer exec steps run in a throwaway builder microVM on KVM
+	// hosts (labelled chroot fallback otherwise; KOTO_BUILDER_VM=0
+	// opts out). See internal/image/builder_isolation.go.
+	image.BuilderVMHook = supervisor.ExecutePackerPlanInBuilderVM
+}
 
 // vmCmds gives the VM package the functions that live in other packages.
 // It is the only place where those packages are joined to the vm package.

@@ -88,7 +88,8 @@ sudo koto upgrade --from ./koto  # install a newer local binary (version-checked
 `--prefix DIR` changes the install directory (default `/usr/local/bin`);
 `koto install --skip-doctor` skips the host checks. Beta limits, by
 design: `koto install` itself does not download Firecracker/kernel — `install.sh` does that, and plain `koto upgrade` exits 2 —
-there is no signed release channel configured yet, so koto will not
+there is no signed release channel configured yet
+(design stub: docs/SIGNED-UPGRADE.md), so koto will not
 fetch binaries; download a release tarball and use `--from`.
 
 ## First run
@@ -127,9 +128,13 @@ vsock, balloon, mmds, snapshot, actions) and to the guest agent
 (`/koto-init`, PID 1) over virtio-vsock (`vsock.sock`, CID 3) for
 `exec`, `cp`, `stats`, `top`, `health`. Host networking (TAP, bridge,
 IPAM, NAT, nftables firewall, port publishing) and storage (ext4/
-squashfs/raw volumes) are managed by the CLI on the host. With
-`--jailer`, Firecracker runs in a chroot with UID/GID drop, PID
-namespace, cgroups v2 and seccomp (default `advanced`).
+squashfs/raw volumes) are managed by the CLI on the host. New VMs run Firecracker through the jailer by default when a usable
+`jailer` binary is present: chroot with UID/GID drop, PID namespace,
+cgroups v2 and seccomp (default `advanced`). When the binary is
+missing/unusable, creation warns and falls back to unjailed
+Firecracker (`koto doctor` reports the same warning); pass
+`--no-jailer` (or `jailer: false` in koto.yml) to opt out per VM.
+Existing VMs keep the jailer setting stored on their record.
 
 Secure defaults: guests cannot reach host localhost, and **no host
 ports are published unless you pass `-p HOST:GUEST`**.

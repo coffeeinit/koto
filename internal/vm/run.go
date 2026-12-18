@@ -3,6 +3,7 @@ package vm
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -47,14 +48,14 @@ type Cmds struct {
 
 // RunCmd implements koto run (start is true) and koto create (start is false).
 func RunCmd(rest []string, start bool, c Cmds) error {
-	var detach, autoRemove, smt, trackDirty, entropy, mmds, useJailer, allowLocalhost bool
+	var detach, autoRemove, smt, trackDirty, entropy, mmds, useJailer, noJailer, allowLocalhost bool
 	var name, hostname, netName, ip, restart, envFile, memoryStr string
 	var user, workdir, entrypointStr, stopSignal, cpuTemplate, cpuConfigPath, hugePages string
 	var balloonStr, memHotplugStr, pullPolicy, ymlFile string
 	var seccompMode, seccompFilter, egress, cgroupMem string
 	var cpus, stopTimeout, pcieHotplugPorts, jailerUID, jailerGID, cgroupCPU int
 	var envs, ports, vols, tmpfsSpecs, labels, kernelArgs []string
-	var dnsList, egressAllow, egressDeny, inboundAllow []string
+	var dnsList, egressAllow, egressDeny, inboundAllow, extraNetworks []string
 
 	fs := cli.NewFlags()
 	fs.Bool("d,detach", &detach)
@@ -74,6 +75,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("writable-overlay", &writableOverlay)
 	fs.Str("network,net", &netName)
 	fs.Str("ip", &ip)
+	fs.Slice("extra-network", &extraNetworks)
 	fs.Str("restart", &restart)
 	fs.Slice("label,l", &labels)
 
@@ -96,7 +98,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("mem-hotplug", &memHotplugStr)
 
 	// Security & Isolation flags (CLI parity when no koto.yml is referenced)
+	// The jailer is on by default for new VMs when a usable jailer binary
+	// is present; --jailer requests it explicitly (fail closed when
+	// unavailable) and --no-jailer opts out.
 	fs.Bool("jailer", &useJailer)
+	fs.Bool("no-jailer", &noJailer)
 	fs.Int("jailer-uid", &jailerUID)
 	fs.Int("jailer-gid", &jailerGID)
 	fs.Int("cgroup-cpu", &cgroupCPU)
@@ -141,6 +147,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err != nil {
 		return err
 	}
+	// Jailer choice from the CLI alone, captured before koto.yml hydration
+	// fills unset values: jailer-only flags imply an explicit request, and
+	// --jailer=false is an explicit opt-out like --no-jailer.
+	cliJailerImplied := jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" || cpuset != "" || cpuShares > 0
+	cliJailerOff := noJailer || (fs.Seen("jailer") && !useJailer)
 
 	// Optional koto.yml loading: -f hydrates unset parameters. A cwd
 	// koto.yml is only auto-loaded when NO image argument was given
@@ -185,6 +196,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).
 	var ymlKernel string
 	var isolateLocalhostPtr *bool
+	var ymlJailerChoice *bool // nil: koto.yml says nothing about the jailer
 	if loadedYML != nil {
 		prof, ok := loadedYML.ResolveRunProfile(imageArg)
 		if !ok && len(loadedYML.Images) > 0 {
@@ -273,16 +285,21 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			if seccompMode == "" && prof.Seccomp != "" {
 				seccompMode = prof.Seccomp
 			}
-			if !useJailer && prof.Jailer != nil && prof.Jailer.Enabled {
-				useJailer = true
-				if jailerUID == 0 && prof.Jailer.UID > 0 {
-					jailerUID = prof.Jailer.UID
-				}
-				if jailerGID == 0 && prof.Jailer.GID > 0 {
-					jailerGID = prof.Jailer.GID
-				}
-				if cgroupMem == "" && prof.Jailer.CgroupMem != "" {
-					cgroupMem = prof.Jailer.CgroupMem
+			if prof.Jailer != nil {
+				enabled := prof.Jailer.Enabled
+				ymlJailerChoice = &enabled
+				// Inherit jailer parameters only when the jailer may end
+				// up on; a CLI opt-out (--no-jailer) wins over koto.yml.
+				if enabled && !cliJailerOff {
+					if jailerUID == 0 && prof.Jailer.UID > 0 {
+						jailerUID = prof.Jailer.UID
+					}
+					if jailerGID == 0 && prof.Jailer.GID > 0 {
+						jailerGID = prof.Jailer.GID
+					}
+					if cgroupMem == "" && prof.Jailer.CgroupMem != "" {
+						cgroupMem = prof.Jailer.CgroupMem
+					}
 				}
 			}
 			if prof.Kernel != "" {
@@ -311,6 +328,36 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	if jailerUID < 0 || jailerGID < 0 || cgroupCPU < 0 {
 		return errs.Fail(errs.ExitUsage, "invalid jailer/cgroup value: --jailer-uid, --jailer-gid and --cgroup-cpu must be >= 0")
+	}
+	if useJailer && noJailer {
+		return errs.Fail(errs.ExitUsage, "--jailer and --no-jailer cannot be combined; pass only one")
+	}
+	if cliJailerOff && cliJailerImplied {
+		return errs.Fail(errs.ExitUsage, "--no-jailer cannot be combined with --jailer-uid, --jailer-gid, --cgroup-cpu, --cgroup-mem, --cpuset or --cpu-shares (they need the jailer)")
+	}
+	// Decide jailer enablement for this new VM: CLI choice wins over
+	// koto.yml, which wins over the default (on when a usable jailer
+	// binary is present, warned fallback when it is not). Resolved here
+	// so an explicit request fails before any image pull/build; the
+	// fallback warning is printed once the VM record exists.
+	jailerChoiceForVM := jailerDefault
+	switch {
+	case cliJailerOff:
+		jailerChoiceForVM = jailerOff
+	case useJailer || cliJailerImplied:
+		jailerChoiceForVM = jailerOn
+	case ymlJailerChoice != nil && *ymlJailerChoice:
+		jailerChoiceForVM = jailerOn
+	case ymlJailerChoice != nil:
+		jailerChoiceForVM = jailerOff
+	}
+	var jailerAvail jailer.Availability
+	if jailerChoiceForVM != jailerOff {
+		jailerAvail = jailer.Probe()
+	}
+	jailerEnabled, jailerWarning, jerr := resolveJailer(jailerChoiceForVM, jailerAvail)
+	if jerr != nil {
+		return jerr
 	}
 	if cpus < 0 || cpus > 64 {
 		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
@@ -503,9 +550,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 
-	// Build Jailer spec if enabled
+	// Build the jailer spec when resolved on (explicitly, via koto.yml,
+	// or by default with a usable jailer binary). The spec is stored on
+	// the new VM record, so later starts honour this decision even if
+	// the host's jailer availability changes.
 	var jailSpec *jailer.Spec
-	if useJailer || jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" || cpuset != "" || cpuShares > 0 {
+	if jailerEnabled {
 		sp := jailer.DefaultSpec()
 		sp.Enabled = true
 		if jailerUID > 0 {
@@ -785,17 +835,48 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 
 		v.IP = ip
 		joinNet = n
+		// Secondary networks get real guest NICs eth1+ (compose multi-NIC).
+		seenExtra := map[string]bool{n.Name: true}
+		for _, extraName := range extraNetworks {
+			if seenExtra[extraName] {
+				return errs.Fail(errs.ExitUsage, "--extra-network %s duplicates the primary or another extra network", extraName)
+			}
+			seenExtra[extraName] = true
+			en, err := network.Load(extraName)
+			if err != nil {
+				return err
+			}
+			used := usedIPs(en.Name)
+			for _, e := range v.ExtraInterfaces {
+				if e.Network == en.Name && e.IP != "" {
+					used = append(used, e.IP)
+				}
+			}
+			eip, err := network.NextFreeIP(en, used)
+			if err != nil {
+				return err
+			}
+			_, ipnet, perr := net.ParseCIDR(en.Subnet)
+			if perr != nil {
+				return errs.Fail(errs.ExitFailed, "network %s has invalid subnet %s", en.Name, en.Subnet)
+			}
+			prefix, _ := ipnet.Mask.Size()
+			idx := len(v.ExtraInterfaces) + 1
+			v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{
+				ID: fmt.Sprintf("eth%d", idx), HostDev: TapNameFor(name, idx),
+				Network: en.Name, IP: eip, Prefix: prefix, MAC: MacFor(fmt.Sprintf("%s-eth%d", name, idx)),
+			})
+		}
 	} else if ip != "" {
 		return errs.Fail(errs.ExitUsage, "--ip needs a network (not none)")
 	}
 	if err := os.MkdirAll(Dir(name), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	if jailSpec != nil {
-		_ = jailer.SaveSpec(name, *jailSpec)
-	}
+	syncJailerSpec(name, jailSpec)
 	if err := Save(v); err != nil {
 		_ = os.RemoveAll(Dir(name))
+		_ = jailer.RemoveSpec(name)
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	// Record network membership only once the VM record exists, still under
@@ -805,15 +886,28 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		joinNet.Members = util.AppendUnique(joinNet.Members, name)
 		if err := network.Save(joinNet); err != nil {
 			_ = os.RemoveAll(Dir(name))
+			_ = jailer.RemoveSpec(name)
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 	}
 
+	for _, e := range v.ExtraInterfaces {
+		if e.Network == "" {
+			continue
+		}
+		if en, err := network.Load(e.Network); err == nil {
+			en.Members = util.AppendUnique(en.Members, name)
+			_ = network.Save(en)
+		}
+	}
 	if ipLock != nil {
 		unlockIPAllocation(ipLock)
 		ipLock = nil
 	}
 
+	if jailerWarning != "" {
+		util.Logf("%s", jailerWarning)
+	}
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {
 		util.Outf("%s", name)
@@ -834,6 +928,11 @@ func usedIPs(netName string) []string {
 	for _, v := range List() {
 		if v.Network == netName && v.IP != "" {
 			out = append(out, v.IP)
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.Network == netName && e.IP != "" {
+				out = append(out, e.IP)
+			}
 		}
 	}
 	return out

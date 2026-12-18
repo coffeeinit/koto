@@ -33,7 +33,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ## Why koto
 
-- **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) by default and the Firecracker jailer available opt-in (`--jailer`).
+- **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) and the Firecracker jailer on by default for new VMs (when a usable `jailer` binary is present; warned fallback when it is not, `--no-jailer` opts out).
 - **Familiar UX.** If you can use Docker, you can use `koto run`, `koto exec`, `koto logs`, `koto compose -f compose.yml up`.
 - **Secure by default.** Guests cannot reach host localhost, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
 - **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `koto.yml` or koto's own packer.
@@ -138,7 +138,7 @@ koto build --builder packer -t my-app:latest .
 koto run -d --name my-app -p 3000:3000 my-app:latest
 ```
 
-Install/build steps run inside a builder rootfs **chroot on the host kernel** (trusted code only in beta; builder-microVM isolation is roadmap — do not build untrusted repos yet); a missing builder base image is auto-pulled with progress and cached. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `koto.yml`.
+Install/build steps run in a **throwaway builder microVM** on KVM hosts (own guest kernel, NAT egress for installs, host localhost isolated, no published ports); without KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled builder-rootfs **chroot on the host kernel** (trusted code only; the progress line says which backend ran, and a builder-VM failure never silently downgrades). A missing builder base image is auto-pulled with progress and cached. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `koto.yml`.
 
 **3. GitHub / git URL** — shallow-clones, detects `koto.yml` or packer app, removes the clone after:
 
@@ -179,7 +179,7 @@ flowchart LR
 
 ## Security and networking
 
-- **Jailer.** `--jailer` (or `jailer: true`) stages kernel/rootfs/volumes into a chroot and launches Firecracker's `jailer`: UID/GID drop, PID namespace, resource limits, cgroups v2. Inspect with `koto jailer status|verify|config|cgroups|limits|netns`.
+- **Jailer.** On by default for new VMs when a usable `jailer` binary is present: kernel/rootfs/volumes are staged into a chroot and Firecracker launches through `jailer` (UID/GID drop, PID namespace, resource limits, cgroups v2). If the binary is missing/unusable, creation warns and falls back to unjailed Firecracker (`koto doctor` warns too); `--no-jailer` (or `jailer: false` in koto.yml) opts out per VM, and an explicit `--jailer` fails instead of silently downgrading. Existing VMs keep the jailer setting stored on their record. Inspect with `koto jailer status|verify|config|cgroups|limits|netns`.
 - **Seccomp.** Defaults to `advanced` (Firecracker strict level 2). Also `basic`, `off`, or custom filters; see `koto security profile list|show|export|validate`.
 - **Localhost isolation.** Guests cannot reach host `127.0.0.0/8` or host-local sockets by default (opt out with `--allow-localhost`). No host ports are exposed unless you pass `-p [HOST_IP:]HOST:GUEST[/tcp|udp]`.
 - **Network policy** per network or VM: `--driver nat|isolated|bridged`, `--outbound nat|none|restricted` with `--outbound-allow/deny CIDR[:PORT]`, `--inbound deny|allow`, `--dns IP`. TAP + bridge + NAT + nftables under the hood.
@@ -231,6 +231,8 @@ The companion `koto-registry` is a pure-Go OCI Distribution v2 server with plugg
 | `KOTO_INSECURE_REGISTRY` | Set to `1` to allow plain-HTTP pulls and pushes |
 | `KOTO_JSON_ERRORS` | Set to `1` for structured JSON errors |
 | `KOTO_BUILDER_ROOTFS` | Override packer builder rootfs directory |
+| `KOTO_BUILDER_VM` | Packer builder isolation: unset/`auto` = microVM on KVM hosts, labelled chroot fallback without KVM; `0` = opt out to chroot; `1` = require microVM |
+| `KOTO_BUILDER_CPUS` / `KOTO_BUILDER_MEMORY_MIB` / `KOTO_BUILDER_TIMEOUT` | Builder VM size (default 2 / 2048) and step timeout (default `30m`, `0` disables) |
 
 | Code | Meaning |
 | :-: | :-- |

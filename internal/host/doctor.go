@@ -12,6 +12,7 @@ import (
 	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -104,14 +105,11 @@ func DoctorCmd(rest []string) error {
 		}
 		check(true, "firecracker "+fc.TargetVersion, note)
 	}
-	jailerPath, jailerErr := exec.LookPath("jailer")
-	if jailerErr != nil {
-		warn(false, "jailer (chroot + seccomp + cgroups sandbox)", " — not on PATH: install jailer from the Firecracker v"+fc.TargetVersion+" release")
-	} else if out, err := exec.Command(jailerPath, "--version").CombinedOutput(); err == nil && !versionMatches(string(out), fc.TargetVersion) {
-		warn(false, "jailer version", " — found "+strings.TrimSpace(strings.Split(string(out), "\n")[0])+", want v"+fc.TargetVersion+" to match firecracker")
-	} else {
-		warn(true, "jailer (chroot + seccomp + cgroups sandbox)", " "+jailerPath)
-	}
+	// The jailer is the default for new VMs when usable. Missing or
+	// unusable is a warning, not a failure: creation falls back to
+	// unjailed Firecracker with a warning, and --no-jailer opts out.
+	jStatus, jLabel, jDetail := jailerDoctorCheck(jailer.Probe())
+	record(jStatus, jLabel, jDetail)
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
 	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
 		_, err := exec.LookPath(t)
@@ -146,6 +144,23 @@ func DoctorCmd(rest []string) error {
 		return errs.Fail(errs.ExitHost, "host check failed")
 	}
 	return nil
+}
+
+// jailerDoctorCheck maps a jailer probe to a doctor check. Unavailable
+// or version-mismatched jailer is "warn", never "fail": new VMs fall
+// back to unjailed Firecracker with a warning instead of not booting.
+func jailerDoctorCheck(a jailer.Availability) (status, label, detail string) {
+	label = "jailer (default for new VMs; chroot + seccomp + cgroups sandbox)"
+	if !a.Usable {
+		return "warn", label, " — " + a.Reason +
+			": new VMs will fall back to unjailed Firecracker with a warning; install jailer from the Firecracker v" +
+			fc.TargetVersion + " release, or pass --no-jailer to opt out explicitly"
+	}
+	if !versionMatches(a.Version, fc.TargetVersion) {
+		return "warn", "jailer version", " — found " + a.Version + ", want v" + fc.TargetVersion +
+			" to match firecracker (new VMs still default to the jailer; --no-jailer opts out)"
+	}
+	return "ok", label, " " + a.Path + " (" + a.Version + "; --no-jailer opts out per VM)"
 }
 
 // cpuVirtFlag returns "vmx" or "svm" when /proc/cpuinfo advertises

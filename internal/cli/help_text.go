@@ -99,6 +99,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --tmpfs PATH[:size=64m,mode=1777]   Memory-backed folder (repeatable)
   --writable-overlay VOLUME   Persistent overlay upper on ext4 volume (squashfs root)
   --network NAME|none         Network (default "default", localhost isolated)
+  --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
   --egress nat|none|restricted  Outbound traffic policy for VM
@@ -106,8 +107,12 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --egress-deny CIDR[:PORT]   Deny outbound target
   --inbound-allow CIDR[:PORT] Allow inbound source into VM
   --allow-localhost           Opt out of host localhost (127.0.0.0/8) isolation
-  --jailer                    Run Firecracker inside the jailer chroot
-  --jailer-uid / --jailer-gid Jailer UID/GID (default 1000)
+  --jailer                    Run Firecracker inside the jailer chroot (default for
+                              new VMs when a usable jailer binary is present; explicit
+                              --jailer fails if it is unavailable)
+  --no-jailer                 Opt out of the default jailer isolation for this VM
+                              (also: --jailer=false, or jailer: false in koto.yml)
+  --jailer-uid / --jailer-gid Jailer UID/GID (default 1000; implies --jailer)
   --cgroup-cpu / --cgroup-mem Cgroup v2 CPU quota (us) and memory limit
   --seccomp MODE              advanced (default) | basic | off | FILE
   --seccomp-filter FILE       Custom Firecracker seccomp JSON or BPF filter
@@ -129,7 +134,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --log-max-size SIZE / --log-keep N  Console log rotation at start
 Planned (exit 2, v2): --spread --require
 `,
-	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from koto.yml or pulls), without starting the VM.\n",
+	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from koto.yml or pulls), without starting the VM.\nNew VMs use the jailer by default when a usable jailer binary is present\n(warned fallback to unjailed Firecracker when it is not); --no-jailer opts out.\nExisting VMs keep the jailer setting stored on their record.\n",
 	"ps": `usage: koto ps [-a] [-q] [--filter K=V] [--format TEMPLATE] [--json]
 
   -a, --all     Include created and exited VMs
@@ -171,7 +176,9 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 
 Builds microVM images. Detection order: koto.yml (native, deterministic) ->
 packer (own builder: JS/React, PHP/composer, Python; install/build steps run
-in a builder rootfs/microVM, never on host, output direct ext4/squashfs).
+in a throwaway builder microVM on KVM hosts, labelled chroot fallback
+without KVM or with KOTO_BUILDER_VM=0, never on host, output direct
+ext4/squashfs).
 No Railpack, no BuildKit, no Dockerfile builds. --plan accepts packer plan
 JSON (Railpack BuildPlan compatible). CONTEXT may be a local directory or a
 GitHub/Git URL, so repos without koto.yml still build zero-config.
@@ -211,6 +218,9 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
 	"pull": "usage: koto pull [--force] [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nAlready-current images are skipped after a manifest-digest check\n(\"already up to date (cached)\"); --force re-pulls/repacks anyway.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
 	"vm": `usage: koto vm <verb>
 
+  create [--jailer|--no-jailer] NAME   Empty VM record (jailer on by default
+                                       when a usable jailer binary is present)
+  create|run [flags] IMAGE [...]       Same flags as koto create / koto run
   export NAME -o FILE              Move a VM with its volumes as one file
   import FILE [--name N]           Load an exported VM
   update NAME [--cpus N] [--memory MiB]
@@ -273,6 +283,11 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
 `,
 	"jailer": `usage: koto jailer <verb>
 
+New VMs run through the jailer by default when a usable jailer binary is
+present; when it is missing/unusable, creation warns and falls back to
+unjailed Firecracker. --no-jailer (or jailer: false in koto.yml) opts out
+per VM. Existing VMs keep the jailer setting stored on their record.
+
   status                         Check jailer binary and chroot directory
   verify                         Verify firecracker & jailer binaries
   config show|set VM [flags]     Configure chroot/uid/gid/cgroup/pid-ns per VM
@@ -316,7 +331,7 @@ Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
   df                  Show disk usage
 `,
 	"info":     "usage: koto info [--json]\n",
-	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
+	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
 	"node":     "usage: koto node [detail|ls] [--json] [-o json]\n\nLocal node detail (v1 single host): hostname, CPU/memory/disk, KVM, Firecracker version, VM counts, networks, storage. Cluster registration is v1.1; role is standalone.\n",
 	"version":  "usage: koto version [--json]\n",
 	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",

@@ -43,9 +43,14 @@ binaries.** Detection (local dir or cloned GitHub repo):
 Force with `--builder auto|koto|packer`; `--plan packer-plan.json`
 accepts plan JSON. Install/build exec steps run inside a builder
 rootfs (provider base image auto-pulled by koto itself on first use,
-e.g. `node:22-alpine`, cached after; or `KOTO_BUILDER_ROOTFS` dir) via labelled
-root chroot backend on the host kernel in beta (trusted code only;
-builder-microVM isolation is roadmap, not yet implemented). Resulting rootfs is packed
+e.g. `node:22-alpine`, cached after; or `KOTO_BUILDER_ROOTFS` dir).
+On KVM hosts they run in a **throwaway builder microVM** booted by
+koto (NAT egress, localhost isolated, no published ports); without
+KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled root
+chroot on the host kernel (trusted code only, progress line says so).
+`KOTO_BUILDER_VM=1` requires the microVM. A builder-VM failure never
+silently downgrades to chroot. `koto.yml` run/packages steps still
+use the chroot. Resulting rootfs is packed
 **directly** to ext4/squashfs, no OCI round-trip.
 
 ## How Fly.io / AWS do rootfs (verified notes)

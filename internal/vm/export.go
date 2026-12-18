@@ -118,6 +118,9 @@ func ImportCmd(rest []string) error {
 	if err := ensureDir(Dir(v.Name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	// Import preserves the exported record's jailer setting exactly;
+	// sync the sidecar so a stale spec cannot override it.
+	syncJailerSpec(v.Name, v.Jailer)
 	if err := Save(&v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -235,6 +238,9 @@ func CloneCmd(rest []string) error {
 	if err := ensureDir(Dir(dst.Name)); err != nil {
 		return fail(errs.Fail(errs.ExitFailed, "%v", err))
 	}
+	// Clone preserves the source record's jailer setting exactly; sync
+	// the sidecar so a stale spec cannot override it.
+	syncJailerSpec(dst.Name, dst.Jailer)
 	if err := Save(&dst); err != nil {
 		_ = os.RemoveAll(Dir(dst.Name))
 		return fail(errs.Fail(errs.ExitFailed, "%v", err))

@@ -27,7 +27,15 @@ type GuestConfig struct {
 	// KeepAlive: VM stays up (agent serving exec) after workload exits,
 	// until koto stop. MicroVM semantics, not container semantics:
 	// alpine /bin/sh exiting must not kill the VM.
-	KeepAlive bool `json:"KeepAlive,omitempty"`
+	KeepAlive  bool             `json:"KeepAlive,omitempty"`
+	Interfaces []GuestInterface `json:"Interfaces,omitempty"`
+}
+
+// GuestInterface is a secondary NIC (eth1+) configured by guest init.
+type GuestInterface struct {
+	Name   string `json:"Name"`
+	IP     string `json:"IP"`
+	Prefix int    `json:"Prefix"`
 }
 
 // Vsock constants shared by the host and the guest.

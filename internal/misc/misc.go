@@ -54,6 +54,8 @@ memory: 256MiB
 cpu_template: None
 tmpfs:
   - /tmp:size=64M,mode=1777
+# Jailer is on by default for new VMs when a usable binary is present;
+# true requires it (fail if unavailable), false opts out.
 jailer: true
 seccomp: advanced
 isolate_localhost: true
@@ -67,6 +69,7 @@ defaults:
   cpus: 1
   memory: 256MiB
   cpu_template: C3
+  # Jailer defaults on for new VMs when usable; true requires it, false opts out.
   jailer: true
   seccomp: advanced
   isolate_localhost: true
@@ -165,7 +168,7 @@ _koto_completions() {
     kernel) COMPREPLY=( $(compgen -W "ls install inspect verify use remove" -- "${cur}") ) ;;
     build) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --strip --label --no-cache" -- "${cur}") ) ;;
     convert) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --size --comp --source-format --kernel --strip --label" -- "${cur}") ) ;;
-    run|create) COMPREPLY=( $(compgen -W "-d --name -f --file --pull --cpus --memory --cpu-template --cpu-config -p -v --tmpfs --network --dns --egress --egress-allow --egress-deny --inbound-allow --allow-localhost --jailer --seccomp --seccomp-filter -e -w -u --rm" -- "${cur}") ) ;;
+    run|create) COMPREPLY=( $(compgen -W "-d --name -f --file --pull --cpus --memory --cpu-template --cpu-config -p -v --tmpfs --network --dns --egress --egress-allow --egress-deny --inbound-allow --allow-localhost --jailer --no-jailer --seccomp --seccomp-filter -e -w -u --rm" -- "${cur}") ) ;;
   esac
 }
 complete -F _koto_completions koto

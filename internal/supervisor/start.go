@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coffeeinit/koto/internal/agentproto"
 	"github.com/coffeeinit/koto/internal/bootcfg"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
@@ -87,6 +88,21 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
 			return err
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.Network == "" || e.HostDev == "" {
+				continue
+			}
+			en, err := network.Load(e.Network)
+			if err != nil {
+				return err
+			}
+			if err := network.HostSetup(effectiveVMNetwork(v, en)); err != nil {
+				return err
+			}
+			if err := network.VMNetUp(e.HostDev, en.Bridge); err != nil {
+				return err
+			}
 		}
 		ports, err := network.PortsUp(v.Ports, v.IP, n)
 		if err != nil {
@@ -247,6 +263,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		ConfigDrivePath: vm.ConfigDrive(v.Name),
 		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
 		RootRateLimiter: v.RootRateLimiter,
+		Interfaces:      guestInterfaces(v),
 	}
 	for i, m := range v.Mounts {
 		fsType := m.FSType
@@ -303,6 +320,16 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})
 	}
 	return bootcfg.BuildConfigDrive(in)
+}
+
+func guestInterfaces(v *vm.KotoVM) []agentproto.GuestInterface {
+	var out []agentproto.GuestInterface
+	for _, e := range v.ExtraInterfaces {
+		if e.IP != "" {
+			out = append(out, agentproto.GuestInterface{Name: e.ID, IP: e.IP, Prefix: e.Prefix})
+		}
+	}
+	return out
 }
 
 // Supervise owns one VM: it launches Firecracker, records state, applies the

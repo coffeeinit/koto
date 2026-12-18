@@ -32,27 +32,38 @@ Share only the summary tail + FAILED lines.
       squashfs-overlay, squashfs+ext4-volume, ext4+volume
       (write → restart → verify → rm/recreate → verify)
 - [ ] Packer JS/PHP/Python + GitHub `coffeeinit/tensemi` build → run → curl
+      (builder microVM backend on KVM; `KOTO_BUILDER_VM=0` chroot and
+      no-KVM fallback both labelled in progress output)
 - [ ] Compose up/ps/logs/down with healthcheck `service_healthy`
 - [ ] Snapshot create → stop → restore → exec; diff snapshot
-- [ ] Jailer mode boot (`--jailer`) + seccomp advanced; localhost
+- [ ] Jailer mode boot (default for new VMs; `--no-jailer` opt-out) + seccomp advanced; localhost
       isolation (guest cannot reach host 127.0.0.0/8 by default)
 - [ ] Balloon/hotplug-memory/mmds/entropy/serial live subset
 - [ ] Clean-checkout release QA: install.sh on fresh host, doctor green
 
 ## Known limits (documented, not hidden)
 
-- Builder isolation: packer/koto.yml build steps run in a **root chroot
-  on the host kernel** in beta — trusted code only. Builder-microVM
-  isolation is roadmap. Do not build untrusted repos yet.
-- Jailer is **opt-in** (`--jailer`); seccomp advanced is default.
-  Defaulting jailer on needs chroot staging fixes (basename collisions,
-  per-VM uid) + KVM proof.
+- Builder isolation: **packer** exec steps run in a throwaway builder
+  microVM on KVM hosts (labelled chroot fallback without KVM or with
+  `KOTO_BUILDER_VM=0`; no silent downgrade) — implemented, KVM proof
+  still pending above, so treat untrusted-repo builds as unproven
+  until that item is green. `koto.yml` run/packages steps still run
+  in a **root chroot on the host kernel** — trusted recipes only.
+- Jailer is **default-on for new VMs** when a usable `jailer` binary is
+  present (warned fallback to unjailed Firecracker when it is not;
+  `--no-jailer` / `jailer: false` opts out; existing records unchanged);
+  seccomp advanced is default. KVM proof of the jailed boot path is still
+  pending (see checklist above), as are chroot staging hardening items
+  (basename collisions, per-VM uid).
 - Published ports bind all interfaces by default (Docker semantics);
   use `-p 127.0.0.1:HOST:GUEST` for localhost-only.
-- Compose secondary networks: membership/alias only, no guest NIC
-  (single eth0 in v1); drift on existing VMs warns, does not recreate.
+- Compose secondary networks get real guest NICs (eth1+, tap/IPAM,
+  guest-init IP config; `--extra-network`); drift on existing VMs
+  warns, does not recreate — down/up to add NICs to an existing VM.
+  Live multi-NIC ping proof is a KVM item above.
 - Remote `koto upgrade` download: deferred until signed release channel
   (`--check`/`--from` work; verify the binary you pass).
+  Design stub only: docs/SIGNED-UPGRADE.md — no key, no channel, no code.
 - `koto vm vsock listen`: impossible via Firecracker host UDS protocol.
 - Enclave / device-passthrough / pmem / PCIe hotplug live proof needs
   specific host hardware; CLI + typed client + mock tests exist.

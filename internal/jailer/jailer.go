@@ -103,6 +103,17 @@ func SaveSpec(vmName string, s Spec) error {
 	return util.WriteJSON(SpecPath(vmName), &s)
 }
 
+// RemoveSpec deletes any persisted jailer config for vmName. New-VM
+// creation calls it when the VM is created without the jailer, so a stale
+// spec left by a removed VM of the same name cannot re-enable the jailer
+// at start time (the supervisor honours an enabled sidecar spec).
+func RemoveSpec(vmName string) error {
+	if err := os.Remove(SpecPath(vmName)); err != nil && !os.IsNotExist(err) {
+		return errs.Fail(errs.ExitFailed, "remove stale jailer config: %v", err)
+	}
+	return nil
+}
+
 // BuildJailerArgs builds the Firecracker `jailer` CLI invocation followed by `--` and Firecracker args.
 func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []string) []string {
 	base := s.ChrootBaseDir
@@ -204,22 +215,26 @@ func Group(rest []string, h Hooks) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "status":
-		jailBin, jerr := exec.LookPath("jailer")
-		if jerr != nil {
+		a := Probe()
+		jailBin := a.Path
+		if jailBin == "" {
 			jailBin = "missing"
 		}
-		util.Outf("firecracker=%s jailer=%s chroot_base=%s", fc.Version(), jailBin, state.StatePath("jailer"))
+		util.Outf("firecracker=%s jailer=%s usable=%v chroot_base=%s", fc.Version(), jailBin, a.Usable, state.StatePath("jailer"))
+		if !a.Usable {
+			util.Logf("warn  %s; new VMs fall back to unjailed Firecracker (pass --no-jailer to opt out explicitly)", a.Reason)
+		}
 		return nil
 	case "verify":
 		fcBin, err := exec.LookPath("firecracker")
 		if err != nil {
 			return errs.Fail(errs.ExitHost, "firecracker not found")
 		}
-		jb, jerr := exec.LookPath("jailer")
-		if jerr != nil {
-			return errs.Fail(errs.ExitHost, "jailer not found (firecracker=%s); install the Firecracker jailer binary for chroot isolation", fcBin)
+		a := Probe()
+		if !a.Usable {
+			return errs.Fail(errs.ExitHost, "%s (firecracker=%s); install the Firecracker jailer binary for chroot isolation", a.Reason, fcBin)
 		}
-		util.Outf("firecracker=%s jailer=%s", fcBin, jb)
+		util.Outf("firecracker=%s jailer=%s", fcBin, a.Path)
 		return nil
 	case "config":
 		return configCmd(args, h)

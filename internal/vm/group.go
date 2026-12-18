@@ -10,6 +10,7 @@ import (
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/profile"
@@ -27,8 +28,11 @@ func VMGroup(rest []string, c Cmds) error {
 	case "ls", "list":
 		return PSCmd(args)
 	case "create":
-		if len(args) == 1 {
-			return createEmpty(args[0])
+		if name, choice, handled, err := parseEmptyCreate(args); handled {
+			if err != nil {
+				return err
+			}
+			return createEmptyWithJailer(name, choice)
 		}
 		return RunCmd(args, false, c)
 	case "run":
@@ -198,13 +202,63 @@ func VMGroup(rest []string, c Cmds) error {
 	return errs.Fail(errs.ExitUsage, "unknown vm command %q. Run koto help vm.", verb)
 }
 
-// createEmpty implements koto vm create NAME. It makes a record with the default network and no image.
+// parseEmptyCreate recognises `koto vm create [--jailer|--no-jailer] NAME`
+// (an empty record, no image). Anything else is handled by RunCmd, where
+// the positional is an IMAGE. handled is false for the RunCmd form.
+func parseEmptyCreate(args []string) (name string, choice jailerChoice, handled bool, err error) {
+	choice = jailerDefault
+	var pos []string
+	for _, a := range args {
+		switch a {
+		case "--jailer", "--jailer=true":
+			if choice == jailerOff {
+				return "", choice, true, errs.Fail(errs.ExitUsage, "--jailer and --no-jailer cannot be combined; pass only one")
+			}
+			choice = jailerOn
+		case "--no-jailer", "--no-jailer=true", "--jailer=false":
+			if choice == jailerOn {
+				return "", choice, true, errs.Fail(errs.ExitUsage, "--jailer and --no-jailer cannot be combined; pass only one")
+			}
+			choice = jailerOff
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) != 1 || strings.HasPrefix(pos[0], "-") {
+		return "", choice, false, nil
+	}
+	// A lone positional is the empty-record form (existing behaviour);
+	// with jailer flags it stays that form rather than becoming an image.
+	return pos[0], choice, true, nil
+}
+
+// createEmpty implements koto vm create NAME with the default jailer choice.
 func createEmpty(name string) error {
+	return createEmptyWithJailer(name, jailerDefault)
+}
+
+// createEmptyWithJailer makes a record with the default network and no
+// image. Like run/create, the jailer defaults on when a usable binary is
+// present, with a warned fallback when it is not.
+func createEmptyWithJailer(name string, choice jailerChoice) error {
 	if err := util.ValidName("vm", name); err != nil {
 		return err
 	}
 	if util.FileExists(JSONPath(name)) {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists", name)
+	}
+	var jailerAvail jailer.Availability
+	if choice != jailerOff {
+		jailerAvail = jailer.Probe()
+	}
+	jailerEnabled, jailerWarning, err := resolveJailer(choice, jailerAvail)
+	if err != nil {
+		return err
+	}
+	var jailSpec *jailer.Spec
+	if jailerEnabled {
+		sp := jailer.DefaultSpec()
+		jailSpec = &sp
 	}
 	// Same IP-allocation lock as run: concurrent creates/runs must not be
 	// handed the same address.
@@ -225,18 +279,25 @@ func createEmpty(name string) error {
 		Name: name, Hostname: name, State: "created",
 		CPUs: 1, MemoryMiB: 256, Network: n.Name, IP: ip,
 		MAC: MacFor(name), Restart: "no", CreatedAt: util.NowStamp(),
+		Jailer: jailSpec,
 	}
 	if err := ensureDir(Dir(name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	syncJailerSpec(name, jailSpec)
 	if err := Save(v); err != nil {
 		_ = removeDirAll(Dir(name))
+		_ = jailer.RemoveSpec(name)
 		return err
 	}
 	n.Members = util.AppendUnique(n.Members, name)
 	if err := network.Save(n); err != nil {
 		_ = removeDirAll(Dir(name))
+		_ = jailer.RemoveSpec(name)
 		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	if jailerWarning != "" {
+		util.Logf("%s", jailerWarning)
 	}
 	stateEvent("vm", name, "create", "")
 	util.Outf("%s", name)

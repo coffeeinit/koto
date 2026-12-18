@@ -448,9 +448,6 @@ func up(file, project string, services []service, c vm.Cmds) error {
 				return err
 			}
 		}
-		if len(s.Networks) > 1 {
-			util.Logf("warn  service %s declares %d networks; only the primary (%s) gets a guest NIC in v1 — secondary networks are membership/alias records only, not reachable from the guest", s.Name, len(s.Networks), s.Network)
-		}
 		if v, err := vm.Load(vmName); err == nil {
 			if v.Image != s.Image {
 				util.Outf("%s  exists with image %s (compose file says %s); not recreating — use compose down/up to apply", vmName, v.Image, s.Image)
@@ -568,6 +565,11 @@ func runArgs(project string, s service) []string {
 	if s.Network != "" {
 		rargs = append(rargs, "--network", s.Network)
 	}
+	for _, sn := range s.Networks {
+		if sn.Name != s.Network && sn.Name != "default" {
+			rargs = append(rargs, "--extra-network", sn.Name)
+		}
+	}
 	if s.StopSignal != "" {
 		rargs = append(rargs, "--stop-signal", s.StopSignal)
 	}
@@ -655,11 +657,9 @@ func checkAttachable(s service, vmName string) error {
 	return nil
 }
 
-// attachNetworks attaches the VM to every network of s: membership plus
-// aliases are persisted on each network record. The primary network
-// (s.Network) owns the VM's one NIC/IP via `koto run --network`; secondary
-// networks have no guest interface yet (Firecracker VM has a single eth0),
-// so their attachment is the persisted membership/alias record.
+// attachNetworks persists membership/aliases on each network record.
+// Guest NICs: primary eth0 via `koto run --network`, secondary eth1+
+// via `--extra-network` (real tap/IP/guest config, see vm.RunCmd).
 func attachNetworks(s service, vmName string) error {
 	if err := checkAttachable(s, vmName); err != nil {
 		return err

@@ -86,6 +86,7 @@ type ConfigInput struct {
 	Mounts              []MountInput
 	Tmpfs               []TmpfsInput
 	KeepAlive           bool
+	Interfaces          []agentproto.GuestInterface
 	RootRateLimiter     *fc.RateLimiter
 }
 
@@ -128,6 +129,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		DNS:          dns,
 		StopSignal:   in.StopSignal,
 		KeepAlive:    in.KeepAlive,
+		Interfaces:   in.Interfaces,
 	}
 	for i, m := range in.Mounts {
 		if i > 23 {

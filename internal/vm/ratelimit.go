@@ -213,69 +213,82 @@ func (f *netRateLimitFlags) direction(prefix string, d netDirectionFlags) (*fc.R
 
 // The apply* helpers persist a rate limiter on the VM record (so it is
 // re-applied at boot and shown by inspect) and PATCH the live Firecracker
-// API when the VM is running or paused. A nil limiter removes the limit.
+// API when the VM is running or paused, rolling the record back if the
+// PATCH fails (recordBeforeAPI). A nil limiter removes the limit.
 
 func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
-	found := false
+	idx := -1
 	patchID := driveID
 	for i := range v.Mounts {
 		if driveID == v.Mounts[i].DriveID || driveID == v.Mounts[i].Volume {
-			v.Mounts[i].RateLimiter = rl
+			idx = i
 			if v.Mounts[i].DriveID != "" {
 				patchID = v.Mounts[i].DriveID
 			}
-			found = true
 			break
 		}
 	}
-	if !found && v.State != "running" && v.State != "paused" {
+	if idx < 0 && !isLive(v) {
 		return errs.NotFound("drive", driveID)
 	}
-	if found {
-		if err := saveOrFail(v); err != nil {
+	var orig *KotoVM
+	if idx >= 0 {
+		var err error
+		if orig, err = cloneVM(v); err != nil {
 			return err
 		}
+		v.Mounts[idx].RateLimiter = rl
 	}
-	if v.State == "running" || v.State == "paused" {
-		patch := rl
-		if patch == nil {
-			patch = zeroRateLimiter()
-		}
+	patch := rl
+	if patch == nil {
+		patch = zeroRateLimiter()
+	}
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{
 			DriveID: patchID, RateLimiter: patch,
 		})
+	}); err != nil {
+		return err
 	}
-	util.Outf("%s %s", v.Name, driveID)
+	if !isLive(v) {
+		util.Outf("%s %s", v.Name, driveID)
+	}
 	return nil
 }
 
 func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
-	found := false
+	idx := -1
 	for i := range v.Pmem {
 		if v.Pmem[i].ID == id {
-			v.Pmem[i].RateLimiter = rl
-			found = true
+			idx = i
 			break
 		}
 	}
-	if !found && v.State != "running" && v.State != "paused" {
+	if idx < 0 && !isLive(v) {
 		return errs.NotFound("pmem", id)
 	}
-	if found {
-		if err := saveOrFail(v); err != nil {
+	var orig *KotoVM
+	if idx >= 0 {
+		var err error
+		if orig, err = cloneVM(v); err != nil {
 			return err
 		}
+		v.Pmem[idx].RateLimiter = rl
 	}
-	if v.State == "running" || v.State == "paused" {
-		patch := rl
-		if patch == nil {
-			patch = zeroRateLimiter()
-		}
+	patch := rl
+	if patch == nil {
+		patch = zeroRateLimiter()
+	}
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 		return fc.NewClient(APIPath(v.Name)).PatchPmem(fc.PmemPatch{
 			ID: id, RateLimiter: patch,
 		})
+	}); err != nil {
+		return err
 	}
-	util.Outf("%s %s", v.Name, id)
+	if !isLive(v) {
+		util.Outf("%s %s", v.Name, id)
+	}
 	return nil
 }
 
@@ -284,6 +297,10 @@ func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
 func applyNetRateLimit(v *KotoVM, ifaceID string, rx, tx *fc.RateLimiter, remove bool) error {
 	if ifaceID != "eth0" {
 		return errs.NotFound("network interface", ifaceID)
+	}
+	orig, err := cloneVM(v)
+	if err != nil {
+		return err
 	}
 	if remove {
 		v.RxRateLimiter, v.TxRateLimiter = nil, nil
@@ -295,21 +312,18 @@ func applyNetRateLimit(v *KotoVM, ifaceID string, rx, tx *fc.RateLimiter, remove
 			v.TxRateLimiter = tx
 		}
 	}
-	if err := saveOrFail(v); err != nil {
-		return err
+	patch := fc.NetworkInterfacePatch{IfaceID: ifaceID}
+	if remove {
+		patch.RxRateLimiter = zeroRateLimiter()
+		patch.TxRateLimiter = zeroRateLimiter()
+	} else {
+		patch.RxRateLimiter = rx
+		patch.TxRateLimiter = tx
 	}
-	if v.State == "running" || v.State == "paused" {
-		patch := fc.NetworkInterfacePatch{IfaceID: ifaceID}
-		if remove {
-			patch.RxRateLimiter = zeroRateLimiter()
-			patch.TxRateLimiter = zeroRateLimiter()
-		} else {
-			patch.RxRateLimiter = rx
-			patch.TxRateLimiter = tx
-		}
-		if err := fc.NewClient(APIPath(v.Name)).PatchNetworkInterface(patch); err != nil {
-			return err
-		}
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+		return fc.NewClient(APIPath(v.Name)).PatchNetworkInterface(patch)
+	}); err != nil {
+		return err
 	}
 	util.Outf("%s %s", v.Name, ifaceID)
 	return nil

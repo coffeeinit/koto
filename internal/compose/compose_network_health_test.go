@@ -228,3 +228,24 @@ func TestWaitHealthyRetriesAndStartPeriod(t *testing.T) {
 		t.Fatalf("retries wait: err=%v calls=%d", err, calls)
 	}
 }
+
+func TestRunArgsExtraNetworks(t *testing.T) {
+	s := service{Name: "web", Image: "alpine", Network: "backend", Networks: []serviceNetwork{{Name: "backend"}, {Name: "frontend"}}}
+	args := runArgs("proj", s)
+	joined := ""
+	for _, a := range args {
+		joined += a + " "
+	}
+	if !containsArg(args, "--extra-network") || !containsArg(args, "frontend") {
+		t.Fatalf("runArgs missing extra-network frontend: %s", joined)
+	}
+}
+
+func containsArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}

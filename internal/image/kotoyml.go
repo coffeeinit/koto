@@ -677,8 +677,10 @@ func parseJailer(sm, secMap, defaults map[string]any) *YMLJailer {
 			CgroupMem: yamlx.Str(jm["cgroup_mem"]),
 		}
 	}
-	if bVal, ok := yamlx.BoolOk(defaults["jailer"]); ok && bVal {
-		return &YMLJailer{Enabled: true}
+	if bVal, ok := yamlx.BoolOk(defaults["jailer"]); ok {
+		// defaults: jailer: false is an explicit opt-out of the
+		// new-VM jailer default, not an absence of configuration.
+		return &YMLJailer{Enabled: bVal}
 	}
 	return nil
 }
