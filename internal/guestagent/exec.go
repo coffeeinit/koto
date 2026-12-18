@@ -30,7 +30,10 @@ func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
 		}
 		switch m.Type {
 		case "stdout", "stderr":
-			data, _ := base64.StdEncoding.DecodeString(m.Data)
+			data, err := base64.StdEncoding.DecodeString(m.Data)
+			if err != nil {
+				return 1, errs.Fail(errs.ExitFailed, "invalid agent output: %v", err)
+			}
 			if m.Type == "stdout" {
 				os.Stdout.Write(data)
 			} else {
@@ -40,6 +43,8 @@ func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
 			return m.Code, nil
 		case "error":
 			return 1, errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
+		default:
+			return 1, errs.Fail(errs.ExitFailed, "unexpected agent message type %q", m.Type)
 		}
 	}
 }
@@ -71,6 +76,8 @@ func ExecCapture(v *vm.KotoVM, argv, env []string, dir string) (int, string, err
 			return m.Code, output.String(), nil
 		case "error":
 			return 1, output.String(), errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
+		default:
+			return 1, output.String(), errs.Fail(errs.ExitFailed, "unexpected agent message type %q", m.Type)
 		}
 	}
 }
@@ -90,6 +97,14 @@ func CmdExec(rest []string) error {
 	}
 	if len(args) < 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsageExec)
+	}
+	for _, e := range envs {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	if workdir != "" && !strings.HasPrefix(workdir, "/") {
+		return errs.Fail(errs.ExitUsage, "invalid --workdir %q (must be an absolute guest path)", workdir)
 	}
 	v, err := vm.Load(args[0])
 	if err != nil {
@@ -147,6 +162,16 @@ func CmdHealth(rest []string) error {
 			}
 			return errs.Fail(errs.ExitFailed, "unhealthy (exit %d): %s", code, strings.TrimSpace(output))
 		}
+		// Re-check the VM itself: waiting on a VM that has exited (or been
+		// removed) would otherwise poll a dead agent forever.
+		cur, lerr := vm.Load(v.Name)
+		if lerr != nil {
+			return lerr
+		}
+		if cur.State != "running" {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s; it will not become healthy", cur.Name, cur.State)
+		}
+		v = cur
 		time.Sleep(2 * time.Second)
 	}
 }

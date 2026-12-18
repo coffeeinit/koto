@@ -110,12 +110,12 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 		return err
 	}
 	if v.State == "running" || v.State == "paused" {
-    return errs.Fail(
-        errs.ExitFailed,
-        "stop vm %s before attaching volume %s",
-        v.Name,
-        volName,
-    )
+		return errs.Fail(
+			errs.ExitFailed,
+			"stop vm %s before attaching volume %s",
+			v.Name,
+			volName,
+		)
 	}
 	for _, m := range v.Mounts {
 		if m.Volume == volName {

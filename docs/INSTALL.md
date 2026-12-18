@@ -51,8 +51,23 @@ Makefile targets as they really are: `koto`, `koto-init`, `koto-full`,
 (`CGO_ENABLED=0`); the host CLI can also act as `/koto-init` inside a
 guest, the standalone `koto-init` is the slim guest PID 1.
 
-`koto install|uninstall|upgrade` are specified for v1 but **not built
-yet** (they exit 2); use the steps above.
+Once you have a `koto` binary, it can install itself:
+
+```bash
+sudo ./koto install            # -> /usr/local/bin/koto (+ sibling koto-init),
+                               #    creates state dirs, then runs doctor checks
+sudo koto uninstall            # removes the binaries, preserves state
+sudo koto uninstall --purge    # also deletes $KOTO_HOME
+koto upgrade --check           # running/installed versions
+sudo koto upgrade --from ./koto  # install a newer local binary (version-checked)
+```
+
+`--prefix DIR` changes the install directory (default `/usr/local/bin`);
+`koto install --skip-doctor` skips the host checks. Beta limits, by
+design: install does **not** download Firecracker or a guest kernel
+(doctor lists what is missing), and plain `koto upgrade` exits 2 —
+there is no signed release channel configured yet, so koto will not
+fetch binaries; download a release tarball and use `--from`.
 
 ## First run
 
@@ -73,7 +88,7 @@ koto stop py-test && koto rm py-test
 | Binaries | `$(PREFIX)` default `/usr/local/bin/koto`, `/usr/local/bin/koto-init` |
 | State root | `$KOTO_HOME`, default **`/var/lib/koto`** (mode 0700) |
 | State subdirs | `images/ vms/ volumes/ networks/ network-groups/ kernels/ profiles/ tmp/`, plus `events.log` |
-| Per-VM runtime | `$KOTO_HOME/vms/<name>/api.sock` (Firecracker API), `vsock.sock` (guest agent, CID 3) |
+| Per-VM runtime | `$KOTO_HOME/vms/<name>/api.sock` (Firecracker API), `vsock.sock` (guest agent, CID 3), `metrics.json` (Firecracker metrics file, one JSON record per flush; rotated to `metrics.json.1` past 16MiB) |
 | Guest | `/koto-init` as PID 1 inside the microVM rootfs |
 
 Environment: `KOTO_HOME` (state root), `KOTO_KERNEL` (default vmlinux,
@@ -117,7 +132,9 @@ are aliases to the canonical commands, never a second implementation.
 
 ### Missing vs Docker / v1 spec
 
-- `koto install|uninstall|upgrade|debug`: specified, not built (exit 2).
+- `koto debug`: specified, not built (exit 2). `koto install|uninstall`
+  work locally (see above); remote `koto upgrade` is deferred until a
+  signed release channel exists (`--from`/`--check` work).
 - `koto snapshot-editor`: needs Firecracker companion tool (exit 2).
 - No Docker equivalents by design: no Dockerfile, no daemon, no
   Swarm/Kubernetes orchestration in v1 (that is the separate v2 spec:

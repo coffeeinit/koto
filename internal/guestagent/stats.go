@@ -25,23 +25,41 @@ func CmdStats(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageStats)
 	}
 	var rows []map[string]any
+	var firstErr error
+	seen := map[string]bool{}
 	for _, name := range args {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		v, err := vm.Load(name)
 		if err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		c, err := Dial(v)
 		if err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		resp, err := c.Request(agentproto.Msg{Op: "stats"})
 		c.Close()
 		if err != nil {
-			return err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		s := resp.Stats
 		if s == nil {
-			return errs.Fail(errs.ExitFailed, "guest returned no stats")
+			if firstErr == nil {
+				firstErr = errs.Fail(errs.ExitFailed, "guest in vm %s returned no stats", name)
+			}
+			continue
 		}
 		rows = append(rows, map[string]any{
 			"Name": v.Name,
@@ -52,7 +70,12 @@ func CmdStats(rest []string) error {
 		})
 	}
 	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "CPU", Header: "CPU"}, {Key: "Mem", Header: "MEM"}, {Key: "Disk", Header: "DISK R/W"}, {Key: "Net", Header: "NET RX/TX"}}
-	return cli.RenderRows(rows, cols, lf, "Name")
+	if len(rows) > 0 {
+		if err := cli.RenderRows(rows, cols, lf, "Name"); err != nil {
+			return err
+		}
+	}
+	return firstErr
 }
 
 // CmdTop implements koto top NAME... It lists the processes of the guest.

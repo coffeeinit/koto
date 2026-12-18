@@ -141,7 +141,7 @@ func CompletionCmd(rest []string) error {
 	} else if len(rest) > 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
-	const cmds = "run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
+	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
 	case "bash":
 		fmt.Printf(`# koto v1.0.0 bash completion
@@ -195,11 +195,10 @@ compdef _koto koto
 	return nil
 }
 
-// NotBuiltCmd is for commands that are specified but not built (install, uninstall, upgrade, debug).
+// NotBuiltCmd is for commands that are specified but not built (debug).
+// install/uninstall/upgrade live in install.go.
 func NotBuiltCmd(name string) error {
 	switch name {
-	case "install", "uninstall", "upgrade":
-		return errs.NotBuilt("koto "+name, "Host setup is manual for now: koto doctor lists what is missing.")
 	case "debug":
 		return errs.NotBuilt("koto debug", "Toolbox shell without changing the image. koto exec works today.")
 	}

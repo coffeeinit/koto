@@ -4,7 +4,9 @@ package vm
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,10 +51,11 @@ type TmpfsMount struct {
 
 // VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0).
 type VMPmemConfig struct {
-	ID         string `json:"ID"`
-	PathOnHost string `json:"PathOnHost"`
-	RootDevice bool   `json:"RootDevice,omitempty"`
-	ReadOnly   bool   `json:"ReadOnly,omitempty"`
+	ID          string          `json:"ID"`
+	PathOnHost  string          `json:"PathOnHost"`
+	RootDevice  bool            `json:"RootDevice,omitempty"`
+	ReadOnly    bool            `json:"ReadOnly,omitempty"`
+	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
 }
 
 // VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0).
@@ -143,6 +146,7 @@ type KotoVM struct {
 	Protected        bool                  `json:"Protected,omitempty"`
 	Locked           bool                  `json:"Locked,omitempty"`
 	Preset           string                `json:"Preset,omitempty"`
+	RootfsFormat     string                `json:"RootfsFormat,omitempty"` // expected rootfs format from a preset: squashfs|ext4
 	Ports            []network.PortMap     `json:"Ports,omitempty"`
 	Mounts           []VMMount             `json:"Mounts,omitempty"`
 	Tmpfs            []TmpfsMount          `json:"Tmpfs,omitempty"`
@@ -157,6 +161,9 @@ type KotoVM struct {
 	Jailer           *jailer.Spec          `json:"Jailer,omitempty"`
 	SeccompMode      string                `json:"SeccompMode,omitempty"`   // advanced | basic | off
 	SeccompFilter    string                `json:"SeccompFilter,omitempty"` // path to custom filter JSON/BPF
+	Firecracker      *fc.StartOptions      `json:"Firecracker,omitempty"`   // koto firecracker start process flags
+	RxRateLimiter    *fc.RateLimiter       `json:"RxRateLimiter,omitempty"` // eth0 rx_rate_limiter
+	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"` // eth0 tx_rate_limiter
 	Network          string                `json:"Network"`
 	IP               string                `json:"IP,omitempty"`
 	MAC              string                `json:"MAC,omitempty"`
@@ -200,6 +207,22 @@ func VsockPathOf(v *KotoVM) string {
 // ConfigDrive returns the path of the config drive image.
 func ConfigDrive(name string) string { return filepath.Join(Dir(name), "config.ext4") }
 
+// MetricsPath returns the Firecracker metrics file of a VM. The
+// supervisor configures it via PUT /metrics before InstanceStart;
+// Firecracker appends one JSON record per flush. It is the file
+// `koto vm metrics` and `koto metrics firecracker` read.
+func MetricsPath(name string) string { return filepath.Join(Dir(name), "metrics.json") }
+
+// MetricsPathOf returns the metrics file a VM actually uses: a custom
+// --metrics-path stored by `koto firecracker start` wins over the
+// koto-managed default.
+func MetricsPathOf(v *KotoVM) string {
+	if v.Firecracker != nil && v.Firecracker.MetricsPath != "" {
+		return v.Firecracker.MetricsPath
+	}
+	return MetricsPath(v.Name)
+}
+
 // SupLogPath returns the path of the supervisor log.
 func SupLogPath(name string) string { return filepath.Join(Dir(name), "supervisor.log") }
 
@@ -209,10 +232,18 @@ func SnapDir(name, label string) string {
 }
 
 // ReadRecord reads vm.json without the state refresh. The supervisor uses it.
+// A missing record is NotFound; a present but unreadable/corrupt record is a
+// distinct failure, so `ps`/`rm` never silently pretend a broken VM is gone.
 func ReadRecord(name string) (*KotoVM, error) {
 	var v KotoVM
 	if err := util.ReadJSON(JSONPath(name), &v); err != nil {
-		return nil, errs.NotFound("vm", name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errs.NotFound("vm", name)
+		}
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record is unreadable or corrupt (%s): %v", name, JSONPath(name), err)
+	}
+	if v.Name != name {
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record is corrupt: it names vm %q (%s)", name, v.Name, JSONPath(name))
 	}
 	return &v, nil
 }
@@ -258,7 +289,10 @@ func List() []*KotoVM {
 			continue
 		}
 		var v KotoVM
-		if util.ReadJSON(JSONPath(e.Name()), &v) == nil {
+		// Skip corrupt records and records whose name does not match their
+		// folder: acting on them would touch another VM's folder. Load(name)
+		// surfaces the corruption for a named VM.
+		if util.ReadJSON(JSONPath(e.Name()), &v) == nil && v.Name == e.Name() {
 			v.Refresh()
 			out = append(out, &v)
 		}
@@ -325,8 +359,11 @@ func RestartableNames() []string {
 
 // CleanupVM removes the host resources and the folder of a stopped VM.
 func CleanupVM(v *KotoVM) {
+	if v == nil {
+		return
+	}
 	v.Ports = network.PortsDown(v.Ports)
-	if v.Network != "none" {
+	if v.Network != "" && v.Network != "none" {
 		network.VMNetDown(v.TapName())
 		if n, err := network.Load(v.Network); err == nil {
 			n.Members = util.RemoveString(n.Members, v.Name)

@@ -19,6 +19,7 @@ type FlagSpec struct {
 	ints      map[string]*int
 	slices    map[string]*[]string
 	planned   map[string]string
+	seen      map[string]bool
 	stopAtPos bool // run/exec: everything after IMAGE/NAME is the guest command
 }
 
@@ -30,7 +31,20 @@ func NewFlags() *FlagSpec {
 		ints:    map[string]*int{},
 		slices:  map[string]*[]string{},
 		planned: map[string]string{},
+		seen:    map[string]bool{},
 	}
+}
+
+// Seen reports whether any of the comma-separated flag names was given in
+// Parse. It lets merge-style commands tell "--flag=false" / "--flag=" apart
+// from the flag being absent (so a stored value can be cleared or kept).
+func (f *FlagSpec) Seen(names string) bool {
+	for _, n := range strings.Split(names, ",") {
+		if f.seen[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // StopAtPositional makes parsing stop at the first positional argument, so a
@@ -97,6 +111,7 @@ func (f *FlagSpec) Parse(args []string, usage string) ([]string, error) {
 			return nil, errs.NotBuilt("flag --"+name, note)
 		}
 		if p, ok := f.bools[name]; ok {
+			f.seen[name] = true
 			if hasVal {
 				b, err := strconv.ParseBool(val)
 				if err != nil {
@@ -126,6 +141,7 @@ func (f *FlagSpec) Parse(args []string, usage string) ([]string, error) {
 			if allBool {
 				for _, c := range name {
 					*f.bools[string(c)] = true
+					f.seen[string(c)] = true
 				}
 				continue
 			}
@@ -144,6 +160,7 @@ func (f *FlagSpec) Parse(args []string, usage string) ([]string, error) {
 			return "", errs.Fail(errs.ExitUsage, "flag --%s needs a value", name)
 		}
 		if p, ok := f.strs[name]; ok {
+			f.seen[name] = true
 			v, err := getVal()
 			if err != nil {
 				return nil, err
@@ -152,6 +169,7 @@ func (f *FlagSpec) Parse(args []string, usage string) ([]string, error) {
 			continue
 		}
 		if p, ok := f.ints[name]; ok {
+			f.seen[name] = true
 			v, err := getVal()
 			if err != nil {
 				return nil, err
@@ -164,6 +182,7 @@ func (f *FlagSpec) Parse(args []string, usage string) ([]string, error) {
 			continue
 		}
 		if p, ok := f.slices[name]; ok {
+			f.seen[name] = true
 			v, err := getVal()
 			if err != nil {
 				return nil, err

@@ -56,15 +56,23 @@ func TestNetworkInterfaceMacSpecForm(t *testing.T) {
 	}
 }
 
-// Spec §14/§15: vm metrics export NAME -o FILE.
+// Spec §14/§15: vm metrics export NAME -o FILE exports the latest
+// Firecracker metrics record from the VM metrics file.
 func TestMetricsExportSpecForm(t *testing.T) {
 	writeVM(t, "web")
+	if err := os.MkdirAll(Dir("web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := "{\"api_server\":{\"process_startup_time_us\":42}}"
+	if err := os.WriteFile(MetricsPath("web"), []byte(record+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(t.TempDir(), "metrics.txt")
 	if err := MetricsCmd([]string{"web", "-o", out}, true); err != nil {
 		t.Fatalf("metrics export: %v", err)
 	}
 	data, err := os.ReadFile(out)
-	if err != nil || !strings.Contains(string(data), "State=stopped") {
+	if err != nil || !strings.Contains(string(data), "process_startup_time_us") {
 		t.Fatalf("metrics file = %q err=%v", data, err)
 	}
 }

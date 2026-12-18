@@ -187,7 +187,13 @@ func dispatch(argv []string) error {
 		return misc.InitCmd(rest)
 	case "completion":
 		return misc.CompletionCmd(rest)
-	case "install", "uninstall", "upgrade", "debug":
+	case "install":
+		return misc.InstallCmd(rest)
+	case "uninstall":
+		return misc.UninstallCmd(rest)
+	case "upgrade":
+		return misc.UpgradeCmd(rest)
+	case "debug":
 		return misc.NotBuiltCmd(cmd)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", cmd)

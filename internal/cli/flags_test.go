@@ -33,3 +33,24 @@ func TestFlagsParseAndPlanned(t *testing.T) {
 		t.Fatalf("expected ExitUsage for planned flag, got %v", err)
 	}
 }
+
+func TestFlagsSeen(t *testing.T) {
+	var boot, noAPI bool
+	var logPath string
+	fs := NewFlags()
+	fs.Bool("boot-timer", &boot)
+	fs.Bool("no-api", &noAPI)
+	fs.Str("log-path", &logPath)
+	if _, err := fs.Parse([]string{"web", "--boot-timer=false", "--log-path="}, "usage"); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.Seen("boot-timer") || !fs.Seen("log-path") {
+		t.Fatal("explicitly given flags must be Seen even with false/empty values")
+	}
+	if fs.Seen("no-api") {
+		t.Fatal("absent flag marked Seen")
+	}
+	if boot || logPath != "" {
+		t.Fatalf("values: boot=%v logPath=%q", boot, logPath)
+	}
+}

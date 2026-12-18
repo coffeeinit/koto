@@ -17,6 +17,11 @@ func AgentGroup(rest []string) error {
 	if len(rest) != 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsageAgent, rest[0])
 	}
+	switch rest[0] {
+	case "status", "install", "restart", "logs":
+	default:
+		return errs.Fail(errs.ExitUsage, "unknown agent command %q", rest[0])
+	}
 	v, err := vm.Load(rest[1])
 	if err != nil {
 		return err

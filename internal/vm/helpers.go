@@ -16,6 +16,9 @@ func stateEvent(typ, object, action, msg string) { state.EmitEvent(typ, object, 
 // ensureDir creates a folder with private permissions.
 func ensureDir(p string) error { return os.MkdirAll(p, 0o700) }
 
+// removeDirAll deletes a folder tree (rollback of a half-created VM).
+func removeDirAll(p string) error { return os.RemoveAll(p) }
+
 // stateJoin joins parts under the state folder.
 func stateJoin(parts ...string) string { return state.StatePath(parts...) }
 

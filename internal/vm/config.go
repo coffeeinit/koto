@@ -40,38 +40,6 @@ func InstanceInfoCmd(rest []string) error {
 	}}, "")
 }
 
-// MetricsCmd implements koto vm metrics NAME [-o FILE] and koto vm metrics-export.
-func MetricsCmd(rest []string, export bool) error {
-	var output string
-	var watch bool
-	var interval int
-	fs := cli.NewFlags()
-	fs.Bool("watch", &watch)
-	fs.Int("interval", &interval)
-	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, cli.UsageVmMetrics)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmMetrics72F9)
-	}
-	v, err := Load(args[0])
-	if err != nil {
-		return err
-	}
-	line := fmt.Sprintf("CPU=%d MemoryMiB=%d State=%s IP=%s", v.CPUs, v.MemoryMiB, v.State, v.IP)
-	if export && output != "" {
-		if err := os.WriteFile(output, []byte(line+"\n"), 0o600); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		util.Outf("%s", output)
-		return nil
-	}
-	util.Outf("%s", line)
-	return nil
-}
-
 // DiffCmd implements koto vm diff NAME. It is not built: the rootfs is read-only.
 func DiffCmd(rest []string) error {
 	if len(rest) != 1 {
@@ -804,31 +772,37 @@ func PmemCmd(rest []string) error {
 	}
 	verb := rest[0]
 	if verb == "rate-limit" {
-		if len(rest) < 4 || rest[1] != "set" {
-			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRateLimitSet)
+		if len(rest) >= 2 && rest[1] == "rm" {
+			if len(rest) != 4 {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRateLimitRm)
+			}
+			v, err := Load(rest[2])
+			if err != nil {
+				return err
+			}
+			return applyPmemRateLimit(v, rest[3], nil)
 		}
-		var bwStr string
+		if len(rest) < 4 || rest[1] != "set" {
+			return errs.Fail(errs.ExitUsage, "%s", usagePmemRateLimitSet)
+		}
 		fs := cli.NewFlags()
-		fs.Str("bw-bytes", &bwStr)
-		args, err := fs.Parse(rest[2:], cli.UsageVmPmemRateLimitSet)
+		rlFlags := registerDriveRateLimitFlags(fs)
+		args, err := fs.Parse(rest[2:], usagePmemRateLimitSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 2 || bwStr == "" {
-			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRateLimitSet)
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "%s", usagePmemRateLimitSet)
+		}
+		rl, err := rlFlags.build()
+		if err != nil {
+			return err
 		}
 		v, err := Load(args[0])
 		if err != nil {
 			return err
 		}
-		sz, err := util.ParseSize(bwStr)
-		if err != nil || sz < 1 {
-			return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-		}
-		return fc.NewClient(APIPath(v.Name)).PatchPmem(fc.PmemPatch{
-			ID:          args[1],
-			RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}},
-		})
+		return applyPmemRateLimit(v, args[1], rl)
 	}
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmPmem, verb)
@@ -1481,7 +1455,9 @@ func NetworkInterfaceCmd(rest []string) error {
 	return nil
 }
 
-// networkRateLimit implements rate-limit set|rm VM IFACE-ID.
+// networkRateLimit implements rate-limit set|rm VM IFACE-ID. The limiters are
+// stored on the VM record and re-applied at boot; a running/paused VM is
+// also PATCHed live. Changing one direction leaves the other unchanged.
 func networkRateLimit(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimit)
@@ -1490,80 +1466,33 @@ func networkRateLimit(rest []string) error {
 	if verb != "set" && verb != "rm" {
 		return errs.Fail(errs.ExitUsage, "unknown network-interface rate-limit command %q", verb)
 	}
-	var rxBW, txBW string
 	fs := cli.NewFlags()
+	var rlFlags *netRateLimitFlags
 	if verb == "set" {
-		fs.Str("rx-bw", &rxBW)
-		fs.Str("tx-bw", &txBW)
+		rlFlags = registerNetRateLimitFlags(fs)
 	}
-	args, err := fs.Parse(rest[1:], cli.UsageVmNetworkInterfaceRateLimitSet)
+	args, err := fs.Parse(rest[1:], usageNetRateLimitSet)
 	if err != nil {
 		return err
 	}
-	if len(args) != 2 || (verb == "set" && rxBW == "" && txBW == "") {
+	if len(args) != 2 {
 		if verb == "rm" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimitRm)
 		}
-		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimitSet)
+		return errs.Fail(errs.ExitUsage, "%s", usageNetRateLimitSet)
 	}
 	v, err := Load(args[0])
 	if err != nil {
 		return err
 	}
-	if v.State != "running" {
-		return errs.Fail(errs.ExitFailed, "vm %s must be running to change its network rate limit", v.Name)
+	if verb == "rm" {
+		return applyNetRateLimit(v, args[1], nil, nil, true)
 	}
-	if args[1] != "eth0" {
-		return errs.NotFound("network interface", args[1])
-	}
-	payload, err := networkRateLimiterPayload(args[1], rxBW, txBW, verb == "rm")
+	rx, tx, err := rlFlags.build()
 	if err != nil {
 		return err
 	}
-	if err := fc.NewClient(APIPath(v.Name)).Do("PATCH", "/network-interfaces/"+args[1], payload); err != nil {
-		return err
-	}
-	util.Outf("%s %s", v.Name, args[1])
-	return nil
-}
-
-// networkRateLimiterPayload builds the Firecracker rate limiter body.
-func networkRateLimiterPayload(ifaceID, rxBW, txBW string, remove bool) (map[string]any, error) {
-	payload := map[string]any{"iface_id": ifaceID}
-	makeLimiter := func(size int64) map[string]any {
-		return map[string]any{"bandwidth": map[string]any{
-			"size": size, "refill_time": 1000,
-		}}
-	}
-	if remove {
-		for _, direction := range []string{"rx", "tx"} {
-			payload[direction+"_rate_limiter"] = map[string]any{
-				"bandwidth": map[string]any{"size": 0, "refill_time": 0},
-				"ops":       map[string]any{"size": 0, "refill_time": 0},
-			}
-		}
-		return payload, nil
-	}
-	for _, rate := range []struct {
-		direction string
-		value     string
-	}{
-		{"rx", rxBW},
-		{"tx", txBW},
-	} {
-		if rate.value == "" {
-			continue
-		}
-		size, err := util.ParseSize(rate.value)
-		if err != nil || size < 1 {
-			return nil, errs.Fail(errs.ExitUsage, "invalid --%s-bw %q (want a positive bytes-per-second value)", rate.direction, rate.value)
-		}
-		payload[rate.direction+"_rate_limiter"] = makeLimiter(size)
-	}
-	if rxBW == "" && txBW == "" {
-		return nil, errs.Fail(errs.ExitUsage, "at least one of --rx-bw or --tx-bw is required")
-	}
-	return payload, nil
+	return applyNetRateLimit(v, args[1], rx, tx, false)
 }
 
 // VsockCmd implements koto vm vsock ls|inspect|show|set|rm|connect|listen|exec.

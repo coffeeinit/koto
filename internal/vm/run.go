@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/cli"
@@ -267,10 +268,48 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 				userCmd = prof.Command
 			}
 			if len(envs) == 0 && len(prof.Env) > 0 {
-				for ek, ev := range prof.Env {
-					envs = append(envs, ek+"="+ev)
+				keys := make([]string, 0, len(prof.Env))
+				for ek := range prof.Env {
+					keys = append(keys, ek)
+				}
+				sort.Strings(keys)
+				for _, ek := range keys {
+					envs = append(envs, ek+"="+prof.Env[ek])
 				}
 			}
+		}
+	}
+
+	// Pure flag validation first: a usage error must not trigger an image
+	// pull/build (or fail with a misleading image error) on the way.
+	if stopTimeout < 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --stop-timeout %d (must be >= 0)", stopTimeout)
+	}
+	if jailerUID < 0 || jailerGID < 0 || cgroupCPU < 0 {
+		return errs.Fail(errs.ExitUsage, "invalid jailer/cgroup value: --jailer-uid, --jailer-gid and --cgroup-cpu must be >= 0")
+	}
+	if cpus < 0 || cpus > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
+	}
+	if workdir != "" && !strings.HasPrefix(workdir, "/") {
+		return errs.Fail(errs.ExitUsage, "invalid --workdir %q (must be an absolute guest path)", workdir)
+	}
+	if entrypointStr != "" && len(strings.Fields(entrypointStr)) == 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --entrypoint %q (empty)", entrypointStr)
+	}
+	for _, d := range dnsList {
+		if net.ParseIP(d) == nil {
+			return errs.Fail(errs.ExitUsage, "invalid --dns %q (want an IP address)", d)
+		}
+	}
+	for _, e := range envs {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	for _, p := range ports {
+		if _, err := network.ParsePort(p); err != nil {
+			return err
 		}
 	}
 
@@ -437,7 +476,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	labelMap := map[string]string{}
 	for _, l := range labels {
 		k, v, ok := strings.Cut(l, "=")
-		if !ok {
+		if !ok || k == "" {
 			return errs.Fail(errs.ExitUsage, "invalid --label %q (want K=V)", l)
 		}
 		labelMap[k] = v
@@ -450,10 +489,26 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		env = append(fileEnv, env...)
 	}
+	for _, e := range env {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	if memMiB < 16 {
+		return errs.Fail(errs.ExitUsage, "invalid --memory %dMiB (minimum 16MiB)", memMiB)
+	}
 	var portMaps []network.PortMap
 	for _, p := range ports {
 		pm, err := network.ParsePort(p)
 		if err != nil {
+			return err
+		}
+		for _, prev := range portMaps {
+			if network.PortsConflict(prev, pm) {
+				return errs.Fail(errs.ExitUsage, "published ports %s and %s conflict on the host", prev.String(), pm.String())
+			}
+		}
+		if err := checkPortConflict(pm, "", -1); err != nil {
 			return err
 		}
 		portMaps = append(portMaps, pm)
@@ -464,6 +519,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if err != nil {
 			return err
 		}
+		for _, prev := range mounts {
+			if prev.Dest == vmMount.Dest {
+				return errs.Fail(errs.ExitUsage, "duplicate mount destination %q", vmMount.Dest)
+			}
+		}
 		mounts = append(mounts, vmMount)
 	}
 	var tmpfsMounts []TmpfsMount
@@ -471,6 +531,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		tm, err := ParseTmpfs(t)
 		if err != nil {
 			return err
+		}
+		for _, prev := range tmpfsMounts {
+			if prev.Path == tm.Path {
+				return errs.Fail(errs.ExitUsage, "duplicate tmpfs path %q", tm.Path)
+			}
 		}
 		tmpfsMounts = append(tmpfsMounts, tm)
 	}
@@ -480,6 +545,9 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		targetMiB, err := util.ParseMemory(balloonStr)
 		if err != nil {
 			return err
+		}
+		if targetMiB > memMiB {
+			return errs.Fail(errs.ExitUsage, "invalid --balloon %q (larger than --memory %dMiB)", balloonStr, memMiB)
 		}
 		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true}
 	}
@@ -533,6 +601,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
 	var ipLock *os.File
+	var joinNet *network.Network
 
 	if netName != "none" {
 		ipLock, err = lockIPAllocation()
@@ -565,8 +634,22 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			parsedIP := net.ParseIP(ip)
 			_, ipnet, perr := net.ParseCIDR(n.Subnet)
 
-			if perr != nil || parsedIP == nil ||
-				!ipnet.Contains(parsedIP) || ip == n.Gateway {
+			reserved := false
+			if perr == nil && parsedIP != nil && parsedIP.To4() != nil && ipnet.IP.To4() != nil && len(ipnet.Mask) == 4 {
+				ip4 := parsedIP.To4()
+				broadcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					broadcast[i] = ipnet.IP.To4()[i] | ^ipnet.Mask[i]
+				}
+				reserved = ip4.Equal(ipnet.IP.To4()) || ip4.Equal(broadcast)
+				for _, r := range n.IPReservations {
+					if r == ip4.String() {
+						reserved = true
+					}
+				}
+			}
+			if perr != nil || parsedIP == nil || parsedIP.To4() == nil ||
+				!ipnet.Contains(parsedIP) || ip == n.Gateway || reserved {
 				return errs.Fail(
 					errs.ExitUsage,
 					"--ip %s is not a free address inside %s (%s)",
@@ -588,11 +671,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 
 		v.IP = ip
-		n.Members = util.AppendUnique(n.Members, name)
-
-		if err := network.Save(n); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
+		joinNet = n
 	} else if ip != "" {
 		return errs.Fail(errs.ExitUsage, "--ip needs a network (not none)")
 	}
@@ -603,7 +682,18 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		_ = jailer.SaveSpec(name, *jailSpec)
 	}
 	if err := Save(v); err != nil {
+		_ = os.RemoveAll(Dir(name))
 		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	// Record network membership only once the VM record exists, still under
+	// the IP lock; roll the VM back if the network record cannot be saved,
+	// so neither side is left pointing at a VM/network that is not there.
+	if joinNet != nil {
+		joinNet.Members = util.AppendUnique(joinNet.Members, name)
+		if err := network.Save(joinNet); err != nil {
+			_ = os.RemoveAll(Dir(name))
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
 	}
 
 	if ipLock != nil {
@@ -678,6 +768,9 @@ func ParseMount(s string) (VMMount, error) {
 	if !strings.HasPrefix(m.Dest, "/") {
 		return VMMount{}, errs.Fail(errs.ExitUsage, "mount destination %q must be absolute", m.Dest)
 	}
+	if filepath.Clean(m.Dest) != m.Dest {
+		return VMMount{}, errs.Fail(errs.ExitUsage, "mount destination %q must be a clean absolute path", m.Dest)
+	}
 	return m, nil
 }
 
@@ -706,6 +799,9 @@ func ParseTmpfs(s string) (TmpfsMount, error) {
 				}
 				t.SizeBytes = b
 			case "mode":
+				if len(v) < 3 || len(v) > 4 || strings.Trim(v, "01234567") != "" {
+					return t, errs.Fail(errs.ExitUsage, "invalid tmpfs mode %q (want octal, e.g. 1777)", v)
+				}
 				t.Mode = v
 			default:
 				return t, errs.Fail(errs.ExitUsage, "unknown tmpfs option %q (supported: size, mode)", k)
@@ -723,15 +819,20 @@ func readEnvFile(path string) ([]string, error) {
 	defer f.Close()
 	var out []string
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !strings.Contains(line, "=") {
+		line = strings.TrimPrefix(line, "export ")
+		if k, _, ok := strings.Cut(line, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
 			return nil, errs.Fail(errs.ExitUsage, "invalid env line %q (want K=V)", line)
 		}
 		out = append(out, line)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "cannot read --env-file %s: %v", path, err)
 	}
 	return out, nil
 }

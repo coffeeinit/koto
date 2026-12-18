@@ -149,57 +149,56 @@ func ValidateFilterFile(path string) error {
 	return nil
 }
 
-// BuildSeccompArgs builds Firecracker CLI flags and writes the resolved seccomp profile JSON into vmDir/seccomp.json.
+// BuildSeccompArgs builds Firecracker CLI flags for a seccomp setting.
+//
+// Firecracker's --level is its *logger* level, not a seccomp level, so it
+// must never be emitted here. The only seccomp process flags are
+// --no-seccomp and --seccomp-filter <compiled BPF>; with neither, Firecracker
+// installs its built-in advanced filter. A JSON filter (the built-in "basic"
+// profile or a custom .json) therefore cannot be applied directly: it must
+// first be compiled with seccompiler-bin, and the resulting .bpf passed as
+// the custom filter. That case is an error rather than silently running a
+// different filter than the one requested. The resolved JSON is still staged
+// at vmDir/seccomp.json so `koto firecracker seccomp inspect` can show it.
 func BuildSeccompArgs(vmDir, mode, customFilterPath string) ([]string, string, error) {
 	if mode == "" && customFilterPath == "" {
 		mode = "advanced"
 	}
 	if customFilterPath != "" {
-		if err := ValidateFilterFile(customFilterPath); err != nil {
-			return nil, "", err
-		}
-		if strings.HasSuffix(strings.ToLower(customFilterPath), ".bpf") {
-			return []string{"--seccomp-filter", customFilterPath}, customFilterPath, nil
-		}
-		// Firecracker takes compiled BPF with --seccomp-filter or --level 2 built-in; keep JSON copy in vmDir/seccomp.json
-		dst := filepath.Join(vmDir, "seccomp.json")
-		_ = util.CopyFile(customFilterPath, dst, 0o600)
-		return []string{"--level", "2"}, dst, nil
+		return seccompFilterArgs(vmDir, customFilterPath)
 	}
 	norm, err := NormalizeMode(mode)
 	if err != nil {
 		return nil, "", err
 	}
-	if norm == "off" {
+	switch norm {
+	case "off":
 		return []string{"--no-seccomp"}, "", nil
-	}
-	if norm == "advanced" {
+	case "advanced":
 		// Firecracker uses its built-in advanced seccomp filter by default.
 		return nil, "", nil
-	}
-	if norm == "advanced" {
-		// Firecracker uses its built-in advanced seccomp filter by default.
-		return nil, "", nil
-	}
-	if prof, ok := BuiltinProfiles()[norm]; ok {
+	case "basic":
 		dst := filepath.Join(vmDir, "seccomp.json")
+		prof := BuiltinProfiles()["basic"]
 		_ = util.WriteJSON(dst, &prof)
-		level := "2"
-		if prof.Level == 1 {
-			level = "1"
-		}
-		return []string{"--level", level}, dst, nil
+		return nil, dst, errs.Fail(errs.ExitUsage,
+			"seccomp profile \"basic\" is a JSON filter and Firecracker only loads compiled BPF (--seccomp-filter); compile %s with seccompiler-bin and pass the .bpf via --seccomp-filter, or use --seccomp advanced|off", dst)
+	default: // norm is a file path
+		return seccompFilterArgs(vmDir, norm)
 	}
-	// norm is a file path
-	if err := ValidateFilterFile(norm); err != nil {
+}
+
+func seccompFilterArgs(vmDir, path string) ([]string, string, error) {
+	if err := ValidateFilterFile(path); err != nil {
 		return nil, "", err
 	}
-	if strings.HasSuffix(strings.ToLower(norm), ".bpf") {
-		return []string{"--seccomp-filter", norm}, norm, nil
+	if strings.HasSuffix(strings.ToLower(path), ".bpf") {
+		return []string{"--seccomp-filter", path}, path, nil
 	}
 	dst := filepath.Join(vmDir, "seccomp.json")
-	_ = util.CopyFile(norm, dst, 0o600)
-	return []string{"--level", "2"}, dst, nil
+	_ = util.CopyFile(path, dst, 0o600)
+	return nil, dst, errs.Fail(errs.ExitUsage,
+		"seccomp filter %s is JSON and Firecracker only loads compiled BPF (--seccomp-filter); compile it with seccompiler-bin and pass the resulting .bpf file", path)
 }
 
 // Group implements koto security <check|profile>.

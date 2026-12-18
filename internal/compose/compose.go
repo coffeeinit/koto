@@ -4,18 +4,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/supervisor"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
+	"github.com/coffeeinit/koto/internal/volume"
 )
 
-// Group implements koto compose <verb>.
+// Group implements koto compose <verb> [-f FILE] [-p PROJECT] [SERVICE...].
+// Verbs map onto the canonical koto commands (spec §21); they do not
+// reimplement them.
 func Group(rest []string, c vm.Cmds) error {
 	if len(rest) == 0 {
 		fmt.Print(cli.UsageByCmd["compose"])
@@ -28,10 +34,14 @@ func Group(rest []string, c vm.Cmds) error {
 		return errs.Fail(errs.ExitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
 	var file, project string
+	var tail int
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
 	fs.Str("p,project-name,project", &project)
+	if verb == "logs" {
+		fs.Int("tail", &tail)
+	}
 	cli.AddListFlags(fs, &lf)
 	if verb == "exec" {
 		fs.StopAtPositional()
@@ -40,12 +50,19 @@ func Group(rest []string, c vm.Cmds) error {
 	if err != nil {
 		return err
 	}
-	if verb == "exec" {
+	// Positional arguments are service names, as in Docker Compose.
+	var selected []string
+	switch verb {
+	case "exec":
 		if len(args) < 2 {
 			return errs.Fail(errs.ExitUsage, cli.UsageComposeExec)
 		}
-	} else if len(args) > 0 {
-		return errs.Fail(errs.ExitUsage, "compose %s takes no positional arguments", verb)
+	case "down", "config":
+		if len(args) > 0 {
+			return errs.Fail(errs.ExitUsage, "compose %s takes no service arguments", verb)
+		}
+	default:
+		selected = args
 	}
 	if file == "" {
 		for _, cand := range []string{"compose.yaml", "compose.yml", "koto-compose.yml"} {
@@ -54,51 +71,102 @@ func Group(rest []string, c vm.Cmds) error {
 				break
 			}
 		}
-		if file == "" {
-			return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml or koto-compose.yml); use -f FILE")
+	}
+	needsFile := verb == "up" || verb == "config" || verb == "build" || verb == "pull"
+	if file == "" && (needsFile || project == "") {
+		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml or koto-compose.yml); use -f FILE")
+	}
+	var cf *composeFile
+	if file != "" {
+		cf, err = loadComposeFile(file)
+		if err != nil {
+			return err
+		}
+		if _, err := order(cf.Services); err != nil {
+			return err
 		}
 	}
 	if project == "" {
-		cwd, _ := os.Getwd()
-		project = strings.ToLower(filepath.Base(cwd))
+		if cf != nil && cf.Name != "" {
+			project = cf.Name
+		} else {
+			cwd, _ := os.Getwd()
+			project = strings.ToLower(filepath.Base(cwd))
+		}
 		if err := util.ValidName("project", project); err != nil {
-			return errs.Fail(errs.ExitUsage, "cannot derive a project name from the directory; use -p PROJECT")
+			return errs.Fail(errs.ExitUsage, "cannot derive a project name; use -p PROJECT")
+		}
+	}
+	if cf != nil && len(selected) > 0 {
+		known := map[string]bool{}
+		for _, s := range cf.Services {
+			known[s.Name] = true
+		}
+		for _, name := range selected {
+			if !known[name] {
+				return errs.Fail(errs.ExitUsage, "no such service: %s", name)
+			}
 		}
 	}
 	projectVMs := func() []*vm.KotoVM {
 		var out []*vm.KotoVM
 		for _, v := range vm.List() {
-			if v.Labels["com.koto.project"] == project {
-				out = append(out, v)
+			if v.Labels["com.koto.project"] != project {
+				continue
+			}
+			if len(selected) > 0 && !contains(selected, v.Labels["com.koto.service"]) {
+				continue
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+	services := func() []service {
+		if cf == nil {
+			return nil
+		}
+		if len(selected) == 0 {
+			return cf.Services
+		}
+		// Selecting a service also selects its dependencies (compose up).
+		want := map[string]bool{}
+		var add func(string)
+		byName := map[string]service{}
+		for _, s := range cf.Services {
+			byName[s.Name] = s
+		}
+		add = func(name string) {
+			if want[name] {
+				return
+			}
+			want[name] = true
+			for _, dep := range byName[name].DependsOn {
+				add(dep)
+			}
+		}
+		for _, name := range selected {
+			add(name)
+		}
+		var out []service
+		for _, s := range cf.Services {
+			if want[s.Name] {
+				out = append(out, s)
 			}
 		}
 		return out
 	}
+
 	switch verb {
 	case "up":
-		return up(file, project, c)
+		return up(file, project, services(), c)
 	case "config":
-		services, err := loadFile(file)
-		if err != nil {
-			return err
-		}
-		if _, err := order(services); err != nil {
-			return err
-		}
-		objs := make([]any, 0, len(services))
-		for _, s := range services {
+		objs := make([]any, 0, len(cf.Services))
+		for _, s := range cf.Services {
 			objs = append(objs, s)
 		}
 		return cli.InspectObjects(objs, "")
 	case "build", "pull":
-		services, err := loadFile(file)
-		if err != nil {
-			return err
-		}
-		if _, err := order(services); err != nil {
-			return err
-		}
-		for _, s := range services {
+		for _, s := range services() {
 			if verb == "build" {
 				if s.BuildContext == "" {
 					continue
@@ -148,6 +216,12 @@ func Group(rest []string, c vm.Cmds) error {
 		}
 	case "exec":
 		vmName := project + "-" + args[0]
+		for _, v := range vm.List() {
+			if v.Labels["com.koto.project"] == project && v.Labels["com.koto.service"] == args[0] {
+				vmName = v.Name
+				break
+			}
+		}
 		if _, err := vm.Load(vmName); err != nil {
 			return err
 		}
@@ -186,7 +260,11 @@ func Group(rest []string, c vm.Cmds) error {
 			if err != nil && !os.IsNotExist(err) {
 				return errs.Fail(errs.ExitFailed, "read logs for %s: %v", v.Name, err)
 			}
-			for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+			lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+			if tail > 0 && len(lines) > tail {
+				lines = lines[len(lines)-tail:]
+			}
+			for _, line := range lines {
 				if line != "" {
 					vm.PrintConsoleLine(line, false)
 				}
@@ -197,18 +275,45 @@ func Group(rest []string, c vm.Cmds) error {
 	return nil
 }
 
-// up starts every service in dependency order. A VM that exists is started; a new one is created.
-func up(file, project string, c vm.Cmds) error {
-	services, err := loadFile(file)
-	if err != nil {
-		return err
+func contains(list []string, s string) bool {
+	for _, item := range list {
+		if item == s {
+			return true
+		}
 	}
+	return false
+}
+
+// vmNameFor is the VM name of a service: container_name wins, else PROJECT-SERVICE.
+func vmNameFor(project string, s service) string {
+	if s.ContainerName != "" {
+		return s.ContainerName
+	}
+	return project + "-" + s.Name
+}
+
+// up starts every service in dependency order. A VM that exists is started; a new one is created.
+func up(file, project string, services []service, c vm.Cmds) error {
 	ordered, err := order(services)
 	if err != nil {
 		return err
 	}
+	byName := map[string]service{}
 	for _, s := range ordered {
-		vmName := project + "-" + s.Name
+		byName[s.Name] = s
+	}
+	for _, s := range ordered {
+		// depends_on conditions: service_started is the ordering above;
+		// the other two wait for the dependency VM's state.
+		for dep, cond := range s.DependsCond {
+			if cond == "service_started" {
+				continue
+			}
+			if err := waitDependency(project, byName[dep], cond); err != nil {
+				return err
+			}
+		}
+		vmName := vmNameFor(project, s)
 		if s.Image == "" {
 			if s.BuildContext == "" {
 				return errs.Fail(errs.ExitUsage, "service %s needs image or build", s.Name)
@@ -219,6 +324,13 @@ func up(file, project string, c vm.Cmds) error {
 			}
 		}
 		if v, err := vm.Load(vmName); err == nil {
+			if v.Image != s.Image {
+				util.Outf("%s  exists with image %s (compose file says %s); not recreating — use compose down/up to apply", vmName, v.Image, s.Image)
+			}
+			if s.Healthcheck != "" && v.HealthCheck != s.Healthcheck {
+				v.HealthCheck = s.Healthcheck
+				_ = vm.Save(v)
+			}
 			if v.State == "running" || v.State == "paused" {
 				util.Outf("%s  already running", vmName)
 				continue
@@ -229,37 +341,136 @@ func up(file, project string, c vm.Cmds) error {
 			util.Outf("%s  started", vmName)
 			continue
 		}
-		rargs := []string{"-d", "--name", vmName,
-			"--label", "com.koto.project=" + project,
-			"--label", "com.koto.service=" + s.Name}
-		for k, v := range s.Labels {
-			rargs = append(rargs, "--label", k+"="+v)
+		// Named volumes are created on up, as in Docker Compose.
+		for _, vol := range s.NamedVolumes {
+			if _, err := volume.Load(vol); err != nil {
+				util.Outf("creating volume %s", vol)
+				if err := volume.Group([]string{"create", vol}, volume.Hooks{}); err != nil {
+					return err
+				}
+			}
 		}
-		for _, p := range s.Ports {
-			rargs = append(rargs, "-p", p)
+		if s.Network != "" {
+			if _, err := network.Load(s.Network); err != nil {
+				return errs.Fail(errs.ExitUsage,
+					"service %s: network %q does not exist; create it with: koto network create %s", s.Name, s.Network, s.Network)
+			}
 		}
-		for _, e := range s.Env {
-			rargs = append(rargs, "-e", e)
-		}
-		for _, vol := range s.Volumes {
-			rargs = append(rargs, "-v", vol)
-		}
-		if s.CPUs > 0 {
-			rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
-		}
-		if s.Memory != "" {
-			rargs = append(rargs, "--memory", s.Memory)
-		}
-		if s.Restart != "" {
-			rargs = append(rargs, "--restart", s.Restart)
-		}
-		rargs = append(rargs, s.Image)
-		rargs = append(rargs, s.Command...)
-		if err := vm.RunCmd(rargs, true, c); err != nil {
+		if err := vm.RunCmd(runArgs(project, s), true, c); err != nil {
 			return err
+		}
+		if s.Healthcheck != "" {
+			if v, err := vm.Load(vmName); err == nil {
+				v.HealthCheck = s.Healthcheck
+				_ = vm.Save(v)
+			}
 		}
 	}
 	return nil
+}
+
+// runArgs translates a service into `koto run` arguments.
+func runArgs(project string, s service) []string {
+	rargs := []string{"-d", "--name", vmNameFor(project, s),
+		"--label", "com.koto.project=" + project,
+		"--label", "com.koto.service=" + s.Name}
+	keys := make([]string, 0, len(s.Labels))
+	for k := range s.Labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rargs = append(rargs, "--label", k+"="+s.Labels[k])
+	}
+	for _, p := range s.Ports {
+		rargs = append(rargs, "-p", p)
+	}
+	for _, e := range s.Env {
+		rargs = append(rargs, "-e", e)
+	}
+	for _, vol := range s.Volumes {
+		rargs = append(rargs, "-v", vol)
+	}
+	for _, t := range s.Tmpfs {
+		rargs = append(rargs, "--tmpfs", t)
+	}
+	for _, d := range s.DNS {
+		rargs = append(rargs, "--dns", d)
+	}
+	if s.CPUs > 0 {
+		rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
+	}
+	if s.Memory != "" {
+		rargs = append(rargs, "--memory", s.Memory)
+	}
+	if s.Restart != "" {
+		rargs = append(rargs, "--restart", s.Restart)
+	}
+	if s.Hostname != "" {
+		rargs = append(rargs, "--hostname", s.Hostname)
+	}
+	if s.WorkingDir != "" {
+		rargs = append(rargs, "-w", s.WorkingDir)
+	}
+	if s.User != "" {
+		rargs = append(rargs, "-u", s.User)
+	}
+	if len(s.Entrypoint) > 0 {
+		// koto run --entrypoint takes one string it splits on whitespace,
+		// so entrypoint elements containing spaces cannot round-trip.
+		rargs = append(rargs, "--entrypoint", strings.Join(s.Entrypoint, " "))
+	}
+	if s.Network != "" {
+		rargs = append(rargs, "--network", s.Network)
+	}
+	if s.StopSignal != "" {
+		rargs = append(rargs, "--stop-signal", s.StopSignal)
+	}
+	if s.StopTimeout > 0 {
+		rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
+	}
+	rargs = append(rargs, s.Image)
+	rargs = append(rargs, s.Command...)
+	return rargs
+}
+
+// waitDependency polls a dependency VM for a depends_on condition.
+// service_healthy waits for the VM to be running; koto does not yet poll the
+// guest healthcheck here, so a running VM whose healthcheck would fail still
+// unblocks dependents.
+func waitDependency(project string, dep service, cond string) error {
+	name := vmNameFor(project, dep)
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		switch cond {
+		case "service_healthy":
+			if v.State == "running" {
+				return nil
+			}
+			if v.State == "exited" {
+				return errs.Fail(errs.ExitFailed, "dependency %s exited before becoming healthy", dep.Name)
+			}
+		case "service_completed_successfully":
+			if v.State == "exited" {
+				if v.ExitCode != nil && *v.ExitCode == 0 {
+					return nil
+				}
+				code := -1
+				if v.ExitCode != nil {
+					code = *v.ExitCode
+				}
+				return errs.Fail(errs.ExitFailed, "dependency %s exited with code %d", dep.Name, code)
+			}
+		}
+		if time.Now().After(deadline) {
+			return errs.Fail(errs.ExitFailed, "timed out waiting for dependency %s (%s)", dep.Name, cond)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 // buildService builds the image of a service and returns its name.

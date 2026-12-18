@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -68,7 +69,15 @@ func VMGroup(rest []string, c Cmds) error {
 			if len(args) != 2 {
 				return errs.Fail(errs.ExitUsage, cli.UsageVmMetricsFlush)
 			}
-			return ActionCmd([]string{args[1], "FlushMetrics"})
+			v, err := Load(args[1])
+			if err != nil {
+				return err
+			}
+			if err := FlushMetrics(v); err != nil {
+				return err
+			}
+			util.Outf("%s", MetricsPath(v.Name))
+			return nil
 		}
 		if len(args) > 0 && args[len(args)-1] == "export" {
 			return MetricsCmd(args[:len(args)-1], true)
@@ -197,6 +206,13 @@ func createEmpty(name string) error {
 	if util.FileExists(JSONPath(name)) {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists", name)
 	}
+	// Same IP-allocation lock as run: concurrent creates/runs must not be
+	// handed the same address.
+	ipLock, err := lockIPAllocation()
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "cannot lock IP allocation: %v", err)
+	}
+	defer unlockIPAllocation(ipLock)
 	n, err := network.EnsureDefault()
 	if err != nil {
 		return err
@@ -210,15 +226,17 @@ func createEmpty(name string) error {
 		CPUs: 1, MemoryMiB: 256, Network: n.Name, IP: ip,
 		MAC: MacFor(name), Restart: "no", CreatedAt: util.NowStamp(),
 	}
-	n.Members = util.AppendUnique(n.Members, name)
-	if err := network.Save(n); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
 	if err := ensureDir(Dir(name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if err := Save(v); err != nil {
+		_ = removeDirAll(Dir(name))
 		return err
+	}
+	n.Members = util.AppendUnique(n.Members, name)
+	if err := network.Save(n); err != nil {
+		_ = removeDirAll(Dir(name))
+		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	stateEvent("vm", name, "create", "")
 	util.Outf("%s", name)
@@ -425,6 +443,14 @@ func RootfsCmd(rest []string) error {
 }
 
 // PresetCmd implements koto vm preset apply NAME PRESET.
+//
+// Every preset field is applied: cpus/memory, kernel (installed name
+// resolved to its path, or an existing vmlinux path), rootfs image,
+// rootfs format (checked against the image and recorded on the VM so
+// start refuses a mismatched rootfs), boot args, network (membership
+// and IP are moved), and drives (same-ID drives are replaced). The VM
+// must be stopped: Firecracker cannot change these on a running VM.
+// All references are validated before anything is mutated.
 func PresetCmd(rest []string) error {
 	if len(rest) != 3 || rest[0] != "apply" {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmPresetApply)
@@ -437,10 +463,120 @@ func PresetCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
+	if v.State == "running" || v.State == "paused" {
+		return errs.Fail(errs.ExitFailed, "stop vm %s before applying preset %s", v.Name, p.Name)
+	}
+	if err := p.Validate(); err != nil {
+		return err
+	}
+
+	// Resolve/validate everything first; mutate only on success.
+	kernelPath := v.Kernel
+	if p.Kernel != "" {
+		if k, kerr := kernel.Load(p.Kernel); kerr == nil {
+			kernelPath = k.Path
+		} else if util.FileExists(p.Kernel) {
+			kernelPath = p.Kernel
+		} else {
+			return errs.Fail(errs.ExitNotFound, "preset %s kernel %q: not an installed kernel name or existing file", p.Name, p.Kernel)
+		}
+	}
+	imageRef := v.Image
+	rootfsFormat := v.RootfsFormat
+	if p.Rootfs != "" {
+		img, ierr := image.ResolveImage(p.Rootfs)
+		if ierr != nil {
+			return ierr
+		}
+		if p.RootfsFormat != "" && img.RootfsFormat != "" && img.RootfsFormat != p.RootfsFormat {
+			return errs.Fail(errs.ExitFailed, "preset %s rootfs-format %s does not match image %s rootfs format %s",
+				p.Name, p.RootfsFormat, img.Ref().String(), img.RootfsFormat)
+		}
+		imageRef = img.Ref().String()
+		if img.RootfsFormat != "" {
+			rootfsFormat = img.RootfsFormat
+		}
+	}
+	if p.RootfsFormat != "" {
+		if p.Rootfs == "" && imageRef != "" {
+			if img, ierr := image.ResolveImage(imageRef); ierr == nil &&
+				img.RootfsFormat != "" && img.RootfsFormat != p.RootfsFormat {
+				return errs.Fail(errs.ExitFailed, "preset %s rootfs-format %s does not match vm %s image %s rootfs format %s",
+					p.Name, p.RootfsFormat, v.Name, imageRef, img.RootfsFormat)
+			}
+		}
+		rootfsFormat = p.RootfsFormat
+	}
+	for _, d := range p.Drives {
+		info, serr := os.Stat(d.Path)
+		if serr != nil || !info.Mode().IsRegular() {
+			return errs.Fail(errs.ExitNotFound, "preset %s drive %s: %s is not an existing file", p.Name, d.ID, d.Path)
+		}
+	}
+	var newNet *network.Network
+	if p.Network != "" && p.Network != v.Network && p.Network != "none" {
+		if p.Network == errs.DefaultNetworkName {
+			newNet, err = network.EnsureDefault()
+		} else {
+			newNet, err = network.Load(p.Network)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	// Network move: allocate before mutating membership.
+	if p.Network != "" && p.Network != v.Network {
+		if p.Network == "none" {
+			if old, oerr := network.Load(v.Network); oerr == nil {
+				old.Members = util.RemoveString(old.Members, v.Name)
+				_ = network.Save(old)
+			}
+			v.Network, v.IP = "none", ""
+		} else {
+			ip, ierr := network.NextFreeIP(newNet, usedIPs(newNet.Name))
+			if ierr != nil {
+				return ierr
+			}
+			if v.Network != "none" && v.Network != "" {
+				if old, oerr := network.Load(v.Network); oerr == nil {
+					old.Members = util.RemoveString(old.Members, v.Name)
+					_ = network.Save(old)
+				}
+			}
+			v.Network, v.IP = newNet.Name, ip
+			newNet.Members = util.AppendUnique(newNet.Members, v.Name)
+			if err := network.Save(newNet); err != nil {
+				return errs.Fail(errs.ExitFailed, "%v", err)
+			}
+		}
+	}
+
 	v.CPUs, v.MemoryMiB, v.Preset = p.CPUs, p.MemoryMiB, p.Name
+	v.Kernel = kernelPath
+	v.Image = imageRef
+	v.RootfsFormat = rootfsFormat
+	if p.BootArgs != "" {
+		v.BootArgs = p.BootArgs
+	}
+	for _, d := range p.Drives {
+		mount := VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly}
+		replaced := false
+		for i, m := range v.Mounts {
+			if m.DriveID == d.ID {
+				v.Mounts[i] = mount
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			v.Mounts = append(v.Mounts, mount)
+		}
+	}
 	if err := saveOrFail(v); err != nil {
 		return err
 	}
+	stateEvent("vm", v.Name, "preset-apply", p.Name)
 	util.Outf("%s", v.Name)
 	return nil
 }
@@ -738,30 +874,26 @@ func DriveCmd(rest []string) error {
 			return errs.NotFound("drive", rest[2])
 		}
 		if len(rest) < 4 || rest[1] != "set" {
-			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitSet)
+			return errs.Fail(errs.ExitUsage, "%s", usageDriveRateLimitSet)
 		}
-		var bwStr string
 		fs := cli.NewFlags()
-		fs.Str("bw-bytes", &bwStr)
-		args, err := fs.Parse(rest[2:], cli.UsageVmDriveRateLimitSet)
+		rlFlags := registerDriveRateLimitFlags(fs)
+		args, err := fs.Parse(rest[2:], usageDriveRateLimitSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 2 || bwStr == "" {
-			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitSet)
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "%s", usageDriveRateLimitSet)
+		}
+		rl, err := rlFlags.build()
+		if err != nil {
+			return err
 		}
 		v, err := Load(args[0])
 		if err != nil {
 			return err
 		}
-		sz, err := util.ParseSize(bwStr)
-		if err != nil || sz < 1 {
-			return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-		}
-		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{
-			DriveID:     args[1],
-			RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}},
-		})
+		return applyDriveRateLimit(v, args[1], rl)
 	case "rate-limit-rm":
 		if len(rest) != 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitRm)
@@ -770,13 +902,7 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{
-			DriveID: argsZeroOr(rest[2]),
-			RateLimiter: &fc.RateLimiter{
-				Bandwidth: &fc.TokenBucket{Size: 0, RefillTime: 0},
-				Ops:       &fc.TokenBucket{Size: 0, RefillTime: 0},
-			},
-		})
+		return applyDriveRateLimit(v, argsZeroOr(rest[2]), nil)
 	case "set-root":
 		if len(rest) != 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveSetRoot)

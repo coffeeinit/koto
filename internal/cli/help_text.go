@@ -310,8 +310,8 @@ compose.yml or koto-compose.yml in the current directory.
 	"console":         "usage: koto console <attach|detach|logs|inspect> NAME\n",
 	"checkpoint":      "usage: koto checkpoint <create|restore|ls> [VM|ID]\n\nVM checkpoints (Firecracker snapshots). See also: koto snapshot.\n",
 	"firecracker":     "usage: koto firecracker <version|info|start|stop|describe-snapshot|seccomp> [VM|FILE]\n\nFirecracker 1.19.0 binary/process operations.\n",
-	"metrics":         "usage: koto metrics <host|node|firecracker> [NAME|VM]\n",
-	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME]\n\nReusable VM configuration presets (cpus, memory, kernel, rootfs).\n",
+	"metrics":         "usage: koto metrics <host|node|firecracker> [NAME|VM] [--flush]\n\nfirecracker prints the latest Firecracker metrics record from the VM metrics file ($KOTO_HOME/vms/VM/metrics.json); --flush asks Firecracker to write a fresh record first.\n",
+	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
 	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
 	"os":              "usage: koto os <pull|ls>\n\nGuest OS base image helpers.\n",
 	"save":            "usage: koto save IMAGE [-o FILE]\n\nSave a local image to a tar archive (docker save equivalent).\n",
@@ -324,9 +324,9 @@ compose.yml or koto-compose.yml in the current directory.
 	"down":            "usage: koto down [-f FILE] [-p PROJECT]\n\nAlias of koto compose down.\n",
 	"port-forward":    "usage: koto port-forward VM HOST:GUEST[/tcp|udp]\n\nAlias of koto port publish. No ports are published unless you ask.\n",
 	"update":          "usage: koto update NAME [--cpus N] [--memory MiB]\n\nUpdate VM resources (docker update equivalent).\n",
-	"install":         "usage: koto install\n\nNot built yet (exit 2): install koto + Firecracker + kernel. See docs/INSTALL.md.\n",
-	"uninstall":       "usage: koto uninstall\n\nNot built yet (exit 2). See docs/INSTALL.md.\n",
-	"upgrade":         "usage: koto upgrade\n\nNot built yet (exit 2). See docs/INSTALL.md.\n",
+	"install":         "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]\n\nInstalls this koto binary (and a sibling koto-init when present) into --prefix (default /usr/local/bin), creates the state directories, then runs the koto doctor host checks. Firecracker and a guest kernel are not downloaded; doctor lists what is missing (docs/INSTALL.md).\n",
+	"uninstall":       "usage: koto uninstall [--prefix DIR] [--purge] [--force]\n\nRemoves koto and koto-init from --prefix (default /usr/local/bin). State is preserved unless --purge deletes $KOTO_HOME. Refuses while VMs are running unless --force.\n",
+	"upgrade":         "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]\n\n--check reports the running/installed versions. --from installs a newer local koto binary after a version check (downgrades need --force). Remote download is not built in this beta: no signed release channel is configured, so plain koto upgrade exits 2.\n",
 	"debug":           "usage: koto debug\n\nNot built yet (exit 2): host/VM diagnostics bundle.\n",
 	"snapshot-editor": "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate> FILE\n\nRequires the Firecracker snapshot-editor companion tool (exit 2 until available).\n",
 	"supervisor":      "usage: koto supervisor <verb>\n\nInternal VM supervisor operations.\n",
@@ -335,34 +335,55 @@ compose.yml or koto-compose.yml in the current directory.
 // One-line usage strings for every command/subcommand error path.
 // Edit help text here only; call sites reference these constants.
 const (
-	UsageAgent                          = "usage: koto agent %s VM"
-	UsageAgent4622                      = "usage: koto agent <install|status|restart|logs> VM"
-	UsageApply                          = "usage: koto apply [-f FILE] [--dry-run]"
-	UsageAttach                         = "usage: koto attach NAME"
-	UsageBuildCache                     = "usage: koto build cache <ls|prune>"
-	UsageCheckpoint                     = "usage: koto checkpoint %s VM|ID"
-	UsageCheckpointC11D                 = "usage: koto checkpoint <create|restore|ls>"
-	UsageCompletion                     = "usage: koto completion bash|zsh|fish"
-	UsageComposeExec                    = "usage: koto compose exec SERVICE COMMAND..."
-	UsageConsole                        = "usage: koto console <attach|detach|logs|inspect> NAME"
-	UsageConsoleDetach                  = "usage: koto console detach NAME"
-	UsageConsoleInspect                 = "usage: koto console inspect NAME"
-	UsageConvert                        = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
-	UsageConvert5190                    = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]\n"
-	UsageConvert58A7                    = "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
-	UsageCp                             = "usage: koto cp SRC DST (guest side is NAME:/path)"
-	UsageCpuTemplate                    = "usage: koto cpu-template <list|show|init|validate|helper>"
-	UsageCpuTemplateInit                = "usage: koto cpu-template init [-o FILE]"
-	UsageCpuTemplateShow                = "usage: koto cpu-template show <NAME|FILE>"
-	UsageCpuTemplateValidate            = "usage: koto cpu-template validate FILE"
-	UsageDelete                         = "usage: koto delete [-f FILE] [--force]"
-	UsageDiff                           = "usage: koto diff -f FILE"
-	UsageDiff51Bf                       = "usage: koto diff [-f FILE]"
-	UsageEvents                         = "usage: koto events [NAME]"
-	UsageExec                           = "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND..."
-	UsageFirecrackerDescribeSnapshot    = "usage: koto firecracker describe-snapshot FILE"
-	UsageFirecrackerSeccompInspect      = "usage: koto firecracker seccomp inspect VM"
-	UsageFirecrackerStart               = "usage: koto firecracker start VM"
+	UsageAgent                       = "usage: koto agent %s VM"
+	UsageAgent4622                   = "usage: koto agent <install|status|restart|logs> VM"
+	UsageApply                       = "usage: koto apply [-f FILE] [--dry-run]"
+	UsageAttach                      = "usage: koto attach NAME"
+	UsageBuildCache                  = "usage: koto build cache <ls|prune>"
+	UsageCheckpoint                  = "usage: koto checkpoint %s VM|ID"
+	UsageCheckpointC11D              = "usage: koto checkpoint <create|restore|ls>"
+	UsageCompletion                  = "usage: koto completion bash|zsh|fish"
+	UsageComposeExec                 = "usage: koto compose exec SERVICE COMMAND..."
+	UsageConsole                     = "usage: koto console <attach|detach|logs|inspect> NAME"
+	UsageConsoleDetach               = "usage: koto console detach NAME"
+	UsageConsoleInspect              = "usage: koto console inspect NAME"
+	UsageConvert                     = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
+	UsageConvert5190                 = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]\n"
+	UsageConvert58A7                 = "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
+	UsageCp                          = "usage: koto cp SRC DST (guest side is NAME:/path)"
+	UsageCpuTemplate                 = "usage: koto cpu-template <list|show|init|validate|helper>"
+	UsageCpuTemplateInit             = "usage: koto cpu-template init [-o FILE]"
+	UsageCpuTemplateShow             = "usage: koto cpu-template show <NAME|FILE>"
+	UsageCpuTemplateValidate         = "usage: koto cpu-template validate FILE"
+	UsageDelete                      = "usage: koto delete [-f FILE] [--force]"
+	UsageDiff                        = "usage: koto diff -f FILE"
+	UsageDiff51Bf                    = "usage: koto diff [-f FILE]"
+	UsageEvents                      = "usage: koto events [NAME]"
+	UsageExec                        = "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND..."
+	UsageFirecrackerDescribeSnapshot = "usage: koto firecracker describe-snapshot FILE"
+	UsageFirecrackerSeccompInspect   = "usage: koto firecracker seccomp inspect VM"
+	UsageFirecrackerStart            = `usage: koto firecracker start VM [flags]
+
+Starts VM's Firecracker process. Flags are stored on the VM record and reused
+by later starts and restart-policy restarts; pass a flag again to change it,
+or an empty value (--log-path=, --boot-timer=false, --http-api-max-payload-size=0)
+to clear it.
+
+  --api-sock PATH                 API socket (absolute; default <vm dir>/api.sock,
+                                  symlinked there so koto commands keep working)
+  --boot-timer                    log guest boot time to the serial console
+  --config-file FILE              Firecracker JSON config; Firecracker configures
+                                  and starts the VM from it instead of Koto's API calls
+  --http-api-max-payload-size N   max API PUT/PATCH payload, bytes (size syntax ok)
+  --level LEVEL                   logger level Error|Warning|Info|Debug|Trace|Off
+                                  (requires --log-path)
+  --log-path FILE                 Firecracker log file
+  --metrics-path FILE             Firecracker metrics file
+  --mmds-size-limit N             MMDS data-store limit, bytes (size syntax ok)
+  --no-api                        no API server (requires --config-file; API-backed
+                                  koto commands will not work for this VM)
+  --no-seccomp                    disable Firecracker seccomp filtering
+  --seccomp-filter FILE           custom seccomp filter (compiled .bpf)`
 	UsageFirecrackerStop                = "usage: koto firecracker stop VM"
 	UsageGet                            = "usage: koto get <vm|image|volume|network|kernel|snapshot> [NAME]"
 	UsageImage                          = "usage: koto image %s IMAGE KEY=VALUE"
@@ -382,6 +403,9 @@ const (
 	UsageImageUnlabel                   = "usage: koto image unlabel IMAGE KEY"
 	UsageImageVerify                    = "usage: koto image verify IMAGE"
 	UsageInit                           = "usage: koto init [--simple|--full|--compose]"
+	UsageInstall                        = "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]"
+	UsageUninstall                      = "usage: koto uninstall [--prefix DIR] [--purge] [--force]"
+	UsageUpgrade                        = "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]"
 	UsageInspect                        = "usage: koto inspect [-f FORMAT] NAME..."
 	UsageJailer                         = "usage: koto jailer %s VM"
 	UsageJailerC79C                     = "usage: koto jailer <status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|start|stop>"
@@ -412,7 +436,7 @@ const (
 	UsageLogin                          = "usage: koto login [REGISTRY]"
 	UsageLogs                           = "usage: koto logs [-f] [-t] [--tail N] NAME"
 	UsageMetrics                        = "usage: koto metrics <host|node|firecracker>"
-	UsageMetricsFirecracker             = "usage: koto metrics firecracker VM"
+	UsageMetricsFirecracker             = "usage: koto metrics firecracker VM [--flush]"
 	UsageMetricsNode                    = "usage: koto metrics node NAME"
 	UsageNetwork                        = "usage: koto network "
 	UsageNetwork2272                    = "usage: koto network %s"
@@ -463,7 +487,7 @@ const (
 	UsagePortRm                         = "usage: koto port rm ID"
 	UsagePortUpdate                     = "usage: koto port update ID HOST:GUEST[/PROTO]"
 	UsagePreset                         = "usage: koto preset <ls|create|inspect|rm>"
-	UsagePresetCreate                   = "usage: koto preset create NAME"
+	UsagePresetCreate                   = "usage: koto preset create NAME [--cpus N] [--memory MiB] [--kernel NAME|PATH] [--rootfs IMAGE] [--rootfs-format squashfs|ext4] [--boot-args ARGS] [--network NAME|none] [--drive ID=PATH[:ro]] [--force]"
 	UsagePresetRm                       = "usage: koto preset rm NAME"
 	UsageProfileCreate                  = "usage: koto profile create NAME --cpus N --memory MiB"
 	UsageProfileCreate80B3              = "usage: koto profile create NAME --cpus N --memory MiB\n"
@@ -559,7 +583,7 @@ const (
 	UsageVmDriveLs                      = "usage: koto vm drive ls NAME"
 	UsageVmDrivePathSet                 = "usage: koto vm drive path set VM DRIVE-ID PATH"
 	UsageVmDriveRateLimitRm             = "usage: koto vm drive rate-limit-rm VM DRIVE-ID"
-	UsageVmDriveRateLimitSet            = "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE"
+	UsageVmDriveRateLimitSet            = "usage: koto vm drive rate-limit set VM DRIVE-ID [--bw-size BYTES] [--bw-refill MS] [--one-time-burst BYTES] [--ops-size N] [--ops-refill MS]  (--bw-bytes is an alias of --bw-size; refill defaults to 1000ms)"
 	UsageVmDriveSetRoot                 = "usage: koto vm drive set-root VM DRIVE-ID"
 	UsageVmDriveTopology                = "usage: koto vm drive topology [set] VM DRIVE-ID"
 	UsageVmDriveUpdate                  = "usage: koto vm drive update VM DRIVE-ID --path FILE"
@@ -593,7 +617,7 @@ const (
 	UsageVmMachineConfigPatch           = "usage: koto vm machine-config patch VM -f FILE"
 	UsageVmMachineConfigSet             = "usage: koto vm machine-config set VM [--vcpus N] [--memory MiB] [--smt] [--cpu-template T] [--huge-pages H] [--track-dirty-pages] [--pcie-hotplug-ports N]"
 	UsageVmMachineConfigSetBb82         = "usage: koto vm machine-config set VM [flags]"
-	UsageVmMetrics                      = "usage: koto vm metrics NAME [--interval SECONDS] [--watch]"
+	UsageVmMetrics                      = "usage: koto vm metrics NAME [--interval SECONDS] [--watch] [-o FILE]"
 	UsageVmMetrics72F9                  = "usage: koto vm metrics NAME"
 	UsageVmMetricsFlush                 = "usage: koto vm metrics flush NAME"
 	UsageVmMmds                         = "usage: koto vm mmds "
@@ -612,7 +636,7 @@ const (
 	UsageVmNetworkInterfaceD0F8         = "usage: koto vm network-interface <ls|add|rm|mac|rate-limit>"
 	UsageVmNetworkInterfaceRateLimit    = "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID"
 	UsageVmNetworkInterfaceRateLimitRm  = "usage: koto vm network-interface rate-limit rm VM IFACE-ID"
-	UsageVmNetworkInterfaceRateLimitSet = "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES-PER-SECOND] [--tx-bw BYTES-PER-SECOND]"
+	UsageVmNetworkInterfaceRateLimitSet = "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES] [--rx-refill MS] [--rx-burst BYTES] [--rx-ops N] [--rx-ops-refill MS] [--tx-bw BYTES] [--tx-refill MS] [--tx-burst BYTES] [--tx-ops N] [--tx-ops-refill MS]  (at least one direction; the other is left unchanged)"
 	UsageVmNetworkInterfaceRm           = "usage: koto vm network-interface rm VM [IFACE-ID] [--force]"
 	UsageVmNetworkLs                    = "usage: koto vm network ls NAME"
 	UsageVmNetworkRemove                = "usage: koto vm network remove NAME NETWORK"
@@ -621,7 +645,8 @@ const (
 	UsageVmPmemAdd                      = "usage: koto vm pmem add VM --id ID --path FILE [--read-only] [--root]"
 	UsageVmPmemAdd93Eb                  = "usage: koto vm pmem add VM --id ID --path FILE"
 	UsageVmPmemInspect                  = "usage: koto vm pmem inspect VM ID"
-	UsageVmPmemRateLimitSet             = "usage: koto vm pmem rate-limit set VM ID --bw-bytes SIZE"
+	UsageVmPmemRateLimitSet             = "usage: koto vm pmem rate-limit set VM ID [--bw-size BYTES] [--bw-refill MS] [--one-time-burst BYTES] [--ops-size N] [--ops-refill MS]"
+	UsageVmPmemRateLimitRm              = "usage: koto vm pmem rate-limit rm VM ID"
 	UsageVmPmemRm                       = "usage: koto vm pmem rm VM ID [--force]"
 	UsageVmPresetApply                  = "usage: koto vm preset apply NAME PRESET"
 	UsageVmResize                       = "usage: koto vm resize NAME --cpus N --memory MiB"

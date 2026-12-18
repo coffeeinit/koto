@@ -33,7 +33,9 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 		_ = fc.NewClient(vm.APIPath(v.Name)).SetState("Resumed")
 	}
 	v.StopRequested = true
-	_ = vm.Save(v)
+	if err := vm.Save(v); err != nil {
+		return err
+	}
 	sig := img.Config.StopSignal
 	if sig == "" {
 		sig = "SIGTERM"
@@ -58,7 +60,7 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return nil
+	return errs.Fail(errs.ExitFailed, "vm %s is still %s after stop timeout and kill", v.Name, v.State)
 }
 
 // WaitVMState polls until the VM reaches want, or fails when it exits first.
@@ -78,6 +80,13 @@ func WaitVMState(name, want string, timeout time.Duration) error {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return errs.Fail(errs.ExitFailed, "vm %s did not reach %s within %s", name, want, timeout)
+}
+
+func validTimeout(timeout int) error {
+	if timeout < 0 {
+		return errs.Fail(errs.ExitUsage, "timeout must be >= 0 seconds")
+	}
+	return nil
 }
 
 // CmdStart implements koto start NAME...
@@ -120,18 +129,25 @@ func CmdStop(rest []string) error {
 	if len(args) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageStop)
 	}
+	if err := validTimeout(timeout); err != nil {
+		return err
+	}
+	var firstErr error
 	for _, name := range args {
 		v, err := vm.Load(name)
-		if err != nil {
-			return err
+		if err == nil {
+			err = StopOne(v, timeout)
 		}
-		if err := StopOne(v, timeout); err != nil {
-			return err
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		state.EmitEvent("vm", name, "stop", "")
 		util.Outf("%s", name)
 	}
-	return nil
+	return firstErr
 }
 
 // CmdRestart implements koto restart [-t SECONDS] NAME...
@@ -145,6 +161,9 @@ func CmdRestart(rest []string) error {
 	}
 	if len(args) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageRestart)
+	}
+	if err := validTimeout(timeout); err != nil {
+		return err
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -256,6 +275,9 @@ func CmdWait(rest []string) error {
 			v, err := vm.Load(name)
 			if err != nil {
 				return err
+			}
+			if v.State == "created" {
+				return errs.Fail(errs.ExitFailed, "vm %s has not been started", name)
 			}
 			if v.State == "exited" {
 				code := 0

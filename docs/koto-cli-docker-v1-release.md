@@ -497,16 +497,22 @@ koto vm network-interface rate-limit rm <vm> <iface-id>
 
 ### Network rate limits
 
-The `rate-limit set` command accepts:
+The `rate-limit set` command accepts token-bucket flags per direction:
 
 ```text
---rx-bw <bytes-per-second>
---tx-bw <bytes-per-second>
+--rx-bw <bytes> [--rx-refill <ms>] [--rx-burst <bytes>] [--rx-ops <n>] [--rx-ops-refill <ms>]
+--tx-bw <bytes> [--tx-refill <ms>] [--tx-burst <bytes>] [--tx-ops <n>] [--tx-ops-refill <ms>]
 ```
 
+`--rx-bw`/`--tx-bw` alone mean bytes per second (refill defaults to 1000ms).
 At least one direction is required.
 
 Changing one direction must leave the other direction unchanged.
+
+Drive and pmem rate limits use the same buckets without a direction:
+`--bw-size`, `--bw-refill`, `--one-time-burst`, `--ops-size`, `--ops-refill`
+(`--bw-bytes` remains as an alias of `--bw-size`). Rate limits are stored on
+the VM record, re-applied at boot, and PATCHed live when the VM is running.
 
 ### Firewall rules
 
@@ -818,6 +824,16 @@ koto firecracker seccomp inspect <vm>
 
 Koto manages the Firecracker process.
 
+`koto firecracker start <vm>` accepts the Firecracker process flags in §27.
+They are stored on the VM record and reused by later starts; passing an empty
+value clears one. `--level` is the Firecracker *logger* level
+(Error|Warning|Info|Debug|Trace|Off) and requires `--log-path`.
+`--config-file` makes Firecracker configure and start the VM itself (Koto
+sends no API configuration); `--no-api` requires `--config-file`. A custom
+`--api-sock` is symlinked to the VM's canonical socket path. Host-path flags
+(`--api-sock`, `--config-file`, `--log-path`, `--metrics-path`, `--no-api`)
+are rejected for jailer VMs, whose Firecracker cannot see host paths.
+
 It must track:
 
 - Process ID.
@@ -896,6 +912,15 @@ koto compose top      -> koto vm top
 Compose is an alias layer for declarative Koto resources.
 
 It does not provide Kubernetes-style scheduling.
+
+Compose fidelity rules: `${VAR}` interpolation, `env_file`, long-syntax
+ports/volumes, `depends_on` conditions, `deploy.resources.limits`,
+`container_name`, `healthcheck.test`, and service-name arguments
+(`compose up|ps|logs|start|stop|restart|rm|top [SERVICE...]`) are supported.
+A key Koto cannot honour (e.g. `privileged`, `build.dockerfile`, multiple
+networks per service) is an error, never silently ignored; `x-*` extension
+keys are allowed. Named volumes are created on `up`; networks must already
+exist (`koto network create`).
 
 ---
 
@@ -1174,7 +1199,7 @@ Flags are part of the command interface. They are not separate commands.
 | `koto vm mmds config set <vm>` | `--ipv4`, `--version`, `--disable-host-get` |
 | `koto vm mmds set <vm>` | `-f` |
 | `koto vm network-interface add <vm>` | `--host-dev`, `--mac`, `--mtu`, `--queues`, `--dmb-size` |
-| `koto vm network-interface rate-limit set <vm> <iface-id>` | `--rx-bw`, `--tx-bw` |
+| `koto vm network-interface rate-limit set <vm> <iface-id>` | `--rx-bw`, `--rx-refill`, `--rx-burst`, `--rx-ops`, `--rx-ops-refill`, `--tx-bw`, `--tx-refill`, `--tx-burst`, `--tx-ops`, `--tx-ops-refill` |
 | `koto vm network-interface rm <vm> <iface-id>` | `--force` |
 | `koto vm pmem add <vm>` | `--id`, `--path`, `--root`, `--readonly` |
 | `koto vm pmem rm <vm> <id>` | `--force` |

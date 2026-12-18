@@ -24,7 +24,7 @@ func TestJailerSpecAndBuildArgs(t *testing.T) {
 		t.Fatalf("LoadSpec unexpected: %+v err=%v", loaded, err)
 	}
 
-	argv := BuildJailerArgs("/usr/local/bin/firecracker", "web-vm", "/run/fc.sock", loaded, []string{"--level", "2"})
+	argv := BuildJailerArgs("/usr/local/bin/firecracker", "web-vm", "/run/fc.sock", loaded, []string{"--boot-timer"})
 	joined := strings.Join(argv, " ")
 	for _, want := range []string{
 		"--id web-vm",
@@ -36,7 +36,7 @@ func TestJailerSpecAndBuildArgs(t *testing.T) {
 		"--resource-limit no-file=2048",
 		"--netns /var/run/netns/koto-iso",
 		"--new-pid-ns",
-		"-- --api-sock /run/fc.sock --level 2",
+		"-- --api-sock /run/fc.sock --boot-timer",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in jailer argv %q", want, joined)

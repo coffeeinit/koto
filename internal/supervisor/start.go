@@ -56,6 +56,10 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if !util.FileExists(img.Rootfs()) {
 		return errs.Fail(errs.ExitHost, "rootfs missing for image %s", v.Image)
 	}
+	if v.RootfsFormat != "" && img.RootfsFormat != "" && v.RootfsFormat != img.RootfsFormat {
+		return errs.Fail(errs.ExitFailed, "vm %s expects a %s rootfs (preset %s) but image %s is %s",
+			v.Name, v.RootfsFormat, v.Preset, v.Image, img.RootfsFormat)
+	}
 	for _, m := range v.Mounts {
 		if m.Volume == "" {
 			continue
@@ -301,6 +305,30 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			console.Close()
 			return serr
 		}
+		// Firecracker process flags stored by `koto firecracker start`.
+		fcOpts := v.Firecracker
+		if verr := fcOpts.Validate(); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		if restoreLabel != "" && fcOpts != nil && fcOpts.ConfigFile != "" {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return errs.Fail(errs.ExitUsage,
+				"vm %s has a stored --config-file; snapshot restore configures Firecracker over the API instead — clear it with: koto firecracker start %s --config-file= --no-api=false", name, name)
+		}
+
+		// Metrics file: koto owns $KOTO_HOME/vms/<name>/metrics.json;
+		// bootFresh configures it via PUT /metrics before InstanceStart.
+		if merr := vm.PrepareMetricsFile(name); merr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return merr
+		}
 
 		// Pre-build drives so any staged paths exist if launching inside Firecracker jailer chroot
 		drives, derr := buildDrives(v, img)
@@ -321,6 +349,15 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 
 		var proc *exec.Cmd
 		var chrootMap map[string]string
+		if jailSpec.Enabled && fcOpts != nil &&
+			(fcOpts.APISock != "" || fcOpts.ConfigFile != "" || fcOpts.LogPath != "" ||
+				fcOpts.MetricsPath != "" || fcOpts.NoAPI) {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return errs.Fail(errs.ExitUsage,
+				"vm %s uses the jailer: stored --api-sock/--config-file/--log-path/--metrics-path/--no-api name host paths Firecracker cannot see inside its chroot; clear them or disable the jailer", name)
+		}
 		if jailSpec.Enabled {
 			jailerBin, jerr := util.LookTool("jailer")
 			if jerr != nil {
@@ -357,11 +394,32 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			}
 			_ = os.Symlink(filepath.Join(chrootRoot, "run", "api.sock"), vm.APIPath(name))
 			_ = os.Symlink(filepath.Join(chrootRoot, "run", "vsock.sock"), vm.VsockPathOf(v))
-			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, jailedSecArgs)
+			// Metrics: Firecracker (as the jailer uid/gid) appends to
+			// /run/metrics.json inside the chroot; the VM metrics path
+			// symlinks to it so `koto vm metrics` reads the same file.
+			jailedMetrics := filepath.Join(chrootRoot, "run", "metrics.json")
+			if mf, merr := os.OpenFile(jailedMetrics, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); merr == nil {
+				mf.Close()
+				if jailSpec.UID > 0 || jailSpec.GID > 0 {
+					_ = os.Chown(jailedMetrics, jailSpec.UID, jailSpec.GID)
+				}
+				_ = os.Remove(vm.MetricsPath(name))
+				_ = os.Symlink(jailedMetrics, vm.MetricsPath(name))
+			}
+			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, fcOpts.ArgsExtra(jailedSecArgs))
 			proc = exec.Command(jailerBin, jArgs...)
 		} else {
-			fcArgs := append([]string{"--api-sock", vm.APIPath(name)}, seccompArgs...)
-			proc = exec.Command(fcPath, fcArgs...)
+			if fcOpts != nil && fcOpts.APISock != "" && fcOpts.APISock != vm.APIPath(name) {
+				// Firecracker binds the custom socket; symlink Koto's
+				// canonical path to it so every API client keeps working.
+				// Validate already refused a non-socket file there; a stale
+				// socket from a previous run is safe to remove.
+				if st, serr := os.Stat(fcOpts.APISock); serr == nil && st.Mode()&os.ModeSocket != 0 {
+					_ = os.Remove(fcOpts.APISock)
+				}
+				_ = os.Symlink(fcOpts.APISock, vm.APIPath(name))
+			}
+			proc = exec.Command(fcPath, fcOpts.Args(vm.APIPath(name), seccompArgs)...)
 		}
 
 		proc.Stdout, proc.Stderr = pw, pw
@@ -374,12 +432,20 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		v.FCPID = proc.Process.Pid
 		_ = vm.Save(v)
 		client := fc.NewClient(vm.APIPath(name))
-		err = client.WaitReady(5 * time.Second)
+		err = nil
+		if fcOpts == nil || !fcOpts.NoAPI {
+			err = client.WaitReady(5 * time.Second)
+		}
 		if err == nil {
-			if restoreLabel != "" {
+			switch {
+			case restoreLabel != "":
 				err = loadSnapshotWithOpts(client, name, restoreLabel)
 				restoreLabel = ""
-			} else {
+			case fcOpts != nil && fcOpts.ConfigFile != "":
+				// Firecracker configured and started the VM from the
+				// config file; sending Koto's own configuration (and a
+				// second InstanceStart) would be rejected.
+			default:
 				err = bootFresh(client, v, img, drives, chrootMap)
 			}
 		}
@@ -544,10 +610,11 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, p := range v.Pmem {
 		if err := client.PutPmem(fc.Pmem{
-			ID:         p.ID,
-			PathOnHost: mapPath(p.PathOnHost),
-			RootDevice: p.RootDevice,
-			ReadOnly:   p.ReadOnly,
+			ID:          p.ID,
+			PathOnHost:  mapPath(p.PathOnHost),
+			RootDevice:  p.RootDevice,
+			ReadOnly:    p.ReadOnly,
+			RateLimiter: p.RateLimiter,
 		}); err != nil {
 			return err
 		}
@@ -567,9 +634,11 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	if v.Network != "none" {
 		if err := client.PutNetworkInterface(fc.NetworkInterface{
-			IfaceID:     "eth0",
-			HostDevName: v.TapName(),
-			GuestMAC:    v.MAC,
+			IfaceID:       "eth0",
+			HostDevName:   v.TapName(),
+			GuestMAC:      v.MAC,
+			RxRateLimiter: v.RxRateLimiter,
+			TxRateLimiter: v.TxRateLimiter,
 		}); err != nil {
 			return err
 		}
@@ -631,6 +700,17 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			ImdsCompat:        v.MMDS.ImdsCompat,
 			DisableHostGet:    v.MMDS.DisableHostGet,
 		}); err != nil {
+			return err
+		}
+	}
+	// A custom --metrics-path was already passed to Firecracker as a
+	// process flag; only configure the koto-managed default here.
+	if v.Firecracker == nil || v.Firecracker.MetricsPath == "" {
+		metricsPath := vm.MetricsPath(v.Name)
+		if chrootMap != nil {
+			metricsPath = "/run/metrics.json"
+		}
+		if err := client.PutMetrics(fc.Metrics{MetricsPath: metricsPath}); err != nil {
 			return err
 		}
 	}

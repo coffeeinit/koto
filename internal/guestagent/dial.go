@@ -70,8 +70,13 @@ func (c *Conn) Recv() (agentproto.Msg, error) {
 	return m, err
 }
 
-// Request sends one request and returns the single answer.
+// Request sends one request and returns the single answer. It is bounded by
+// a deadline: stats/top/signal must not hang forever on a wedged guest (a
+// hung signal would otherwise block koto stop before its kill fallback).
+// Streaming operations (exec, cp) use Send/Recv directly and are unbounded.
 func (c *Conn) Request(req agentproto.Msg) (agentproto.Msg, error) {
+	_ = c.c.SetDeadline(time.Now().Add(30 * time.Second))
+	defer c.c.SetDeadline(time.Time{})
 	if err := c.Send(req); err != nil {
 		return agentproto.Msg{}, errs.Fail(errs.ExitFailed, "agent: %v", err)
 	}

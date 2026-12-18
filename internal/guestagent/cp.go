@@ -72,12 +72,17 @@ func copyOut(name, guestPath, hostPath string) error {
 		}
 		switch m.Type {
 		case "data":
-			data, _ := base64.StdEncoding.DecodeString(m.Data)
+			data, err := base64.StdEncoding.DecodeString(m.Data)
+			if err != nil {
+				return errs.Fail(errs.ExitFailed, "cp: invalid agent data: %v", err)
+			}
 			buf.Write(data)
 		case "eof":
 			return extractTo(buf.Bytes(), hostPath)
 		case "error":
 			return errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
+		default:
+			return errs.Fail(errs.ExitFailed, "cp: unexpected agent message type %q", m.Type)
 		}
 	}
 }
@@ -121,6 +126,9 @@ func copyIn(name, guestPath, hostPath string) error {
 	if m.Type == "error" {
 		return errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
 	}
+	if m.Type != "eof" && m.Type != "ok" && m.Type != "" {
+		return errs.Fail(errs.ExitFailed, "cp: unexpected agent message type %q", m.Type)
+	}
 	return nil
 }
 
@@ -157,12 +165,43 @@ func tarSource(src string) (*bytes.Buffer, error) {
 	return buf, nil
 }
 
-// extractTo unpacks cp-out data. A directory destination gets the files;
-// a file destination gets the single file.
+// extractTo unpacks cp-out data. A directory destination (existing, or
+// written with a trailing slash) receives the files under their guest
+// names. Any other destination is the new name of the single copied file
+// or folder, so `koto cp vm:/etc/hosts ./myhosts` creates ./myhosts, not
+// ./hosts. A multi-entry archive needs a directory destination.
 func extractTo(data []byte, dst string) error {
-	st, err := os.Stat(dst)
-	if (err == nil && st.IsDir()) || strings.HasSuffix(dst, "/") {
+	if st, err := os.Stat(dst); (err == nil && st.IsDir()) || strings.HasSuffix(dst, "/") {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
+			return errs.Fail(errs.ExitFailed, "cp: %v", err)
+		}
 		return util.ExtractTar(bytes.NewReader(data), dst)
 	}
-	return util.ExtractTar(bytes.NewReader(data), filepath.Dir(dst))
+	parent := filepath.Dir(dst)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return errs.Fail(errs.ExitFailed, "cp: %v", err)
+	}
+	tmp, err := os.MkdirTemp(parent, ".koto-cp-")
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "cp: %v", err)
+	}
+	defer os.RemoveAll(tmp)
+	if err := util.ExtractTar(bytes.NewReader(data), tmp); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "cp: %v", err)
+	}
+	if len(entries) != 1 {
+		return errs.Fail(errs.ExitUsage, "cp: destination %q is not a directory but the guest path holds %d entries; use a directory destination (trailing /)", dst, len(entries))
+	}
+	src := filepath.Join(tmp, entries[0].Name())
+	if err := os.RemoveAll(dst); err != nil {
+		return errs.Fail(errs.ExitFailed, "cp: %v", err)
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return errs.Fail(errs.ExitFailed, "cp: %v", err)
+	}
+	return nil
 }

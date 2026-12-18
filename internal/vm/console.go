@@ -49,8 +49,8 @@ func LogsCmd(rest []string) error {
 	tailN := -1
 	if tail != "" && tail != "all" {
 		tailN, err = atoiTail(tail)
-		if err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid --tail %q (a number or all)", tail)
+		if err != nil || tailN < 0 {
+			return errs.Fail(errs.ExitUsage, "invalid --tail %q (a non-negative number or all)", tail)
 		}
 	}
 	path := ConsolePath(name)
@@ -77,6 +77,13 @@ func LogsCmd(rest []string) error {
 		}
 		f, err := os.Open(path)
 		if err == nil {
+			// The log may have been truncated or rotated under us;
+			// restart from the beginning instead of seeking past EOF
+			// and silently missing everything written afterwards.
+			if st, serr := f.Stat(); serr == nil && st.Size() < offset {
+				offset = 0
+				buf = ""
+			}
 			_, _ = f.Seek(offset, io.SeekStart)
 			chunk, _ := io.ReadAll(f)
 			f.Close()
@@ -93,7 +100,12 @@ func LogsCmd(rest []string) error {
 				}
 			}
 		}
-		if v.State == "exited" && buf == "" {
+		if v.State == "exited" {
+			// Flush a final line that has no trailing newline instead
+			// of waiting forever for one that will never arrive.
+			if buf != "" {
+				PrintConsoleLine(buf, timestamps)
+			}
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)

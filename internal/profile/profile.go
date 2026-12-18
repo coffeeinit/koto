@@ -1,4 +1,13 @@
-// Package profile holds the size presets (CPUs and memory) and their commands.
+// Package profile holds VM presets/profiles and their commands.
+//
+// A preset is a reusable VM configuration (v1 spec section 20): vCPU
+// count, memory, kernel, root filesystem (image + rootfs format), boot
+// arguments, network and extra drives. `koto profile` is the same store
+// used as the default size for run/create; `koto preset` is the spec
+// name. Resource references (kernel/rootfs/network/drive paths) are
+// stored as given and resolved/validated when the preset is applied to
+// a VM (koto vm preset apply), so a preset may be created before the
+// kernel, image or network it names exists.
 package profile
 
 import (
@@ -15,12 +24,87 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// Profile is one size preset.
+// Drive is one extra drive in a preset: a host file attached to the VM.
+type Drive struct {
+	ID       string `json:"ID"`
+	Path     string `json:"Path"`            // host file (raw/ext4/squashfs image)
+	Mount    string `json:"Mount,omitempty"` // guest mount point, optional
+	ReadOnly bool   `json:"ReadOnly,omitempty"`
+}
+
+// Profile is one preset. Empty optional fields leave the VM's current
+// value unchanged when the preset is applied.
 type Profile struct {
-	Name      string `json:"Name"`
-	CPUs      int    `json:"CPUs"`
-	MemoryMiB int    `json:"MemoryMiB"`
-	Created   string `json:"Created"`
+	Name         string  `json:"Name"`
+	CPUs         int     `json:"CPUs"`
+	MemoryMiB    int     `json:"MemoryMiB"`
+	Kernel       string  `json:"Kernel,omitempty"`       // installed kernel name or vmlinux path
+	Rootfs       string  `json:"Rootfs,omitempty"`       // image reference used as root filesystem
+	RootfsFormat string  `json:"RootfsFormat,omitempty"` // squashfs | ext4
+	BootArgs     string  `json:"BootArgs,omitempty"`
+	Network      string  `json:"Network,omitempty"` // network name or "none"
+	Drives       []Drive `json:"Drives,omitempty"`
+	Created      string  `json:"Created"`
+}
+
+// ParseDrive parses one --drive value: ID=PATH[:ro], with an optional
+// guest mount point as ID=PATH@MOUNT[:ro].
+func ParseDrive(spec string) (Drive, error) {
+	id, rest, ok := strings.Cut(spec, "=")
+	if !ok || id == "" || rest == "" {
+		return Drive{}, errs.Fail(errs.ExitUsage, "invalid --drive %q (want ID=PATH[:ro] or ID=PATH@MOUNT[:ro])", spec)
+	}
+	if err := util.ValidName("drive", id); err != nil {
+		return Drive{}, err
+	}
+	d := Drive{ID: id}
+	if strings.HasSuffix(rest, ":ro") {
+		d.ReadOnly = true
+		rest = strings.TrimSuffix(rest, ":ro")
+	} else if strings.HasSuffix(rest, ":rw") {
+		rest = strings.TrimSuffix(rest, ":rw")
+	}
+	if path, mount, found := strings.Cut(rest, "@"); found {
+		d.Path, d.Mount = path, mount
+		if !strings.HasPrefix(d.Mount, "/") {
+			return Drive{}, errs.Fail(errs.ExitUsage, "invalid --drive %q: mount point must be absolute", spec)
+		}
+	} else {
+		d.Path = rest
+	}
+	if d.Path == "" {
+		return Drive{}, errs.Fail(errs.ExitUsage, "invalid --drive %q (want ID=PATH[:ro])", spec)
+	}
+	return d, nil
+}
+
+// Validate checks the fields that can be checked without resolving
+// host resources.
+func (p *Profile) Validate() error {
+	if p.CPUs < 1 || p.CPUs > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", p.CPUs)
+	}
+	if p.MemoryMiB < 16 {
+		return errs.Fail(errs.ExitUsage, "invalid --memory %dMiB (minimum 16MiB)", p.MemoryMiB)
+	}
+	switch p.RootfsFormat {
+	case "", "squashfs", "ext4":
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid --rootfs-format %q (squashfs|ext4)", p.RootfsFormat)
+	}
+	if p.Network != "" && p.Network != "none" {
+		if err := util.ValidName("network", p.Network); err != nil {
+			return err
+		}
+	}
+	seen := map[string]bool{}
+	for _, d := range p.Drives {
+		if seen[d.ID] {
+			return errs.Fail(errs.ExitUsage, "duplicate --drive id %q", d.ID)
+		}
+		seen[d.ID] = true
+	}
+	return nil
 }
 
 func pathOf(name string) string { return state.StatePath("profiles", name+".json") }
@@ -63,7 +147,7 @@ func Group(rest []string) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "create":
-		return create(args)
+		return create(args, true)
 	case "ls", "list":
 		return ls(args)
 	case "use":
@@ -101,31 +185,72 @@ func Group(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "unknown profile command %q. usage: koto profile <create|ls|use|inspect>", verb)
 }
 
-func create(args []string) error {
+// create implements profile/preset create. requireSize is true for
+// `koto profile create` (the run/create default size must be explicit);
+// `koto preset create` defaults to 1 vCPU / 256MiB so a preset can
+// carry only e.g. a kernel, rootfs and network.
+func create(args []string, requireSize bool) error {
 	var cpus int
-	var memory string
+	var memory, kernelRef, rootfs, rootfsFormat, bootArgs, network string
+	var driveSpecs []string
+	var force bool
 	fs := cli.NewFlags()
 	fs.Int("cpus", &cpus)
 	fs.Str("memory", &memory)
-	args, err := fs.Parse(args, cli.UsageProfileCreate80B3)
+	fs.Str("kernel", &kernelRef)
+	fs.Str("rootfs,image", &rootfs)
+	fs.Str("rootfs-format,fs,format", &rootfsFormat)
+	fs.Str("boot-args", &bootArgs)
+	fs.Str("network", &network)
+	fs.Slice("drive", &driveSpecs)
+	fs.Bool("f,force", &force)
+	args, err := fs.Parse(args, cli.UsagePresetCreate)
 	if err != nil {
 		return err
 	}
-	if len(args) != 1 || cpus < 1 || memory == "" {
+	if len(args) != 1 {
+		return errs.Fail(errs.ExitUsage, cli.UsagePresetCreate)
+	}
+	if requireSize && (cpus < 1 || memory == "") {
 		return errs.Fail(errs.ExitUsage, cli.UsageProfileCreate)
 	}
-	if err := util.ValidName("profile", args[0]); err != nil {
+	if err := util.ValidName("preset", args[0]); err != nil {
 		return err
 	}
-	mib, err := util.ParseMemory(memory)
-	if err != nil {
+	if !force && util.FileExists(pathOf(args[0])) {
+		return errs.Fail(errs.ExitFailed, "preset %q already exists (pass --force to overwrite)", args[0])
+	}
+	if cpus == 0 {
+		cpus = 1
+	}
+	mib := 256
+	if memory != "" {
+		mib, err = util.ParseMemory(memory)
+		if err != nil {
+			return err
+		}
+	}
+	p := &Profile{
+		Name: args[0], CPUs: cpus, MemoryMiB: mib,
+		Kernel: kernelRef, Rootfs: rootfs,
+		RootfsFormat: strings.ToLower(rootfsFormat),
+		BootArgs:     bootArgs, Network: network,
+		Created: util.NowStamp(),
+	}
+	for _, spec := range driveSpecs {
+		d, err := ParseDrive(spec)
+		if err != nil {
+			return err
+		}
+		p.Drives = append(p.Drives, d)
+	}
+	if err := p.Validate(); err != nil {
 		return err
 	}
-	p := &Profile{Name: args[0], CPUs: cpus, MemoryMiB: mib, Created: util.NowStamp()}
 	if err := util.WriteJSON(pathOf(p.Name), p); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	state.EmitEvent("profile", p.Name, "create", "")
+	state.EmitEvent("preset", p.Name, "create", "")
 	util.Outf("%s", p.Name)
 	return nil
 }
@@ -146,10 +271,12 @@ func ls(args []string) error {
 	for _, p := range List() {
 		rows = append(rows, map[string]any{
 			"Name": p.Name, "CPUs": p.CPUs, "Memory": fmt.Sprintf("%dMiB", p.MemoryMiB),
-			"InUse": p.Name == current, "Created": util.Ago(p.Created),
+			"Kernel": p.Kernel, "Rootfs": p.Rootfs, "RootfsFormat": p.RootfsFormat,
+			"Network": p.Network,
+			"InUse":   p.Name == current, "Created": util.Ago(p.Created),
 		})
 	}
-	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "InUse", Header: "IN USE"}}
+	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "Kernel", Header: "KERNEL"}, {Key: "Rootfs", Header: "ROOTFS"}, {Key: "Network", Header: "NETWORK"}, {Key: "InUse", Header: "IN USE"}}
 	return cli.RenderRows(rows, cols, lf, "Name")
 }
 
@@ -163,10 +290,7 @@ func PresetGroup(rest []string) error {
 	case "ls", "list":
 		return Group([]string{"ls"})
 	case "create":
-		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsagePresetCreate)
-		}
-		return Group(append([]string{"create", args[0]}, args[1:]...))
+		return create(args, false)
 	case "inspect":
 		return Group(append([]string{"inspect"}, args...))
 	case "rm":
@@ -180,6 +304,11 @@ func PresetGroup(rest []string) error {
 		if err := os.Remove(p); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
+		if cfg := config.LoadHostConfig(); cfg.Profile == args[0] {
+			cfg.Profile = ""
+			_ = config.SaveHostConfig(cfg)
+		}
+		state.EmitEvent("preset", args[0], "rm", "")
 		util.Outf("%s", args[0])
 		return nil
 	default:

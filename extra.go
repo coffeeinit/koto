@@ -121,9 +121,9 @@ func firecrackerGroup(rest []string) error {
 		return nil
 	case "start":
 		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageFirecrackerStart)
+			return errs.Fail(errs.ExitUsage, supervisor.UsageFirecrackerStart)
 		}
-		return supervisor.CmdStart(args)
+		return supervisor.CmdFirecrackerStart(args)
 	case "stop":
 		if len(args) < 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageFirecrackerStop)
@@ -257,24 +257,30 @@ func metricsGroup(rest []string) error {
 		util.Outf("node=%s cpu=%d memory=%s", rest[1], runtime.NumCPU(), util.HumanSize(int64(host.HostMemTotal())))
 		return nil
 	case "firecracker":
-		if len(rest) < 2 {
-			return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
-		}
-		v, err := vm.Load(rest[1])
-		if err != nil {
-			return err
-		}
-		client := fc.NewClient(vm.APIPath(v.Name))
-		for _, arg := range rest[2:] {
-			if arg == "--flush" {
-				return client.Do("PUT", "/actions", map[string]any{"action_type": "FlushMetrics"})
+		// Firecracker has no GET /metrics; koto configures a per-VM
+		// metrics file (PUT /metrics) and reads the latest record.
+		// --flush writes a fresh record first.
+		var name string
+		flush := false
+		for _, arg := range rest[1:] {
+			switch arg {
+			case "--flush":
+				flush = true
+			default:
+				if name != "" || len(arg) > 0 && arg[0] == '-' {
+					return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
+				}
+				name = arg
 			}
 		}
-		data, err := client.Get("/metrics")
+		if name == "" {
+			return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
+		}
+		line, err := vm.FirecrackerMetrics(name, flush)
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(data))
+		util.Outf("%s", line)
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "unknown metrics command %q", rest[0])
