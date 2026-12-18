@@ -41,6 +41,7 @@ type VMMount struct {
 	RateLimiter *fc.RateLimiter   `json:"RateLimiter,omitempty"`
 	Topology    *fc.DriveTopology `json:"Topology,omitempty"`
 	IsRoot      bool              `json:"IsRoot,omitempty"`
+	Socket      string            `json:"Socket,omitempty"` // vhost-user-block socket (instead of PathOnHost)
 }
 
 // TmpfsMount is a memory-backed folder inside the guest.
@@ -81,9 +82,26 @@ type BalloonConfig struct {
 
 // MemoryHotplugConfig stores virtio-mem hotplug bounds persisted on the VM record.
 type MemoryHotplugConfig struct {
-	TotalSizeMiB int `json:"TotalSizeMiB"`
-	SlotSizeMiB  int `json:"SlotSizeMiB,omitempty"`
-	BlockSizeMiB int `json:"BlockSizeMiB,omitempty"`
+	TotalSizeMiB     int `json:"TotalSizeMiB"`
+	SlotSizeMiB      int `json:"SlotSizeMiB,omitempty"`
+	BlockSizeMiB     int `json:"BlockSizeMiB,omitempty"`
+	RequestedSizeMiB int `json:"RequestedSizeMiB,omitempty"`
+}
+
+// LoggerConfig stores Firecracker PUT /logger settings persisted on the VM record.
+type LoggerConfig struct {
+	LogPath       string `json:"LogPath,omitempty"`
+	Level         string `json:"Level,omitempty"` // Error|Warning|Info|Debug|Trace|Off
+	ShowLevel     bool   `json:"ShowLevel,omitempty"`
+	ShowLogOrigin bool   `json:"ShowLogOrigin,omitempty"`
+	Module        string `json:"Module,omitempty"`
+}
+
+// MetricsConfig stores Firecracker PUT /metrics settings persisted on the VM record.
+type MetricsConfig struct {
+	MetricsPath string            `json:"MetricsPath,omitempty"`
+	EmitID      bool              `json:"EmitID,omitempty"`
+	Properties  map[string]string `json:"Properties,omitempty"`
 }
 
 // EntropyConfig stores virtio-rng settings persisted on the VM record.
@@ -135,7 +153,7 @@ type KotoVM struct {
 	HugePages        string                `json:"HugePages,omitempty"`
 	TrackDirtyPages  bool                  `json:"TrackDirtyPages,omitempty"`
 	PCIeHotplugPorts int                   `json:"PCIeHotplugPorts,omitempty"`
-	MemBackendType   string                `json:"MemBackendType,omitempty"` // File|SharedMemfd
+	MemBackendType   string                `json:"MemBackendType,omitempty"` // SharedMemfd only (machine-config)
 	MemBackendPath   string                `json:"MemBackendPath,omitempty"`
 	Env              []string              `json:"Env,omitempty"`
 	Command          []string              `json:"Command,omitempty"`
@@ -150,6 +168,7 @@ type KotoVM struct {
 	Initrd           string                `json:"Initrd,omitempty"`
 	BootArgs         string                `json:"BootArgs,omitempty"`
 	InitPath         string                `json:"InitPath,omitempty"`
+	VsockID          string                `json:"VsockID,omitempty"`
 	VsockPath        string                `json:"VsockPath,omitempty"`
 	VsockCID         int                   `json:"VsockCID,omitempty"`
 	VsockDisabled    bool                  `json:"VsockDisabled,omitempty"`
@@ -188,6 +207,10 @@ type KotoVM struct {
 	RootRateLimiter  *fc.RateLimiter       `json:"RootRateLimiter,omitempty"` // root drive rate_limiter
 	RxRateLimiter    *fc.RateLimiter       `json:"RxRateLimiter,omitempty"`   // eth0 rx_rate_limiter
 	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"`   // eth0 tx_rate_limiter
+	Eth0MTU          int                   `json:"Eth0MTU,omitempty"`         // eth0 mtu
+	Eth0DmbSizeMiB   int                   `json:"Eth0DmbSizeMiB,omitempty"`  // eth0 dmb_size_mib
+	Logger           *LoggerConfig         `json:"Logger,omitempty"`
+	Metrics          *MetricsConfig        `json:"Metrics,omitempty"`
 	Network          string                `json:"Network"`
 	IP               string                `json:"IP,omitempty"`
 	MAC              string                `json:"MAC,omitempty"`
@@ -222,15 +245,25 @@ func APIPath(name string) string { return filepath.Join(Dir(name), "api.sock") }
 
 // VMInterface is an extra network interface persisted on the VM record.
 type VMInterface struct {
-	ID         string `json:"ID"`
-	HostDev    string `json:"HostDev"`
-	Network    string `json:"Network,omitempty"`
-	IP         string `json:"IP,omitempty"`
-	Prefix     int    `json:"Prefix,omitempty"`
-	MAC        string `json:"MAC,omitempty"`
-	MTU        int    `json:"MTU,omitempty"`
-	Queues     int    `json:"Queues,omitempty"`
-	DmbSizeMiB int    `json:"DmbSizeMiB,omitempty"`
+	ID            string          `json:"ID"`
+	HostDev       string          `json:"HostDev"`
+	Network       string          `json:"Network,omitempty"`
+	IP            string          `json:"IP,omitempty"`
+	Prefix        int             `json:"Prefix,omitempty"`
+	MAC           string          `json:"MAC,omitempty"`
+	MTU           int             `json:"MTU,omitempty"`
+	Queues        int             `json:"Queues,omitempty"`
+	DmbSizeMiB    int             `json:"DmbSizeMiB,omitempty"`
+	RxRateLimiter *fc.RateLimiter `json:"RxRateLimiter,omitempty"`
+	TxRateLimiter *fc.RateLimiter `json:"TxRateLimiter,omitempty"`
+}
+
+// VsockIDOf returns the vsock device id (default vsock0).
+func VsockIDOf(v *KotoVM) string {
+	if v.VsockID != "" {
+		return v.VsockID
+	}
+	return "vsock0"
 }
 
 // VsockCIDOf returns the guest vsock CID (default 3).
@@ -252,6 +285,39 @@ func VsockPathOf(v *KotoVM) string {
 // ConfigDrive returns the path of the config drive image.
 func ConfigDrive(name string) string { return filepath.Join(Dir(name), "config.ext4") }
 
+// LogPath returns the default Firecracker logger file of a VM.
+func LogPath(name string) string { return filepath.Join(Dir(name), "firecracker.log") }
+
+// LoggerOf returns the effective logger config: the stored config with
+// defaults filled in (log path in the VM dir, level Info).
+func LoggerOf(v *KotoVM) LoggerConfig {
+	out := LoggerConfig{LogPath: LogPath(v.Name), Level: "Info"}
+	if v.Logger != nil {
+		out = *v.Logger
+		if out.LogPath == "" {
+			out.LogPath = LogPath(v.Name)
+		}
+		if out.Level == "" {
+			out.Level = "Info"
+		}
+	}
+	return out
+}
+
+// MetricsOf returns the effective metrics config: the stored config with
+// the metrics path defaulted to the file the VM actually uses.
+func MetricsOf(v *KotoVM) MetricsConfig {
+	out := MetricsConfig{MetricsPath: MetricsPathOf(v)}
+	if v.Metrics != nil {
+		out.EmitID = v.Metrics.EmitID
+		out.Properties = v.Metrics.Properties
+		if v.Metrics.MetricsPath != "" {
+			out.MetricsPath = v.Metrics.MetricsPath
+		}
+	}
+	return out
+}
+
 // MetricsPath returns the Firecracker metrics file of a VM. The
 // supervisor configures it via PUT /metrics before InstanceStart;
 // Firecracker appends one JSON record per flush. It is the file
@@ -262,6 +328,9 @@ func MetricsPath(name string) string { return filepath.Join(Dir(name), "metrics.
 // --metrics-path stored by `koto firecracker start` wins over the
 // koto-managed default.
 func MetricsPathOf(v *KotoVM) string {
+	if v.Metrics != nil && v.Metrics.MetricsPath != "" {
+		return v.Metrics.MetricsPath
+	}
 	if v.Firecracker != nil && v.Firecracker.MetricsPath != "" {
 		return v.Firecracker.MetricsPath
 	}

@@ -19,6 +19,31 @@ import (
 // TargetVersion is the Firecracker Swagger/API version targeted by this package.
 const TargetVersion = "1.19.0"
 
+// UnplugParams is the JSON body of the hot-unplug DELETEs
+// (/drives/{id}, /pmem/{id}, /network-interfaces/{id},
+// /device-passthrough/{id}). Force is sent explicitly, including false
+// for a graceful unplug; there is no ?force= query parameter.
+type UnplugParams struct {
+	Force bool `json:"force"`
+}
+
+// Error is the Firecracker API error body: {"fault_message": "..."}.
+type Error struct {
+	FaultMessage string `json:"fault_message"`
+}
+
+func (e Error) Error() string { return e.FaultMessage }
+
+// faultMessage extracts fault_message from an error response body,
+// falling back to the raw body when it is not a Firecracker error.
+func faultMessage(body []byte) string {
+	var e Error
+	if err := json.Unmarshal(body, &e); err == nil && e.FaultMessage != "" {
+		return e.FaultMessage
+	}
+	return strings.TrimSpace(string(body))
+}
+
 // Client talks to one Firecracker API socket.
 type Client struct {
 	sock string
@@ -63,7 +88,7 @@ func (c *Client) Do(method, path string, body any) error {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return errs.Fail(errs.ExitFailed, "firecracker %s: %s", path, strings.TrimSpace(string(b)))
+		return errs.Fail(errs.ExitFailed, "firecracker %s: %s", path, faultMessage(b))
 	}
 	return nil
 }
@@ -84,7 +109,7 @@ func (c *Client) Get(path string) ([]byte, error) {
 		return nil, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, errs.Fail(errs.ExitFailed, "firecracker %s: %s", path, strings.TrimSpace(string(data)))
+		return nil, errs.Fail(errs.ExitFailed, "firecracker %s: %s", path, faultMessage(data))
 	}
 	return data, nil
 }

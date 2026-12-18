@@ -96,7 +96,7 @@ func create(args []string, h Hooks) error {
 		SnapshotType:      snapType,
 		SnapshotPath:      filepath.Join(snap, "vmstate"),
 		MemFilePath:       filepath.Join(snap, "mem"),
-		SyncSnapshotFiles: syncFiles,
+		SyncSnapshotFiles: &syncFiles,
 	})
 	resumeErr := client.SetState("Resumed")
 	if err != nil {

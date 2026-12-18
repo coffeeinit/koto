@@ -6,11 +6,11 @@ import "net/url"
 // EnclaveConfig maps swagger EnclaveConfig (PUT/GET /enclave).
 type EnclaveConfig struct {
 	CPUIDs        []int             `json:"cpu_ids,omitempty"`
-	DebugMode     bool              `json:"debug_mode,omitempty"`
-	DirectMode    bool              `json:"direct_mode,omitempty"`
-	CPUOvercommit bool              `json:"cpu_overcommit,omitempty"`
-	CPUAccounting bool              `json:"cpu_accounting,omitempty"`
-	HotplugMode   string            `json:"hotplug_mode,omitempty"`
+	DebugMode     bool              `json:"debug_mode"`
+	DirectMode    bool              `json:"direct_mode"`
+	CPUOvercommit bool              `json:"cpu_overcommit"`
+	CPUAccounting bool              `json:"cpu_accounting"`
+	HotplugMode   bool              `json:"hotplug_mode"`
 	NumaNodes     []EnclaveNumaNode `json:"numa_nodes,omitempty"`
 }
 
@@ -60,11 +60,7 @@ func (c *Client) PatchPmem(p PmemPatch) error {
 }
 
 func (c *Client) DeletePmem(id string, force bool) error {
-	path := "/pmem/" + url.PathEscape(id)
-	if force {
-		path += "?force=true"
-	}
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", "/pmem/"+url.PathEscape(id), UnplugParams{Force: force})
 }
 
 // DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0).
@@ -79,9 +75,5 @@ func (c *Client) PutDevicePassthrough(dev DevicePassthrough) error {
 }
 
 func (c *Client) DeleteDevicePassthrough(id string, force bool) error {
-	path := "/device-passthrough/" + url.PathEscape(id)
-	if force {
-		path += "?force=true"
-	}
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", "/device-passthrough/"+url.PathEscape(id), UnplugParams{Force: force})
 }

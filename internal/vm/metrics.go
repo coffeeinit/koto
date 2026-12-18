@@ -132,11 +132,98 @@ func FirecrackerMetrics(name string, flush bool) (string, error) {
 	return LatestMetrics(name)
 }
 
+// metricsConfigCmd implements koto vm metrics set|show VM [flags]:
+// the PUT /metrics fields (metrics_path, emit_id, properties) persisted
+// on the record, applied live when running, re-applied at boot.
+func metricsConfigCmd(rest []string) error {
+	verb := rest[0]
+	if len(rest) < 2 {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMetricsSet)
+	}
+	v, err := Load(rest[1])
+	if err != nil {
+		return err
+	}
+	if verb == "show" {
+		if len(rest) != 2 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMetricsShow)
+		}
+		return printJSON(metricsShape(v))
+	}
+	var path string
+	var emitID, clearProps bool
+	var props []string
+	fs := cli.NewFlags()
+	fs.Str("metrics-path,path", &path)
+	fs.Bool("emit-id", &emitID)
+	fs.Slice("property,properties", &props)
+	fs.Bool("clear-properties", &clearProps)
+	args, err := fs.Parse(rest[2:], cli.UsageVmMetricsSet)
+	if err != nil {
+		return err
+	}
+	if len(args) != 0 || !fs.Seen("metrics-path,path,emit-id,property,properties,clear-properties") {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMetricsSet)
+	}
+	orig, err := cloneVM(v)
+	if err != nil {
+		return err
+	}
+	cfg := MetricsConfig{}
+	if v.Metrics != nil {
+		cfg = *v.Metrics
+		if cfg.Properties != nil {
+			copied := map[string]string{}
+			for k, val := range cfg.Properties {
+				copied[k] = val
+			}
+			cfg.Properties = copied
+		}
+	}
+	if fs.Seen("metrics-path,path") {
+		cfg.MetricsPath = path // "" resets to the koto-managed default
+	}
+	if fs.Seen("emit-id") {
+		cfg.EmitID = emitID
+	}
+	if clearProps {
+		cfg.Properties = nil
+	}
+	for _, p := range props {
+		k, val, ok := strings.Cut(p, "=")
+		if !ok || k == "" {
+			return errs.Fail(errs.ExitUsage, "invalid --property %q (want KEY=VALUE)", p)
+		}
+		if cfg.Properties == nil {
+			cfg.Properties = map[string]string{}
+		}
+		if val == "" {
+			delete(cfg.Properties, k)
+		} else {
+			cfg.Properties[k] = val
+		}
+	}
+	if len(cfg.Properties) == 0 {
+		cfg.Properties = nil
+	}
+	v.Metrics = &cfg
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+		return fc.NewClient(APIPath(v.Name)).PutMetrics(fcMetrics(v))
+	}); err != nil {
+		return err
+	}
+	util.Outf("%s", v.Name)
+	return nil
+}
+
 // MetricsCmd implements koto vm metrics NAME [--watch] [--interval S]
 // [-o FILE] and koto vm metrics export NAME -o FILE. It prints the
 // latest Firecracker metrics record (JSON) from the VM metrics file,
 // flushing first when the VM is running.
 func MetricsCmd(rest []string, export bool) error {
+	if !export && len(rest) > 0 && (rest[0] == "set" || rest[0] == "show") {
+		return metricsConfigCmd(rest)
+	}
 	var output string
 	var watch, asJSON bool
 	_ = asJSON

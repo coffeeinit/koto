@@ -5,7 +5,7 @@ type SnapshotCreateParams struct {
 	SnapshotType      string `json:"snapshot_type,omitempty"` // Full|Diff
 	SnapshotPath      string `json:"snapshot_path"`
 	MemFilePath       string `json:"mem_file_path"`
-	SyncSnapshotFiles bool   `json:"sync_snapshot_files,omitempty"` // new in 1.19.0
+	SyncSnapshotFiles *bool  `json:"sync_snapshot_files,omitempty"` // new in 1.19.0; pointer so explicit false is sent
 }
 
 // MemBackend maps the memory backend in /snapshot/load.

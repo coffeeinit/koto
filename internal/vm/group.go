@@ -89,6 +89,8 @@ func VMGroup(rest []string, c Cmds) error {
 		return MetricsCmd(args, false)
 	case "metrics-export":
 		return MetricsCmd(args, true)
+	case "metrics-config":
+		return MetricsCmd(args, false)
 	case "top":
 		return c.Top(args)
 	case "events":
@@ -800,7 +802,9 @@ func DriveCmd(rest []string) error {
 			if id == "" {
 				id = strconv.Itoa(i + 1)
 			}
-			util.Outf("%s\t%s\t%s", id, m.Volume, m.Dest)
+			util.Outf("%s\t%s\t%s\tpath_on_host=%s\tsocket=%s\tis_root_device=%v\tis_read_only=%v\tio_engine=%s\tcache_type=%s\tnum_queues=%d\tblk_size=%d\tdiscard=%v\timage_format=%s\tdmb_size_mib=%d\tpartuuid=%s\trate_limiter=%s",
+				id, m.Volume, m.Dest, m.PathOnHost, m.Socket, m.IsRoot, m.RO, m.IOEngine, m.CacheType,
+				m.NumQueues, m.BlkSize, m.Discard, m.ImageFormat, m.DmbSizeMiB, m.PartUUID, rlJSON(m.RateLimiter))
 		}
 		return nil
 	case "attach":
@@ -811,12 +815,13 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		var id, pathOnHost, dest, ioEngine, cacheType, imgFmt, partUUID string
+		var id, pathOnHost, socket, dest, ioEngine, cacheType, imgFmt, partUUID string
 		var numQueues, blkSize, dmb int
 		var ro, discard bool
 		fs := cli.NewFlags()
 		fs.Str("id", &id)
 		fs.Str("path", &pathOnHost)
+		fs.Str("socket", &socket)
 		fs.Str("mount", &dest)
 		fs.Str("io-engine", &ioEngine)
 		fs.Str("cache", &cacheType)
@@ -837,29 +842,35 @@ func DriveCmd(rest []string) error {
 			id, pathOnHost = args[0], args[1] // spec §8 positional form
 			args = nil
 		}
-		if len(args) != 0 || id == "" || pathOnHost == "" {
+		if len(args) != 0 || id == "" || (pathOnHost == "") == (socket == "") {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveAttachA0C0)
+		}
+		if socket != "" && ro {
+			return errs.Fail(errs.ExitUsage, "--read-only has no meaning for a socket (vhost-user) drive; is_read_only is omitted on the wire")
 		}
 		for _, m := range v.Mounts {
 			if m.DriveID == id {
 				return errs.Fail(errs.ExitFailed, "drive %s already attached to vm %s", id, v.Name)
 			}
 		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		v.Mounts = append(v.Mounts, VMMount{
-			DriveID: id, PathOnHost: pathOnHost, Dest: dest, RO: ro, IsRoot: isRoot,
+			DriveID: id, PathOnHost: pathOnHost, Socket: socket, Dest: dest, RO: ro, IsRoot: isRoot,
 			IOEngine: ioEngine, CacheType: cacheType, NumQueues: numQueues,
 			BlkSize: blkSize, Discard: discard, ImageFormat: imgFmt, DmbSizeMiB: dmb, PartUUID: partUUID,
 		})
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutDrive(fc.Drive{
-				DriveID: id, PathOnHost: pathOnHost, IsRoot: isRoot, IsReadOnly: ro,
+				DriveID: id, PathOnHost: pathOnHost, Socket: socket, IsRoot: isRoot, IsReadOnly: ro,
 				PartUUID: partUUID, IOEngine: ioEngine, CacheType: cacheType,
 				NumQueues: numQueues, BlkSize: blkSize, Discard: discard,
 				ImageFormat: imgFmt, DmbSizeMiB: dmb,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", id)
 		return nil
@@ -913,21 +924,57 @@ func DriveCmd(rest []string) error {
 		if len(rest) < 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveUpdate)
 		}
-		var pathOnHost string
+		var pathOnHost, socket string
 		fs := cli.NewFlags()
 		fs.Str("path", &pathOnHost)
+		fs.Str("socket", &socket)
 		args, err := fs.Parse(rest[3:], cli.UsageVmDriveUpdate)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || pathOnHost == "" {
+		if len(args) != 0 || (pathOnHost == "") == (socket == "") {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveUpdate)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
 			return err
 		}
-		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: rest[2], PathOnHost: pathOnHost})
+		idx := -1
+		for i, m := range v.Mounts {
+			if rest[2] == m.DriveID || rest[2] == m.Volume || rest[2] == strconv.Itoa(i+1) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return errs.NotFound("drive", rest[2])
+		}
+		if socket != "" && isLive(v) {
+			return errs.Fail(errs.ExitFailed, "stop vm %s before switching drive %s to a socket (PATCH /drives cannot change the backing type)", v.Name, rest[2])
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		driveID := v.Mounts[idx].DriveID
+		if driveID == "" {
+			driveID = rest[2]
+		}
+		if pathOnHost != "" {
+			v.Mounts[idx].PathOnHost = pathOnHost
+			v.Mounts[idx].Socket = ""
+		} else {
+			v.Mounts[idx].Socket = socket
+			v.Mounts[idx].PathOnHost = ""
+			v.Mounts[idx].RO = false
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: pathOnHost})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s %s", v.Name, driveID)
+		return nil
 	case "rate-limit":
 		if len(rest) == 4 && rest[1] == "rm" {
 			return DriveCmd([]string{"rate-limit-rm", rest[2], rest[3]})

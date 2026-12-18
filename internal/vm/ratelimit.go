@@ -185,6 +185,11 @@ func registerNetRateLimitFlags(fs *cli.FlagSpec) *netRateLimitFlags {
 	return f
 }
 
+// seen reports whether any rx/tx limiter flag was given.
+func (f *netRateLimitFlags) seen() bool {
+	return f.fs.Seen("rx-bw,rx-refill,rx-burst,rx-ops,rx-ops-refill,tx-bw,tx-refill,tx-burst,tx-ops,tx-ops-refill")
+}
+
 // build returns the rx and tx limiters; a direction the user did not mention
 // is nil, so PATCHing leaves it unchanged (spec §9). At least one direction
 // is required.
@@ -292,24 +297,51 @@ func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
 	return nil
 }
 
-// applyNetRateLimit sets the rx/tx limiters of eth0. A nil direction means
-// "leave unchanged" on set; on rm both directions are cleared.
+// applyNetRateLimit sets the rx/tx limiters of eth0 or an extra
+// interface. A nil direction means "leave unchanged" on set; on rm
+// both directions are cleared.
 func applyNetRateLimit(v *KotoVM, ifaceID string, rx, tx *fc.RateLimiter, remove bool) error {
+	idx := -1
 	if ifaceID != "eth0" {
-		return errs.NotFound("network interface", ifaceID)
-	}
-	orig, err := cloneVM(v)
-	if err != nil {
-		return err
-	}
-	if remove {
-		v.RxRateLimiter, v.TxRateLimiter = nil, nil
-	} else {
-		if rx != nil {
-			v.RxRateLimiter = rx
+		for i, e := range v.ExtraInterfaces {
+			if e.ID == ifaceID {
+				idx = i
+				break
+			}
 		}
-		if tx != nil {
-			v.TxRateLimiter = tx
+		if idx < 0 && !isLive(v) {
+			return errs.NotFound("network interface", ifaceID)
+		}
+	}
+	var orig *KotoVM
+	if ifaceID == "eth0" || idx >= 0 {
+		var err error
+		if orig, err = cloneVM(v); err != nil {
+			return err
+		}
+	}
+	if ifaceID == "eth0" {
+		if remove {
+			v.RxRateLimiter, v.TxRateLimiter = nil, nil
+		} else {
+			if rx != nil {
+				v.RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.TxRateLimiter = tx
+			}
+		}
+	} else if idx >= 0 {
+		if remove {
+			v.ExtraInterfaces[idx].RxRateLimiter = nil
+			v.ExtraInterfaces[idx].TxRateLimiter = nil
+		} else {
+			if rx != nil {
+				v.ExtraInterfaces[idx].RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.ExtraInterfaces[idx].TxRateLimiter = tx
+			}
 		}
 	}
 	patch := fc.NetworkInterfacePatch{IfaceID: ifaceID}

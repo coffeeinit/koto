@@ -29,6 +29,7 @@ type FCDrive struct {
 	ImageFormat string            `json:"image_format,omitempty"`
 	DmbSizeMiB  int               `json:"dmb_size_mib,omitempty"`
 	Topology    *fc.DriveTopology `json:"topology,omitempty"`
+	Socket      string            `json:"socket,omitempty"`
 	RateLimiter *fc.RateLimiter   `json:"rate_limiter,omitempty"`
 }
 
@@ -58,6 +59,8 @@ type MountInput struct {
 	PartUUID    string
 	RateLimiter *fc.RateLimiter
 	Topology    *fc.DriveTopology
+	IsRoot      bool
+	Socket      string // vhost-user-block socket; no backing file
 }
 
 // TmpfsInput describes one memory-backed folder.
@@ -137,7 +140,9 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		}
 		dev := fmt.Sprintf("/dev/vd%c", 'c'+i)
 		path := m.VolumePath
-		if m.Volume == "" && path == "" {
+		if m.Socket != "" {
+			path = ""
+		} else if m.Volume == "" && path == "" {
 			path = m.ScratchPath
 			mib := (util.DirSize(m.HostPath) >> 20) + 33
 			if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", m.HostPath, path, fmt.Sprintf("%dM", mib)); err != nil {
@@ -152,7 +157,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 				fsType = "ext4"
 			}
 		}
-		ro := m.RO || fsType == "squashfs"
+		ro := m.Socket == "" && (m.RO || fsType == "squashfs")
 		id := m.DriveID
 		if id == "" {
 			id = fmt.Sprintf("vol%d", i)
@@ -160,6 +165,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		drives = append(drives, FCDrive{
 			ID:          id,
 			Path:        path,
+			IsRoot:      m.IsRoot,
 			IsReadOnly:  ro,
 			PartUUID:    m.PartUUID,
 			IOEngine:    m.IOEngine,
@@ -171,6 +177,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 			DmbSizeMiB:  m.DmbSizeMiB,
 			RateLimiter: m.RateLimiter,
 			Topology:    m.Topology,
+			Socket:      m.Socket,
 		})
 		if m.Dest != "" && fsType != "raw" {
 			gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: ro, FSType: fsType})

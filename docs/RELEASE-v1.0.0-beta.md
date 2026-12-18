@@ -57,6 +57,10 @@ Verify downloads against `SHA256SUMS` in the release assets.
   hardware; CLI + typed client + mock tests exist.
 - Cluster/node scheduling is v1.1/v2, not v1. Web UI comes after v2.
 
+## Credit
+
+Koto is created and maintained by **Janarthanan** ([@coffeeinit](https://github.com/coffeeinit), Black Lover Tech). Copyright (c) 2026 Janarthanan — see LICENSE.
+
 ## Tagging (owner only)
 
 Do not tag until the KVM test-all run is green (except registry-search

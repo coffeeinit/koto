@@ -16,6 +16,148 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
+// printJSON prints one JSON object (the swagger shape of a config
+// resource), matching what the live Firecracker GET returns.
+func printJSON(v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	fmt.Println(string(data))
+	return nil
+}
+
+// rlJSON renders a rate limiter compactly for ls lines ("null" when unset).
+func rlJSON(rl *fc.RateLimiter) string {
+	if rl == nil {
+		return "null"
+	}
+	data, _ := json.Marshal(rl)
+	return string(data)
+}
+
+// parseBurst parses a one_time_burst size; "0" clears the burst.
+func parseBurst(s string) (int64, error) {
+	if s == "0" {
+		return 0, nil
+	}
+	return util.ParseSize(s)
+}
+
+func balloonShape(v *KotoVM) map[string]any {
+	b := BalloonConfig{}
+	if v.Balloon != nil {
+		b = *v.Balloon
+	}
+	return map[string]any{
+		"amount_mib": b.TargetMiB, "deflate_on_oom": b.DeflateOnOOM,
+		"stats_polling_interval_s": b.StatsPollingIntervalS,
+		"free_page_reporting":      b.FreePageReporting,
+		"free_page_hinting":        b.FreePageHinting,
+	}
+}
+
+func fcBalloon(v *KotoVM) fc.Balloon {
+	b := BalloonConfig{}
+	if v.Balloon != nil {
+		b = *v.Balloon
+	}
+	return fc.Balloon{
+		AmountMiB: b.TargetMiB, DeflateOnOOM: b.DeflateOnOOM,
+		StatsPollingIntervalS: b.StatsPollingIntervalS,
+		FreePageReporting:     b.FreePageReporting,
+		FreePageHinting:       b.FreePageHinting,
+	}
+}
+
+func enclaveShape(v *KotoVM) map[string]any {
+	var cfg fc.EnclaveConfig
+	if v.Enclave != nil && v.Enclave.Config != nil {
+		if raw, err := json.Marshal(v.Enclave.Config); err == nil {
+			_ = json.Unmarshal(raw, &cfg)
+		}
+	}
+	cpuIDs := cfg.CPUIDs
+	if cpuIDs == nil {
+		cpuIDs = []int{}
+	}
+	numa := cfg.NumaNodes
+	if numa == nil {
+		numa = []fc.EnclaveNumaNode{}
+	}
+	return map[string]any{
+		"cpu_ids": cpuIDs, "debug_mode": cfg.DebugMode, "direct_mode": cfg.DirectMode,
+		"cpu_overcommit": cfg.CPUOvercommit, "cpu_accounting": cfg.CPUAccounting,
+		"hotplug_mode": cfg.HotplugMode, "numa_nodes": numa,
+	}
+}
+
+func cpuConfigShape(v *KotoVM) map[string]any {
+	var cfg fc.CpuConfig
+	if v.CustomCPUConfig != nil {
+		cfg = *v.CustomCPUConfig
+	}
+	orEmpty := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	cpuid := cfg.CpuidModifiers
+	if cpuid == nil {
+		cpuid = []fc.CpuidLeafModifier{}
+	}
+	msr := cfg.MsrModifiers
+	if msr == nil {
+		msr = []fc.MsrModifier{}
+	}
+	reg := cfg.RegModifiers
+	if reg == nil {
+		reg = []fc.ArmRegisterModifier{}
+	}
+	vcpu := cfg.VcpuFeatures
+	if vcpu == nil {
+		vcpu = []fc.VcpuFeatures{}
+	}
+	return map[string]any{
+		"kvm_capabilities": orEmpty(cfg.KvmCapabilities),
+		"cpuid_modifiers":  cpuid, "msr_modifiers": msr,
+		"reg_modifiers": reg, "vcpu_features": vcpu,
+	}
+}
+
+func loggerShape(v *KotoVM) map[string]any {
+	l := LoggerOf(v)
+	return map[string]any{
+		"log_path": l.LogPath, "level": l.Level, "show_level": l.ShowLevel,
+		"show_log_origin": l.ShowLogOrigin, "module": l.Module,
+	}
+}
+
+func fcLogger(v *KotoVM) fc.Logger {
+	l := LoggerOf(v)
+	return fc.Logger{
+		LogPath: l.LogPath, Level: l.Level, ShowLevel: l.ShowLevel,
+		ShowLogOrigin: l.ShowLogOrigin, Module: l.Module,
+	}
+}
+
+func metricsShape(v *KotoVM) map[string]any {
+	m := MetricsOf(v)
+	props := m.Properties
+	if props == nil {
+		props = map[string]string{}
+	}
+	return map[string]any{
+		"metrics_path": m.MetricsPath, "emit_id": m.EmitID, "properties": props,
+	}
+}
+
+func fcMetrics(v *KotoVM) fc.Metrics {
+	m := MetricsOf(v)
+	return fc.Metrics{MetricsPath: m.MetricsPath, EmitID: m.EmitID, Properties: m.Properties}
+}
+
 // InstanceInfoCmd implements koto vm instance-info NAME via Firecracker GET /.
 func InstanceInfoCmd(rest []string) error {
 	if len(rest) != 1 {
@@ -95,12 +237,19 @@ func BootSourceCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		data, err := client.Get("/boot-source")
-		if err != nil {
-			return err
+		if isLive(v) {
+			data, err := client.Get("/boot-source")
+			if err != nil {
+				return err
+			}
+			fmt.Print(string(data))
+			return nil
 		}
-		fmt.Print(string(data))
-		return nil
+		return printJSON(map[string]any{
+			"kernel_image_path": KernelPathFor(v),
+			"boot_args":         v.BootArgs,
+			"initrd_path":       v.Initrd,
+		})
 	case "set":
 		var kernel, argsText, initrd string
 		fs := cli.NewFlags()
@@ -111,25 +260,30 @@ func BootSourceCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || kernel == "" {
+		if len(args) != 0 || !fs.Seen("kernel,args,initrd") {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBootSourceSet)
+		}
+		if fs.Seen("kernel") && kernel == "" {
+			return errs.Fail(errs.ExitUsage, "--kernel must not be empty")
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		v.Kernel = kernel
-		if argsText != "" {
+		if fs.Seen("kernel") {
+			v.Kernel = kernel
+		}
+		if fs.Seen("args") {
 			v.BootArgs = argsText
 		}
-		if initrd != "" {
+		if fs.Seen("initrd") {
 			v.Initrd = initrd
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutBootSource(fc.BootSource{
-				KernelImagePath: kernel,
-				BootArgs:        argsText,
-				InitrdPath:      initrd,
+				KernelImagePath: KernelPathFor(v),
+				BootArgs:        v.BootArgs,
+				InitrdPath:      v.Initrd,
 			})
 		}); err != nil {
 			return err
@@ -242,10 +396,15 @@ func MachineConfigCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pciePorts)
 		}
 		var memBackendType, memBackendPath string
-		if memBackend != "" {
+		clearMemBackend := fs.Seen("mem-backend") &&
+			(memBackend == "" || strings.EqualFold(memBackend, "none"))
+		if memBackend != "" && !clearMemBackend {
 			typ, path, ok := strings.Cut(memBackend, ":")
-			if !ok || (typ != "File" && typ != "SharedMemfd") || path == "" {
-				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want File:/path or SharedMemfd:/path)", memBackend)
+			if typ == "File" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q: machine-config accepts SharedMemfd:/path only (File is a snapshot-load backend)", memBackend)
+			}
+			if !ok || typ != "SharedMemfd" || path == "" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want SharedMemfd:/path, or --mem-backend= to unset)", memBackend)
 			}
 			memBackendType, memBackendPath = typ, path
 		}
@@ -262,8 +421,8 @@ func MachineConfigCmd(rest []string) error {
 			v.MemoryMiB = memMiB
 			patch.MemSizeMiB = &memMiB
 		}
-		if smt {
-			v.SMT = true
+		if fs.Seen("smt") {
+			v.SMT = smt
 			patch.SMT = &smt
 		}
 		if cpuTemplate != "" {
@@ -274,19 +433,33 @@ func MachineConfigCmd(rest []string) error {
 			v.HugePages = hugePages
 			patch.HugePages = &hugePages
 		}
-		if trackDirty {
-			v.TrackDirtyPages = true
+		if fs.Seen("track-dirty-pages") {
+			v.TrackDirtyPages = trackDirty
 			patch.TrackDirtyPages = &trackDirty
 		}
 		if pciePorts >= 0 {
 			v.PCIeHotplugPorts = pciePorts
 			patch.PCIeHotplugPorts = &pciePorts
 		}
-		if memBackend != "" {
+		if clearMemBackend {
+			v.MemBackendType, v.MemBackendPath = "", ""
+		} else if memBackend != "" {
 			v.MemBackendType, v.MemBackendPath = memBackendType, memBackendPath
 			patch.MemBackend = &fc.MemBackend{BackendType: memBackendType, BackendPath: memBackendPath}
 		}
+		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			if clearMemBackend {
+				// Clearing needs an explicit null; the typed patch
+				// omits a nil mem_backend.
+				raw, _ := json.Marshal(patch)
+				body := map[string]any{}
+				_ = json.Unmarshal(raw, &body)
+				body["mem_backend"] = nil
+				return client.Do("PATCH", "/machine-config", body)
+			}
 			return client.PatchMachineConfig(patch)
 		}); err != nil {
 			return err
@@ -314,6 +487,10 @@ func MachineConfigCmd(rest []string) error {
 		if err := dec.Decode(&body); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid machine config: %v", err)
 		}
+		var rawBody map[string]json.RawMessage
+		_ = json.Unmarshal(data, &rawBody)
+		_, clearMemBackend := rawBody["mem_backend"]
+		clearMemBackend = clearMemBackend && body.MemBackend == nil
 		// Validate merged config, persist to record (applied pre-boot on
 		// next start via supervisor), live API via recordBeforeAPI rollback.
 		// PATCH /machine-config is pre-boot only: live VM API rejects and
@@ -348,6 +525,8 @@ func MachineConfigCmd(rest []string) error {
 				return errs.Fail(errs.ExitUsage, "invalid mem_backend: machine-config accepts SharedMemfd with backend_path only")
 			}
 			v.MemBackendType, v.MemBackendPath = body.MemBackend.BackendType, body.MemBackend.BackendPath
+		} else if clearMemBackend {
+			v.MemBackendType, v.MemBackendPath = "", ""
 		}
 		if v.CPUs < 1 || v.CPUs > 64 {
 			return errs.Fail(errs.ExitUsage, "invalid vcpu_count %d (1..64)", v.CPUs)
@@ -371,6 +550,13 @@ func MachineConfigCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, "invalid pcie_hotplug_ports %d (0..31)", v.PCIeHotplugPorts)
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			if clearMemBackend {
+				raw, _ := json.Marshal(body)
+				m := map[string]any{}
+				_ = json.Unmarshal(raw, &m)
+				m["mem_backend"] = nil
+				return client.Do("PATCH", "/machine-config", m)
+			}
 			return client.PatchMachineConfig(body)
 		}); err != nil {
 			return err
@@ -416,11 +602,7 @@ func CPUConfigCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		if v.CustomCPUConfig != nil {
-			return cli.InspectObjects([]any{v.CustomCPUConfig}, "")
-		}
-		util.Outf("%s", v.CPUTemplate)
-		return nil
+		return printJSON(cpuConfigShape(v))
 	case "set":
 		var file string
 		fs := cli.NewFlags()
@@ -552,13 +734,7 @@ func BalloonCmd(rest []string) error {
 		}
 		v.Balloon.FreePageReporting = rest[1] == "enable"
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			return fc.NewClient(APIPath(v.Name)).PutBalloon(fc.Balloon{
-				AmountMiB:             v.Balloon.TargetMiB,
-				DeflateOnOOM:          v.Balloon.DeflateOnOOM,
-				StatsPollingIntervalS: v.Balloon.StatsPollingIntervalS,
-				FreePageReporting:     v.Balloon.FreePageReporting,
-				FreePageHinting:       v.Balloon.FreePageHinting,
-			})
+			return fc.NewClient(APIPath(v.Name)).PutBalloon(fcBalloon(v))
 		}); err != nil {
 			return err
 		}
@@ -580,55 +756,91 @@ func BalloonCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Balloon}, "")
+		return printJSON(balloonShape(v))
 	}
 	switch verb {
 	case "set":
 		var target, statsPolling int
 		var deflateOnOOM, reporting, hinting bool
-		deflateOnOOM = true
 		fs := cli.NewFlags()
 		fs.Int("target", &target)
 		fs.Int("amount-mib", &target)
 		fs.Bool("deflate-on-oom", &deflateOnOOM)
-		fs.Int("stats-polling", &statsPolling)
+		fs.Int("stats-polling,stats-polling-interval-s,interval", &statsPolling)
 		fs.Bool("free-page-reporting", &reporting)
 		fs.Bool("free-page-hinting", &hinting)
 		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || target < 0 {
+		if len(args) != 0 || target < 0 || statsPolling < 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonSet8471)
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		v.Balloon = &BalloonConfig{
-			TargetMiB:             target,
-			DeflateOnOOM:          deflateOnOOM,
-			StatsPollingIntervalS: statsPolling,
-			FreePageReporting:     reporting,
-			FreePageHinting:       hinting,
+		// Merge onto the stored config: flags not given keep their
+		// stored value, so the full config below is what boot and a
+		// live PUT both apply.
+		if v.Balloon == nil {
+			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+		}
+		if fs.Seen("target,amount-mib") {
+			v.Balloon.TargetMiB = target
+		}
+		if fs.Seen("deflate-on-oom") {
+			v.Balloon.DeflateOnOOM = deflateOnOOM
+		}
+		if fs.Seen("stats-polling,stats-polling-interval-s,interval") {
+			v.Balloon.StatsPollingIntervalS = statsPolling
+		}
+		if fs.Seen("free-page-reporting") {
+			v.Balloon.FreePageReporting = reporting
+		}
+		if fs.Seen("free-page-hinting") {
+			v.Balloon.FreePageHinting = hinting
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			if err := client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target}); err != nil {
-				return client.PutBalloon(fc.Balloon{
-					AmountMiB:             target,
-					DeflateOnOOM:          deflateOnOOM,
-					StatsPollingIntervalS: statsPolling,
-					FreePageReporting:     reporting,
-					FreePageHinting:       hinting,
-				})
-			}
-			return nil
+			// Live: PUT the full balloon config so every field
+			// (amount, deflate, stats interval, reporting, hinting)
+			// is applied, not just the amount a PATCH carries.
+			return client.PutBalloon(fcBalloon(v))
 		}); err != nil {
 			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	case "statistics", "stats":
+		var interval int
+		fs := cli.NewFlags()
+		fs.Int("interval,stats-polling-interval-s", &interval)
+		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonStatistics)
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || interval < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonStatistics)
+		}
+		if fs.Seen("interval,stats-polling-interval-s") {
+			orig, err := cloneVM(v)
+			if err != nil {
+				return err
+			}
+			if v.Balloon == nil {
+				v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+			}
+			v.Balloon.StatsPollingIntervalS = interval
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+				return client.PatchBalloonStats(fc.BalloonStatsUpdate{StatsPollingIntervalS: interval})
+			}); err != nil {
+				return err
+			}
+			if !isLive(v) {
+				util.Outf("%s", v.Name)
+				return nil
+			}
+		}
 		data, err := client.GetBalloonStats()
 		if err != nil {
 			return err
@@ -652,7 +864,7 @@ func EntropyCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
+		if isLive(v) {
 			data, err := client.GetEntropy()
 			if err != nil {
 				return err
@@ -660,18 +872,23 @@ func EntropyCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Entropy}, "")
+		var rl *fc.RateLimiter
+		if v.Entropy != nil && v.Entropy.Enabled {
+			rl = v.Entropy.RateLimiter
+		}
+		return printJSON(map[string]any{"rate_limiter": rl})
 	case "set":
-		var bwSize, bwRefill, opsSize, opsRefill int64
 		var disable bool
+		var bwStr, bwBurstStr, opsStr, opsBurstStr string
+		var bwRefill, opsRefill int
 		fs := cli.NewFlags()
-		fs.Int("bw-size", new(int)) // optional alias parsed via string flags below
-		fs.Str("bw", new(string))
 		fs.Bool("disable", &disable)
-		// parse exact numeric limits via Str flags to support int64 cleanly
-		var bwStr, opsStr string
-		fs.Str("bw-bytes", &bwStr)
-		fs.Str("ops-per-sec", &opsStr)
+		fs.Str("bw-bytes,bw-size,bw", &bwStr)
+		fs.Str("bw-burst,one-time-burst,burst", &bwBurstStr)
+		fs.Int("bw-refill,refill", &bwRefill)
+		fs.Str("ops-per-sec,ops-size,ops", &opsStr)
+		fs.Str("ops-burst", &opsBurstStr)
+		fs.Int("ops-refill", &opsRefill)
 		args, err := fs.Parse(rest[2:], cli.UsageVmEntropySet)
 		if err != nil {
 			return err
@@ -687,25 +904,74 @@ func EntropyCmd(rest []string) error {
 			v.Entropy = &EntropyConfig{Enabled: false}
 			return recordBeforeAPI(v, orig, false, nil)
 		}
+		// Merge onto the stored limiter: a lone --bw-refill/--bw-burst
+		// updates the stored bucket instead of being dropped.
 		var rl *fc.RateLimiter
-		if bwStr != "" {
-			sz, err := util.ParseSize(bwStr)
-			if err != nil || sz < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-			}
-			bwSize, bwRefill = sz, 1000
-			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: bwSize, RefillTime: bwRefill}}
+		if v.Entropy != nil && v.Entropy.RateLimiter != nil {
+			raw, _ := json.Marshal(v.Entropy.RateLimiter)
+			rl = &fc.RateLimiter{}
+			_ = json.Unmarshal(raw, rl)
 		}
-		if opsStr != "" {
-			ops, err := strconv.ParseInt(opsStr, 10, 64)
-			if err != nil || ops < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --ops-per-sec %q", opsStr)
+		bucket := func(dst **fc.TokenBucket, sizeStr, burstStr string, refill int, sizeSeen, burstSeen, refillSeen bool, sizeFlag string) error {
+			if !sizeSeen && !burstSeen && !refillSeen {
+				return nil
 			}
-			opsSize, opsRefill = ops, 1000
-			if rl == nil {
-				rl = &fc.RateLimiter{}
+			if *dst == nil {
+				if !sizeSeen {
+					return errs.Fail(errs.ExitUsage, "--%s is required to define this bucket (burst/refill alone do not)", sizeFlag)
+				}
+				*dst = &fc.TokenBucket{RefillTime: 1000}
 			}
-			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
+			if sizeSeen {
+				sz, err := util.ParseSize(sizeStr)
+				if err != nil || sz < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --%s %q", sizeFlag, sizeStr)
+				}
+				(*dst).Size = sz
+			}
+			if burstSeen {
+				burst, err := parseBurst(burstStr)
+				if err != nil || burst < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid burst %q", burstStr)
+				}
+				(*dst).OneTimeBurst = burst
+			}
+			if refillSeen {
+				if refill < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid refill %d (want positive milliseconds)", refill)
+				}
+				(*dst).RefillTime = int64(refill)
+			}
+			return nil
+		}
+		anyBucket := fs.Seen("bw-bytes,bw-size,bw,bw-burst,one-time-burst,burst,bw-refill,refill,ops-per-sec,ops-size,ops,ops-burst,ops-refill")
+		if anyBucket && rl == nil {
+			rl = &fc.RateLimiter{}
+		}
+		if rl != nil {
+			if err := bucket(&rl.Bandwidth, bwStr, bwBurstStr, bwRefill,
+				fs.Seen("bw-bytes,bw-size,bw"), fs.Seen("bw-burst,one-time-burst,burst"),
+				fs.Seen("bw-refill,refill"), "bw-bytes"); err != nil {
+				return err
+			}
+			// Ops size is a plain count, not a byte size.
+			if fs.Seen("ops-per-sec,ops-size,ops") {
+				ops, err := strconv.ParseInt(opsStr, 10, 64)
+				if err != nil || ops < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --ops-per-sec %q", opsStr)
+				}
+				if rl.Ops == nil {
+					rl.Ops = &fc.TokenBucket{RefillTime: 1000}
+				}
+				rl.Ops.Size = ops
+			}
+			if err := bucket(&rl.Ops, "", opsBurstStr, opsRefill,
+				false, fs.Seen("ops-burst"), fs.Seen("ops-refill"), "ops-per-sec"); err != nil {
+				return err
+			}
+			if rl.Bandwidth == nil && rl.Ops == nil {
+				rl = nil
+			}
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
@@ -734,22 +1000,34 @@ func SerialCmd(rest []string) error {
 	}
 	switch rest[0] {
 	case "show":
-		if v.Serial != nil && v.Serial.OutPath != "" {
-			util.Outf("%s", v.Serial.OutPath)
-		} else {
-			util.Outf("%s", ConsolePath(v.Name))
+		outPath := ConsolePath(v.Name)
+		var bucket *fc.TokenBucket
+		if v.Serial != nil {
+			if v.Serial.OutPath != "" {
+				outPath = v.Serial.OutPath
+			}
+			if v.Serial.RateLimiter != nil {
+				bucket = v.Serial.RateLimiter.Bandwidth
+			}
 		}
-		return nil
+		return printJSON(map[string]any{
+			"serial_out_path": outPath,
+			"rate_limiter":    bucket,
+		})
 	case "set":
-		var outPath, bwStr string
-		var bwBurst, bwRefill, opsSize, opsRefill int
+		var outPath, bwStr, bwBurstStr string
+		var bwRefill, opsSize, opsRefill int
+		var opsBurstStr string
 		fs := cli.NewFlags()
 		fs.Str("out-path", &outPath)
-		fs.Str("bw-bytes", &bwStr)
-		fs.Int("bw-burst", &bwBurst)
-		fs.Int("bw-refill", &bwRefill)
-		fs.Int("ops-size", &opsSize)
+		fs.Str("bw-bytes,bw-size,bw", &bwStr)
+		fs.Str("bw-burst,one-time-burst,burst", &bwBurstStr)
+		fs.Int("bw-refill,refill", &bwRefill)
+		// Registered only so they can be rejected clearly: the serial
+		// rate_limiter is a single TokenBucket, there is no ops bucket.
+		fs.Int("ops-size,ops-per-sec,ops", &opsSize)
 		fs.Int("ops-refill", &opsRefill)
+		fs.Str("ops-burst", &opsBurstStr)
 		args, err := fs.Parse(rest[2:], cli.UsageVmSerialSet)
 		if err != nil {
 			return err
@@ -757,33 +1035,62 @@ func SerialCmd(rest []string) error {
 		if len(args) != 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmSerialSet)
 		}
-		var rl *fc.RateLimiter
-		if bwStr != "" {
-			sz, err := util.ParseSize(bwStr)
-			if err != nil || sz < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-			}
-			if bwRefill <= 0 {
-				bwRefill = 1000
-			}
-			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, OneTimeBurst: int64(bwBurst), RefillTime: int64(bwRefill)}}
+		if fs.Seen("ops-size,ops-per-sec,ops,ops-refill,ops-burst") {
+			return errs.Fail(errs.ExitUsage, "serial rate_limiter is a single token bucket; --ops-* flags have no serial equivalent (use --bw-bytes/--bw-burst/--bw-refill)")
 		}
-		if opsSize > 0 {
-			if opsRefill <= 0 {
-				opsRefill = 1000
+		// Merge onto the stored config.
+		serial := SerialConfig{}
+		if v.Serial != nil {
+			serial = *v.Serial
+		}
+		if fs.Seen("out-path") {
+			serial.OutPath = outPath
+		}
+		var bucket *fc.TokenBucket
+		if serial.RateLimiter != nil && serial.RateLimiter.Bandwidth != nil {
+			b := *serial.RateLimiter.Bandwidth
+			bucket = &b
+		}
+		if fs.Seen("bw-bytes,bw-size,bw,bw-burst,one-time-burst,burst,bw-refill,refill") {
+			if bucket == nil {
+				if !fs.Seen("bw-bytes,bw-size,bw") {
+					return errs.Fail(errs.ExitUsage, "--bw-bytes is required to define the serial bucket (burst/refill alone do not)")
+				}
+				bucket = &fc.TokenBucket{RefillTime: 1000}
 			}
-			if rl == nil {
-				rl = &fc.RateLimiter{}
+			if fs.Seen("bw-bytes,bw-size,bw") {
+				sz, err := util.ParseSize(bwStr)
+				if err != nil || sz < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
+				}
+				bucket.Size = sz
 			}
-			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
+			if fs.Seen("bw-burst,one-time-burst,burst") {
+				burst, err := parseBurst(bwBurstStr)
+				if err != nil || burst < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-burst %q", bwBurstStr)
+				}
+				bucket.OneTimeBurst = burst
+			}
+			if fs.Seen("bw-refill,refill") {
+				if bwRefill < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-refill %d (want positive milliseconds)", bwRefill)
+				}
+				bucket.RefillTime = int64(bwRefill)
+			}
+		}
+		if bucket != nil {
+			serial.RateLimiter = &fc.RateLimiter{Bandwidth: bucket}
+		} else {
+			serial.RateLimiter = nil
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		v.Serial = &SerialConfig{OutPath: outPath, RateLimiter: rl}
+		v.Serial = &serial
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: outPath, RateLimiter: rl})
+			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: serial.OutPath, RateLimiter: bucket})
 		}); err != nil {
 			return err
 		}
@@ -805,7 +1112,7 @@ func HotplugCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
+		if isLive(v) {
 			data, err := client.GetHotplugMemory()
 			if err != nil {
 				return err
@@ -813,33 +1120,68 @@ func HotplugCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.MemoryHotplug}, "")
+		h := MemoryHotplugConfig{}
+		if v.MemoryHotplug != nil {
+			h = *v.MemoryHotplug
+		}
+		return printJSON(map[string]any{
+			"total_size_mib": h.TotalSizeMiB, "slot_size_mib": h.SlotSizeMiB,
+			"block_size_mib": h.BlockSizeMiB, "plugged_size_mib": 0,
+			"requested_size_mib": h.RequestedSizeMiB,
+		})
 	case "set":
-		var size, totalSize, slotSize, blockSize int
+		var size, totalSize, slotSize, blockSize, requested int
 		fs := cli.NewFlags()
 		fs.Int("size", &size)
 		fs.Int("total-size", &totalSize)
 		fs.Int("slot-size", &slotSize)
 		fs.Int("block-size", &blockSize)
+		fs.Int("requested-size", &requested)
 		args, err := fs.Parse(rest[2:], cli.UsageVmHotplugMemorySet)
 		if err != nil {
 			return err
 		}
-		if totalSize == 0 {
-			totalSize = size
-		}
-		if len(args) != 0 || totalSize <= 0 {
+		if len(args) != 0 || requested < 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		v.MemoryHotplug = &MemoryHotplugConfig{TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize}
+		if v.MemoryHotplug == nil {
+			v.MemoryHotplug = &MemoryHotplugConfig{}
+		}
+		if fs.Seen("total-size") {
+			v.MemoryHotplug.TotalSizeMiB = totalSize
+		} else if fs.Seen("size") {
+			v.MemoryHotplug.TotalSizeMiB = size
+		}
+		if fs.Seen("slot-size") {
+			v.MemoryHotplug.SlotSizeMiB = slotSize
+		}
+		if fs.Seen("block-size") {
+			v.MemoryHotplug.BlockSizeMiB = blockSize
+		}
+		if fs.Seen("requested-size") {
+			v.MemoryHotplug.RequestedSizeMiB = requested
+		}
+		if v.MemoryHotplug.TotalSizeMiB <= 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
+		}
+		if v.MemoryHotplug.RequestedSizeMiB > v.MemoryHotplug.TotalSizeMiB {
+			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", v.MemoryHotplug.RequestedSizeMiB, v.MemoryHotplug.TotalSizeMiB)
+		}
+		h := *v.MemoryHotplug
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			return client.PutHotplugMemory(fc.HotplugMemory{
-				TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize,
-			})
+			if err := client.PutHotplugMemory(fc.HotplugMemory{
+				TotalSizeMiB: h.TotalSizeMiB, SlotSizeMiB: h.SlotSizeMiB, BlockSizeMiB: h.BlockSizeMiB,
+			}); err != nil {
+				return err
+			}
+			if fs.Seen("requested-size") {
+				return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: h.RequestedSizeMiB})
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -853,10 +1195,42 @@ func HotplugCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || requested < 0 {
+		if len(args) != 0 || !fs.Seen("requested-size,size") || requested < 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemoryResize)
 		}
-		return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: requested})
+		if v.MemoryHotplug == nil {
+			if !isLive(v) {
+				return errs.Fail(errs.ExitFailed, "vm %s has no hotplug memory configured; set it first: koto vm hotplug-memory set %s --total-size MiB", v.Name, v.Name)
+			}
+			// Populate the record from the live status so the
+			// requested size persists with its bounds.
+			data, err := client.GetHotplugMemory()
+			if err != nil {
+				return err
+			}
+			var st fc.MemoryHotplugStatus
+			if err := json.Unmarshal(data, &st); err != nil {
+				return errs.Fail(errs.ExitFailed, "hotplug status: %v", err)
+			}
+			v.MemoryHotplug = &MemoryHotplugConfig{
+				TotalSizeMiB: st.TotalSizeMiB, SlotSizeMiB: st.SlotSizeMiB, BlockSizeMiB: st.BlockSizeMiB,
+			}
+		}
+		if v.MemoryHotplug.TotalSizeMiB > 0 && requested > v.MemoryHotplug.TotalSizeMiB {
+			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", requested, v.MemoryHotplug.TotalSizeMiB)
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		v.MemoryHotplug.RequestedSizeMiB = requested
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: requested})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	}
 	return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemory)
 }
@@ -881,7 +1255,7 @@ func EnclaveCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Enclave}, "")
+		return printJSON(enclaveShape(v))
 	case "set":
 		var enabled, debugMode, directMode, overcommit, accounting bool
 		var file, cpuIDs, hotplugMode string
@@ -925,7 +1299,13 @@ func EnclaveCmd(rest []string) error {
 		if debugMode || directMode || overcommit || accounting || hotplugMode != "" {
 			cfg.DebugMode, cfg.DirectMode = debugMode, directMode
 			cfg.CPUOvercommit, cfg.CPUAccounting = overcommit, accounting
-			cfg.HotplugMode = hotplugMode
+			if hotplugMode != "" {
+				hotplug, err := strconv.ParseBool(hotplugMode)
+				if err != nil {
+					return errs.Fail(errs.ExitUsage, "invalid --hotplug-mode %q (want true|false)", hotplugMode)
+				}
+				cfg.HotplugMode = hotplug
+			}
 			enabled = true
 		}
 		raw, _ := json.Marshal(cfg)
@@ -998,7 +1378,8 @@ func PmemCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		for _, p := range v.Pmem {
-			util.Outf("%s\t%s\tro=%v\troot=%v", p.ID, p.PathOnHost, p.ReadOnly, p.RootDevice)
+			util.Outf("%s\t%s\tread_only=%v\troot_device=%v\trate_limiter=%s",
+				p.ID, p.PathOnHost, p.ReadOnly, p.RootDevice, rlJSON(p.RateLimiter))
 		}
 		return nil
 	case "add":
@@ -1015,6 +1396,11 @@ func PmemCmd(rest []string) error {
 		}
 		if len(args) != 0 || id == "" || pathOnHost == "" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemAdd93Eb)
+		}
+		for _, existing := range v.Pmem {
+			if existing.ID == id {
+				return errs.Fail(errs.ExitFailed, "pmem %q already exists on vm %s", id, v.Name)
+			}
 		}
 		p := VMPmemConfig{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev}
 		orig, err := cloneVM(v)
@@ -1094,7 +1480,8 @@ func DevicePassthroughCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		for _, d := range v.Passthrough {
-			util.Outf("%s\t%s\t%s\t%s", d.ID, d.Type, d.HostDevice, d.PCIAddress)
+			util.Outf("%s\tsbdf=%s\ttype=%s\thost_device=%s\tpci_address=%s\tiommu_group=%s\tmsi_vectors=%d\tbar_size_mib=%d",
+				d.ID, d.PCIAddress, d.Type, d.HostDevice, d.PCIAddress, d.IOMMUGroup, d.MSIVectors, d.BarSizeMiB)
 		}
 		return nil
 	case "add":
@@ -1112,8 +1499,13 @@ func DevicePassthroughCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || id == "" {
+		if len(args) != 0 || id == "" || pciAddr == "" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughAdd4757)
+		}
+		for _, existing := range v.Passthrough {
+			if existing.ID == id {
+				return errs.Fail(errs.ExitFailed, "device-passthrough %q already exists on vm %s", id, v.Name)
+			}
 		}
 		dev := VMPassthroughConfig{
 			ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
@@ -1182,20 +1574,37 @@ func DevicePassthroughCmd(rest []string) error {
 	}
 }
 
-// LoggerCmd implements koto vm logger set VM --level LEVEL.
+// LoggerCmd implements koto vm logger show|set VM [flags]. Every
+// PUT /logger field is persisted on the record, shown by show, applied
+// live when running, and re-applied by the supervisor at boot.
 func LoggerCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet30D1)
 	}
-	v, err := Load(rest[1])
+	verb, vmName, flagArgs := rest[0], rest[1], rest[2:]
+	if verb != "show" && verb != "set" {
+		// Legacy form: koto vm logger VM --level LEVEL
+		verb, vmName, flagArgs = "set", rest[0], rest[1:]
+	}
+	v, err := Load(vmName)
 	if err != nil {
 		return err
 	}
-	var level, logPath string
+	if verb == "show" {
+		if len(flagArgs) != 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerShow)
+		}
+		return printJSON(loggerShape(v))
+	}
+	var level, logPath, module string
+	var showLevel, showLogOrigin bool
 	fs := cli.NewFlags()
 	fs.Str("level", &level)
 	fs.Str("log-path", &logPath)
-	args, err := fs.Parse(rest[2:], cli.UsageVmLoggerSet)
+	fs.Bool("show-level", &showLevel)
+	fs.Bool("show-log-origin", &showLogOrigin)
+	fs.Str("module", &module)
+	args, err := fs.Parse(flagArgs, cli.UsageVmLoggerSet)
 	if err != nil {
 		return err
 	}
@@ -1203,18 +1612,47 @@ func LoggerCmd(rest []string) error {
 		level = args[0]
 		args = nil
 	}
-	if len(args) != 0 || level == "" {
+	if len(args) != 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet0647)
 	}
-	switch level {
-	case "Error", "Warning", "Info", "Debug", "Trace", "Off":
-	default:
-		return errs.Fail(errs.ExitUsage, "invalid logger level %q (Error, Warning, Info, Debug, Trace or Off)", level)
+	if level != "" {
+		switch level {
+		case "Error", "Warning", "Info", "Debug", "Trace", "Off":
+		default:
+			return errs.Fail(errs.ExitUsage, "invalid logger level %q (Error, Warning, Info, Debug, Trace or Off)", level)
+		}
 	}
-	if logPath == "" {
-		logPath = SupLogPath(v.Name)
+	if !fs.Seen("level,log-path,show-level,show-log-origin,module") && level == "" {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet0647)
 	}
-	return fc.NewClient(APIPath(v.Name)).PutLogger(fc.Logger{LogPath: logPath, Level: level})
+	orig, err := cloneVM(v)
+	if err != nil {
+		return err
+	}
+	cfg := LoggerOf(v)
+	if level != "" {
+		cfg.Level = level
+	}
+	if fs.Seen("log-path") {
+		cfg.LogPath = logPath // "" resets to the VM-dir default at use
+	}
+	if fs.Seen("show-level") {
+		cfg.ShowLevel = showLevel
+	}
+	if fs.Seen("show-log-origin") {
+		cfg.ShowLogOrigin = showLogOrigin
+	}
+	if fs.Seen("module") {
+		cfg.Module = module
+	}
+	v.Logger = &cfg
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+		return fc.NewClient(APIPath(v.Name)).PutLogger(fcLogger(v))
+	}); err != nil {
+		return err
+	}
+	util.Outf("%s", v.Name)
+	return nil
 }
 
 // MMDSCmd implements koto vm mmds show|inspect|enable|disable|version|set|patch|get|config (Firecracker v1.19.0).
@@ -1234,7 +1672,19 @@ func MMDSCmd(rest []string) error {
 		}
 		switch sub {
 		case "show":
-			return cli.InspectObjects([]any{v.MMDS}, "")
+			m := MMDSConfig{}
+			if v.MMDS != nil {
+				m = *v.MMDS
+			}
+			ifaces := m.Interfaces
+			if ifaces == nil {
+				ifaces = []string{}
+			}
+			return printJSON(map[string]any{
+				"version": m.Version, "ipv4_address": m.IPv4Address,
+				"network_interfaces": ifaces, "imds_compat": m.ImdsCompat,
+				"disable_host_get": m.DisableHostGet, "enabled": m.Enabled,
+			})
 		case "set":
 			var ver, ipv4 string
 			var imdsCompat, disableHostGet bool
@@ -1266,11 +1716,11 @@ func MMDSCmd(rest []string) error {
 			if ipv4 != "" {
 				v.MMDS.IPv4Address = ipv4
 			}
-			if imdsCompat {
-				v.MMDS.ImdsCompat = true
+			if fs.Seen("imds-compat") {
+				v.MMDS.ImdsCompat = imdsCompat
 			}
-			if disableHostGet {
-				v.MMDS.DisableHostGet = true
+			if fs.Seen("disable-host-get") {
+				v.MMDS.DisableHostGet = disableHostGet
 			}
 			if len(ifaces) > 0 {
 				v.MMDS.Interfaces = ifaces
@@ -1599,7 +2049,7 @@ func ConfigCmd(rest []string) error {
 	return nil
 }
 
-// NetworkInterfaceCmd implements koto vm network-interface ls|add|rm|mac|rate-limit (Firecracker v1.19.0).
+// NetworkInterfaceCmd implements koto vm network-interface ls|add|set|rm|mac|rate-limit (Firecracker v1.19.0).
 func NetworkInterfaceCmd(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceD0F8)
@@ -1638,10 +2088,120 @@ func NetworkInterfaceCmd(rest []string) error {
 	}
 	switch verb {
 	case "ls", "list":
-		util.Outf("eth0 %s %s", v.MAC, v.IP)
+		util.Outf("eth0 %s %s host_dev_name=%s guest_mac=%s mtu=%d dmb_size_mib=%d rx_rate_limiter=%s tx_rate_limiter=%s",
+			v.MAC, v.IP, v.TapName(), v.MAC, v.Eth0MTU, v.Eth0DmbSizeMiB,
+			rlJSON(v.RxRateLimiter), rlJSON(v.TxRateLimiter))
 		for _, e := range v.ExtraInterfaces {
-			util.Outf("%s %s %s", e.ID, e.MAC, e.HostDev)
+			util.Outf("%s %s %s host_dev_name=%s guest_mac=%s ip=%s mtu=%d dmb_size_mib=%d queues=%d rx_rate_limiter=%s tx_rate_limiter=%s",
+				e.ID, e.MAC, e.HostDev, e.HostDev, e.MAC, e.IP, e.MTU, e.DmbSizeMiB, e.Queues,
+				rlJSON(e.RxRateLimiter), rlJSON(e.TxRateLimiter))
 		}
+	case "set":
+		// koto vm network-interface set VM IFACE-ID [--mtu N]
+		//   [--dmb-size-mib N] [--mac MAC] [--host-dev TAP]
+		// eth0 mtu/dmb persist on the record and apply at boot;
+		// extra interfaces likewise (live: full PUT).
+		if len(rest) < 3 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceSet)
+		}
+		ifaceID := rest[2]
+		var hostDev, mac string
+		var mtu, dmb int
+		fs := cli.NewFlags()
+		fs.Str("host-dev", &hostDev)
+		fs.Str("mac", &mac)
+		fs.Int("mtu", &mtu)
+		fs.Int("dmb-size-mib,dmb-size", &dmb)
+		rlFlags := registerNetRateLimitFlags(fs)
+		args, err := fs.Parse(rest[3:], cli.UsageVmNetworkInterfaceSet)
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || mtu < 0 || dmb < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceSet)
+		}
+		if mtu != 0 && (mtu < 68 || mtu > 65535) {
+			return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535)", mtu)
+		}
+		if mac != "" {
+			if _, err := net.ParseMAC(mac); err != nil {
+				return errs.Fail(errs.ExitUsage, "invalid --mac %q", mac)
+			}
+		}
+		var rx, tx *fc.RateLimiter
+		if rlFlags.seen() {
+			if rx, tx, err = rlFlags.build(); err != nil {
+				return err
+			}
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		var put fc.NetworkInterface
+		if ifaceID == "eth0" {
+			if fs.Seen("mtu") {
+				v.Eth0MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				v.Eth0DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				v.MAC = mac
+			}
+			if rx != nil {
+				v.RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.TxRateLimiter = tx
+			}
+			put = fc.NetworkInterface{
+				IfaceID: "eth0", HostDevName: v.TapName(), GuestMAC: v.MAC,
+				MTU: v.Eth0MTU, DmbSizeMiB: v.Eth0DmbSizeMiB,
+				RxRateLimiter: v.RxRateLimiter, TxRateLimiter: v.TxRateLimiter,
+			}
+		} else {
+			idx := -1
+			for i, e := range v.ExtraInterfaces {
+				if e.ID == ifaceID {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return errs.NotFound("network interface", ifaceID)
+			}
+			e := &v.ExtraInterfaces[idx]
+			if fs.Seen("mtu") {
+				e.MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				e.DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				e.MAC = mac
+			}
+			if hostDev != "" {
+				e.HostDev = hostDev
+			}
+			if rx != nil {
+				e.RxRateLimiter = rx
+			}
+			if tx != nil {
+				e.TxRateLimiter = tx
+			}
+			put = fc.NetworkInterface{
+				IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC,
+				MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+				RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
+			}
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", ifaceID)
 	case "add":
 		var id, hostDev, mac string
 		var mtu, queues, dmb int
@@ -1652,30 +2212,76 @@ func NetworkInterfaceCmd(rest []string) error {
 		fs.Int("mtu", &mtu)
 		fs.Int("queues", &queues)
 		fs.Int("dmb-size-mib,dmb-size", &dmb)
+		rlFlags := registerNetRateLimitFlags(fs)
 		if _, err := fs.Parse(rest[2:], cli.UsageVmNetworkInterfaceAdd); err != nil {
 			return err
 		}
-		if id == "" || hostDev == "" {
+		if id == "" || (hostDev == "" && id != "eth0") {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceAdd)
+		}
+		if mtu < 0 || dmb < 0 || (mtu != 0 && (mtu < 68 || mtu > 65535)) {
+			return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535) or --dmb-size-mib %d", mtu, dmb)
 		}
 		if mac != "" {
 			if _, err := net.ParseMAC(mac); err != nil {
 				return errs.Fail(errs.ExitUsage, "invalid --mac %q", mac)
 			}
 		}
-		for _, e := range v.ExtraInterfaces {
-			if e.ID == id {
-				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
+		var rx, tx *fc.RateLimiter
+		if rlFlags.seen() {
+			var err error
+			if rx, tx, err = rlFlags.build(); err != nil {
+				return err
 			}
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb})
+		if id == "eth0" {
+			// Configuring the primary interface: mtu/dmb/mac and
+			// limiters persist and apply at boot.
+			if fs.Seen("mtu") {
+				v.Eth0MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				v.Eth0DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				v.MAC = mac
+			}
+			if rx != nil {
+				v.RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.TxRateLimiter = tx
+			}
+			put := fc.NetworkInterface{
+				IfaceID: "eth0", HostDevName: v.TapName(), GuestMAC: v.MAC,
+				MTU: v.Eth0MTU, DmbSizeMiB: v.Eth0DmbSizeMiB,
+				RxRateLimiter: v.RxRateLimiter, TxRateLimiter: v.TxRateLimiter,
+			}
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+				return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
+			}); err != nil {
+				return err
+			}
+			util.Outf("%s", id)
+			return nil
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.ID == id {
+				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
+			}
+		}
+		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{
+			ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
+			RxRateLimiter: rx, TxRateLimiter: tx,
+		})
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
-				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
+				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, DmbSizeMiB: dmb,
+				RxRateLimiter: rx, TxRateLimiter: tx,
 			})
 		}); err != nil {
 			return err
@@ -1778,47 +2384,70 @@ func VsockCmd(rest []string, c Cmds) error {
 		return err
 	}
 	switch verb {
-	case "ls", "list", "inspect", "show":
+	case "ls", "list":
 		if v.VsockDisabled {
 			util.Outf("disabled")
 		} else {
-			util.Outf("%d %s", VsockCIDOf(v), VsockPathOf(v))
+			util.Outf("%s %d %s dmb_size_mib=%d", VsockIDOf(v), VsockCIDOf(v), VsockPathOf(v), v.VsockDmbMiB)
 		}
+	case "inspect", "show":
+		shape := map[string]any{
+			"vsock_id":     VsockIDOf(v),
+			"guest_cid":    VsockCIDOf(v),
+			"uds_path":     VsockPathOf(v),
+			"dmb_size_mib": v.VsockDmbMiB,
+		}
+		if v.VsockDisabled {
+			shape["disabled"] = true
+		}
+		return printJSON(shape)
 	case "set":
-		var uds string
+		var uds, vsockID string
 		var dmb, cid int
 		fs := cli.NewFlags()
 		fs.Str("uds-path", &uds)
-		fs.Int("cid", &cid)
+		fs.Str("vsock-id,id", &vsockID)
+		fs.Int("cid,guest-cid", &cid)
 		fs.Int("dmb-size-mib,dmb-size", &dmb)
 		args, err := fs.Parse(rest[2:], cli.UsageVmVsockSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || uds == "" {
+		if len(args) != 0 || !fs.Seen("uds-path,vsock-id,id,cid,guest-cid,dmb-size-mib,dmb-size") {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockSet6A74)
 		}
 		if v.State == "running" || v.State == "paused" {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before changing its vsock socket", v.Name)
 		}
-		if !strings.HasPrefix(uds, "/") || len(uds) > 100 {
-			return errs.Fail(errs.ExitUsage, "--uds-path must be absolute and at most 100 bytes")
+		if fs.Seen("uds-path") {
+			if !strings.HasPrefix(uds, "/") || len(uds) > 100 {
+				return errs.Fail(errs.ExitUsage, "--uds-path must be absolute and at most 100 bytes")
+			}
+			v.VsockPath = uds
 		}
-		v.VsockPath = uds
+		if fs.Seen("vsock-id,id") {
+			if vsockID == "" {
+				return errs.Fail(errs.ExitUsage, "--vsock-id must not be empty")
+			}
+			v.VsockID = vsockID
+		}
 		v.VsockDisabled = false
-		if cid != 0 {
+		if fs.Seen("cid,guest-cid") {
 			if cid < 3 {
 				return errs.Fail(errs.ExitUsage, "invalid --cid %d (minimum 3)", cid)
 			}
 			v.VsockCID = cid
 		}
-		if dmb > 0 {
+		if fs.Seen("dmb-size-mib,dmb-size") {
+			if dmb < 0 {
+				return errs.Fail(errs.ExitUsage, "invalid --dmb-size-mib %d", dmb)
+			}
 			v.VsockDmbMiB = dmb
 		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
-		util.Outf("%s", uds)
+		util.Outf("%s", VsockPathOf(v))
 	case "rm":
 		if len(rest) != 2 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockRm)

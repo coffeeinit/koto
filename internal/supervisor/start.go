@@ -283,8 +283,12 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 			PartUUID:    m.PartUUID,
 			RateLimiter: m.RateLimiter,
 			Topology:    m.Topology,
+			IsRoot:      m.IsRoot,
+			Socket:      m.Socket,
 		}
-		if m.Volume != "" {
+		if m.Socket != "" {
+			// vhost-user drive: no backing file to stage or pack.
+		} else if m.Volume != "" {
 			if vol, verr := volume.Load(m.Volume); verr == nil {
 				if mi.FSType == "" {
 					mi.FSType = vol.EffectiveFormat()
@@ -505,6 +509,26 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				}
 				_ = os.Remove(vm.MetricsPath(name))
 				_ = os.Symlink(jailedMetrics, vm.MetricsPath(name))
+				if custom := vm.MetricsPathOf(v); custom != vm.MetricsPath(name) {
+					_ = os.MkdirAll(filepath.Dir(custom), 0o700)
+					_ = os.Remove(custom)
+					_ = os.Symlink(jailedMetrics, custom)
+				}
+			}
+			// Logger likewise: Firecracker writes /run/firecracker.log
+			// in the chroot; the configured log_path symlinks to it.
+			if v.Logger != nil {
+				jailedLog := filepath.Join(chrootRoot, "run", "firecracker.log")
+				if lf, lerr := os.OpenFile(jailedLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); lerr == nil {
+					lf.Close()
+					if jailSpec.UID > 0 || jailSpec.GID > 0 {
+						_ = os.Chown(jailedLog, jailSpec.UID, jailSpec.GID)
+					}
+					logPath := vm.LoggerOf(v).LogPath
+					_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+					_ = os.Remove(logPath)
+					_ = os.Symlink(jailedLog, logPath)
+				}
 			}
 			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, fcOpts.ArgsExtra(jailedSecArgs))
 			proc = exec.Command(jailerBin, jArgs...)
@@ -653,8 +677,24 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 		return hostPath
 	}
+	if v.Logger != nil {
+		logger := vm.LoggerOf(v)
+		logPath := logger.LogPath
+		if chrootMap != nil {
+			logPath = "/run/firecracker.log"
+		}
+		if err := client.PutLogger(fc.Logger{
+			LogPath: logPath, Level: logger.Level, ShowLevel: logger.ShowLevel,
+			ShowLogOrigin: logger.ShowLogOrigin, Module: logger.Module,
+		}); err != nil {
+			return err
+		}
+	}
 	var memBackend *fc.MemBackend
 	if v.MemBackendType != "" {
+		if v.MemBackendType != "SharedMemfd" {
+			return errs.Fail(errs.ExitUsage, "vm %s mem_backend %q: machine-config accepts SharedMemfd only; unset it with: koto vm machine-config set %s --mem-backend=", v.Name, v.MemBackendType, v.Name)
+		}
 		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
 	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
@@ -709,6 +749,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			ImageFormat: d.ImageFormat,
 			DmbSizeMiB:  d.DmbSizeMiB,
 			Topology:    d.Topology,
+			Socket:      d.Socket,
 			RateLimiter: d.RateLimiter,
 		}); err != nil {
 			return err
@@ -735,6 +776,8 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			IfaceID:       "eth0",
 			HostDevName:   v.TapName(),
 			GuestMAC:      v.MAC,
+			MTU:           v.Eth0MTU,
+			DmbSizeMiB:    v.Eth0DmbSizeMiB,
 			RxRateLimiter: v.RxRateLimiter,
 			TxRateLimiter: v.TxRateLimiter,
 		}); err != nil {
@@ -743,7 +786,8 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, e := range v.ExtraInterfaces {
 		if err := client.PutNetworkInterface(fc.NetworkInterface{
-			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, Queues: e.Queues, DmbSizeMiB: e.DmbSizeMiB,
+			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+			RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
 		}); err != nil {
 			return err
 		}
@@ -754,7 +798,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			vsockUDS = "/run/vsock.sock"
 		}
 		if err := client.PutVsock(fc.Vsock{
-			VsockID:    "vsock0",
+			VsockID:    vm.VsockIDOf(v),
 			GuestCID:   vm.VsockCIDOf(v),
 			UDSPath:    vsockUDS,
 			DmbSizeMiB: v.VsockDmbMiB,
@@ -781,6 +825,13 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}); err != nil {
 			return err
 		}
+		if v.MemoryHotplug.RequestedSizeMiB > 0 {
+			if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
+				RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	if v.Entropy != nil && v.Entropy.Enabled {
 		if err := client.PutEntropy(fc.EntropyDevice{RateLimiter: v.Entropy.RateLimiter}); err != nil {
@@ -788,9 +839,15 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.Serial != nil {
+		// Serial rate_limiter is a single TokenBucket on the wire; the
+		// record keeps bandwidth/ops, of which only bandwidth maps.
+		var serialRL *fc.TokenBucket
+		if v.Serial.RateLimiter != nil {
+			serialRL = v.Serial.RateLimiter.Bandwidth
+		}
 		if err := client.PutSerial(fc.SerialConfig{
 			SerialOutPath: v.Serial.OutPath,
-			RateLimiter:   v.Serial.RateLimiter,
+			RateLimiter:   serialRL,
 		}); err != nil {
 			return err
 		}
@@ -810,16 +867,18 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			return err
 		}
 	}
-	// A custom --metrics-path was already passed to Firecracker as a
-	// process flag; only configure the koto-managed default here.
-	if v.Firecracker == nil || v.Firecracker.MetricsPath == "" {
-		metricsPath := vm.MetricsPath(v.Name)
-		if chrootMap != nil {
-			metricsPath = "/run/metrics.json"
-		}
-		if err := client.PutMetrics(fc.Metrics{MetricsPath: metricsPath}); err != nil {
-			return err
-		}
+	// PUT /metrics always: emit_id/properties only exist on this
+	// call, even when a custom --metrics-path named the file as a
+	// process flag.
+	metricsCfg := vm.MetricsOf(v)
+	metricsPath := metricsCfg.MetricsPath
+	if chrootMap != nil {
+		metricsPath = "/run/metrics.json"
+	}
+	if err := client.PutMetrics(fc.Metrics{
+		MetricsPath: metricsPath, EmitID: metricsCfg.EmitID, Properties: metricsCfg.Properties,
+	}); err != nil {
+		return err
 	}
 	return client.PutAction("InstanceStart")
 }

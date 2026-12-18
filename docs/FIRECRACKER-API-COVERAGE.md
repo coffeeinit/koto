@@ -140,3 +140,45 @@ unknown keys.
 field above exists in 1.19.0. If 1.20.0 adds fields, they land here
 marked **1.20-only** and stay omitted on 1.19 hosts until the pin
 moves. Re-diff on 1.20.0 tag.
+
+## Field-level audit 2026-12-18 (one-by-one, all definitions)
+
+Every swagger definition property checked: typed struct + CLI
+show/set + persisted record + boot/live apply. Gaps found and fixed:
+enclave hotplug_mode bool, balloon hinting status ints, serial
+rate_limiter TokenBucket shape, UnplugParams DELETE body, Error
+fault_message decode, network queues removed (non-swagger), drive
+socket end-to-end + mount is_root_device boot, logger/metrics
+emit_id+properties persist/show/boot, balloon statistics PATCH CLI,
+stopped shows in swagger shape (boot-source/cpu-config/enclave/
+balloon/logger/metrics/vsock/serial/hotplug/entropy/mmds), eth0
+mtu/dmb + extra-iface limiters, vsock_id, machine unset + File
+mem_backend rejected, mmds unset, hotplug requested persist,
+entropy burst/refill, checkpoint flag passthrough, snapshot
+sync_snapshot_files explicit false.
+
+| Definition | Properties | Typed | CLI show/set | Persist | Boot/live |
+|---|---|---|---|---|---|
+| Balloon/Update/Stats/StartCmd/HintingStatus/StatsUpdate | all | yes | yes | yes | yes |
+| BootSource | kernel/boot_args/initrd | yes | yes | yes | yes |
+| CpuConfig + modifiers | all | yes | -f JSON + template | yes | yes |
+| Drive/PartialDrive/BlockTopology | all incl socket | yes | yes | yes | yes |
+| Pmem/PartialPmem | all | yes | yes | yes | yes |
+| DevicePassthrough | id/sbdf | yes | yes | yes | yes |
+| EnclaveConfig/NumaNode | all | yes | flags + -f numa | yes | yes |
+| Logger | all 5 | yes | yes | yes | yes |
+| MachineConfiguration/MemoryBackend | all 8+2 | yes | show/set/patch | yes | yes |
+| Metrics | path/emit_id/properties | yes | yes | yes | yes |
+| MmdsConfig | all 5 | yes | yes | yes | yes |
+| NetworkInterface/Partial | all | yes | eth0+extra | yes | yes |
+| RateLimiter/TokenBucket | all | yes | yes | yes | yes |
+| Entropy/Serial | all | yes | yes | yes | yes |
+| MemoryHotplug Config/Update/Status | all | yes | yes | yes | yes |
+| Vsock | cid/uds/id/dmb | yes | yes | yes | yes |
+| SnapshotCreate/Load + overrides | all | yes | yes | transient opts | yes |
+| FullVmConfiguration | 15 sections | yes | vm config full raw | record | live |
+| InstanceInfo/Action/Version/Vm/Unplug/Error | all | yes | yes | n/a | yes |
+
+Known limits: jailed vhost-user socket not staged into chroot;
+live balloon full PUT needs real-FC proof; enclave/passthrough/pmem
+hardware proof pending.

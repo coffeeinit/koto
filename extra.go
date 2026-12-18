@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
@@ -68,27 +69,46 @@ func supervisorCmd(rest []string) error {
 }
 
 // checkpointGroup implements koto checkpoint create|restore|ls as aliases of snapshot commands.
+// Flags pass through to the snapshot command unchanged, so every
+// snapshot create/restore/ls flag works on the checkpoint spelling:
+//
+//	koto checkpoint create VM [--label L] [--diff] [--sync-files]
+//	koto checkpoint restore ID [restore flags]
+//	koto checkpoint restore VM --label L [restore flags]
+//	koto checkpoint ls [VM] [list flags]
 func checkpointGroup(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
 	}
-	verb := rest[0]
-	if verb == "ls" {
-		return snapshot.Group([]string{"ls"}, snapshotHooks())
-	}
-	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
-	}
+	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "ls", "list":
+		return snapshot.Group(append([]string{"ls"}, args...), snapshotHooks())
 	case "create":
-		return snapshot.Group([]string{"create", rest[1]}, snapshotHooks())
+		if len(args) < 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
+		}
+		return snapshot.Group(append([]string{"create"}, args...), snapshotHooks())
 	case "restore":
-		for _, v := range vm.List() {
-			if util.FileExists(filepath.Join(vm.Dir(v.Name), "snapshots", rest[1], "snapshot.json")) {
-				return snapshot.Group([]string{"restore", v.Name, "--label", rest[1]}, snapshotHooks())
+		if len(args) < 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
+		}
+		// VM --label L form (or VM/LABEL): pass through as-is.
+		for _, a := range args {
+			if a == "--label" || a == "--name" || strings.HasPrefix(a, "--label=") || strings.HasPrefix(a, "--name=") {
+				return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
 			}
 		}
-		return errs.NotFound("checkpoint", rest[1])
+		if vmName, label, ok := strings.Cut(args[0], "/"); ok && vmName != "" && label != "" {
+			return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
+		}
+		// Bare checkpoint ID: find its VM, forward the remaining flags.
+		for _, v := range vm.List() {
+			if util.FileExists(filepath.Join(vm.Dir(v.Name), "snapshots", args[0], "snapshot.json")) {
+				return snapshot.Group(append([]string{"restore", v.Name, "--label", args[0]}, args[1:]...), snapshotHooks())
+			}
+		}
+		return errs.NotFound("checkpoint", args[0])
 	}
 	return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
 }

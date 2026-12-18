@@ -4,9 +4,9 @@ package fc
 type Balloon struct {
 	AmountMiB             int  `json:"amount_mib"`
 	DeflateOnOOM          bool `json:"deflate_on_oom"`
-	StatsPollingIntervalS int  `json:"stats_polling_interval_s,omitempty"`
-	FreePageReporting     bool `json:"free_page_reporting,omitempty"`
-	FreePageHinting       bool `json:"free_page_hinting,omitempty"`
+	StatsPollingIntervalS int  `json:"stats_polling_interval_s"`
+	FreePageReporting     bool `json:"free_page_reporting"`
+	FreePageHinting       bool `json:"free_page_hinting"`
 }
 
 // BalloonUpdate maps PATCH /balloon.
@@ -50,8 +50,8 @@ type BalloonStats struct {
 
 // BalloonHintingStatus maps GET /balloon/hinting/status.
 type BalloonHintingStatus struct {
-	HostCmd  string `json:"host_cmd"`
-	GuestCmd string `json:"guest_cmd"`
+	HostCmd  int `json:"host_cmd"`
+	GuestCmd int `json:"guest_cmd"`
 }
 
 // MemoryHotplugStatus maps GET /hotplug/memory.
@@ -80,10 +80,11 @@ type EntropyDevice struct {
 	RateLimiter *RateLimiter `json:"rate_limiter,omitempty"`
 }
 
-// SerialConfig maps PUT /serial.
+// SerialConfig maps PUT /serial. Its rate_limiter is a single
+// TokenBucket in the swagger, not a bandwidth/ops RateLimiter.
 type SerialConfig struct {
 	SerialOutPath string       `json:"serial_out_path,omitempty"`
-	RateLimiter   *RateLimiter `json:"rate_limiter,omitempty"`
+	RateLimiter   *TokenBucket `json:"rate_limiter,omitempty"`
 }
 
 // MmdsConfig maps PUT /mmds/config (v1.19.0).
@@ -91,23 +92,23 @@ type MmdsConfig struct {
 	Version           string   `json:"version,omitempty"` // V1|V2
 	IPv4Address       string   `json:"ipv4_address,omitempty"`
 	NetworkInterfaces []string `json:"network_interfaces"`
-	ImdsCompat        bool     `json:"imds_compat,omitempty"`
-	DisableHostGet    bool     `json:"disable_host_get,omitempty"` // new in 1.19.0
+	ImdsCompat        bool     `json:"imds_compat"`
+	DisableHostGet    bool     `json:"disable_host_get"` // new in 1.19.0
 }
 
 // Logger maps PUT /logger.
 type Logger struct {
 	LogPath       string `json:"log_path"`
 	Level         string `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
-	ShowLevel     bool   `json:"show_level,omitempty"`
-	ShowLogOrigin bool   `json:"show_log_origin,omitempty"`
+	ShowLevel     bool   `json:"show_level"`
+	ShowLogOrigin bool   `json:"show_log_origin"`
 	Module        string `json:"module,omitempty"`
 }
 
 // Metrics maps PUT /metrics.
 type Metrics struct {
 	MetricsPath string            `json:"metrics_path"`
-	EmitID      bool              `json:"emit_id,omitempty"`
+	EmitID      bool              `json:"emit_id"`
 	Properties  map[string]string `json:"properties,omitempty"`
 }
 

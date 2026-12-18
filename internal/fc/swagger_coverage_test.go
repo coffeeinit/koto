@@ -77,12 +77,12 @@ func TestSwagger119AllEndpoints(t *testing.T) {
 		"GET /balloon/statistics", "PATCH /balloon/statistics", "PATCH /balloon/hinting/start",
 		"GET /balloon/hinting/status", "PATCH /balloon/hinting/stop", "PUT /boot-source",
 		"PUT /cpu-config", "GET /enclave", "PUT /enclave", "PUT /drives/d0", "PATCH /drives/d0",
-		"DELETE /drives/d0?force=true", "PUT /device-passthrough/g0", "DELETE /device-passthrough/g0?force=true",
-		"PUT /pmem/p0", "PATCH /pmem/p0", "DELETE /pmem/p0?force=true", "PUT /logger",
+		"DELETE /drives/d0", "PUT /device-passthrough/g0", "DELETE /device-passthrough/g0",
+		"PUT /pmem/p0", "PATCH /pmem/p0", "DELETE /pmem/p0", "PUT /logger",
 		"GET /machine-config", "PUT /machine-config", "PATCH /machine-config", "PUT /metrics",
 		"PUT /mmds", "PATCH /mmds", "GET /mmds", "PUT /mmds/config", "PUT /entropy", "PUT /serial",
 		"PUT /hotplug/memory", "PATCH /hotplug/memory", "GET /hotplug/memory",
-		"PUT /network-interfaces/eth0", "PATCH /network-interfaces/eth0", "DELETE /network-interfaces/eth0?force=true",
+		"PUT /network-interfaces/eth0", "PATCH /network-interfaces/eth0", "DELETE /network-interfaces/eth0",
 		"PUT /snapshot/create", "PUT /snapshot/load", "GET /version", "PATCH /vm", "GET /vm/config", "PUT /vsock",
 	}
 	if len(want) != 45 {

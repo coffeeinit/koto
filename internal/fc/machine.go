@@ -9,7 +9,7 @@ type MachineConfiguration struct {
 	HugePages        string      `json:"huge_pages,omitempty"`         // None|Transparent|2M
 	TrackDirtyPages  bool        `json:"track_dirty_pages,omitempty"`  // dirty page tracking for diff snapshots
 	PCIeHotplugPorts int         `json:"pcie_hotplug_ports,omitempty"` // 0..31 (new in 1.19.0)
-	MemBackend       *MemBackend `json:"mem_backend,omitempty"`        // File|SharedMemfd (1.19.0)
+	MemBackend       *MemBackend `json:"mem_backend,omitempty"`        // SharedMemfd only here; File is snapshot-load
 }
 
 // MachineConfigPatch maps PATCH /machine-config updates.
