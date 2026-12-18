@@ -22,7 +22,7 @@ import (
 // https://getcomposer.org/download/<version>/composer.phar.sha256sum
 const (
 	composerVersion = "2.11.4"
-	composerSHA256  = "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+	composerSHA256  = "sha256:564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
 )
 
 var composerURL = "https://getcomposer.org/download/" + composerVersion + "/composer.phar"

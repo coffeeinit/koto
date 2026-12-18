@@ -166,6 +166,26 @@ func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
 	return dst, nil
 }
 
+// ensureVMOverlay creates (once) the per-VM overlay ext4 disk.
+func ensureVMOverlay(v *vm.KotoVM) (string, error) {
+	dst := filepath.Join(vm.Dir(v.Name), "overlay.ext4")
+	if util.FileExists(dst) {
+		return dst, nil
+	}
+	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
+		return "", err
+	}
+	if _, err := util.LookTool("mkfs.ext4"); err != nil {
+		return "", err
+	}
+	// 2GiB apparent, sparse: DBs in overlay need real room.
+	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, "2048M"); err != nil {
+		return "", errs.Fail(errs.ExitFailed, "create overlay disk for vm %s: %v", v.Name, err)
+	}
+	_ = os.Chmod(dst, 0o600)
+	return dst, nil
+}
+
 // buildDrives prepares the config drive and the drive list for one VM.
 func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	user := img.Config.User
@@ -259,6 +279,17 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	}
 	if v.WritableOverlay != "" {
 		in.WritableOverlayPath = volume.Path(v.WritableOverlay)
+	} else if img.RootfsFormat != "ext4" {
+		// Docker-container semantics: squashfs writable layer lives
+		// on a per-VM ext4 disk, so writes survive restart and are
+		// deleted with the VM. (Tmpfs upper lost DB data on every
+		// restart.) --writable-overlay VOLUME overrides for data
+		// that must survive vm rm.
+		overlayPath, err := ensureVMOverlay(v)
+		if err != nil {
+			return nil, err
+		}
+		in.WritableOverlayPath = overlayPath
 	}
 	for _, t := range v.Tmpfs {
 		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})

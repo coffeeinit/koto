@@ -107,6 +107,11 @@ func TestDetectJSReactLockfilesAndPHP(t *testing.T) {
 	if p.Provider != "react" || !strings.Contains(p.Steps[0].Commands[0].Cmd, "pnpm install") || len(p.Steps) != 2 {
 		t.Fatalf("react plan %+v", p)
 	}
+	// Build script present: devDependencies (vite) must be installed,
+	// not production-only (tensemi: vite: not found, exit 127).
+	if strings.Contains(p.Steps[0].Commands[0].Cmd, "--prod") || strings.Contains(p.Steps[0].Commands[0].Cmd, "--omit=dev") {
+		t.Fatalf("react plan %+v", p)
+	}
 	dir2 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir2, "composer.json"), []byte(`{}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir2, "artisan"), []byte("x"), 0o644)

@@ -85,7 +85,11 @@ func ResolvePullRef(s string) (ImageRef, error) {
 		return ImageRef{}, err
 	}
 	if ref.Registry == "" {
-		reg := config.DefaultRegistry()
+		// Docker semantics: unqualified pull = docker.io. A
+		// configured default registry is for push/search; only an
+		// explicit KOTO_REGISTRY env overrides pull resolution, so
+		// `registry add` can never break `pull alpine`.
+		reg := os.Getenv("KOTO_REGISTRY")
 		if reg == "" {
 			reg = "docker.io"
 		}

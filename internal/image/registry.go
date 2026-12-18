@@ -69,11 +69,10 @@ func RegistryGroup(rest []string) error {
 		if err := saveRegistries(regs); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		cfg := config.LoadHostConfig()
-		cfg.Registry = strings.TrimPrefix(strings.TrimPrefix(args[1], "https://"), "http://")
-		if err := config.SaveHostConfig(cfg); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
+		// Adding a named registry must NOT silently become the
+		// default: that broke unqualified docker.io pulls/lookups
+		// (alpine:3.20 resolved to a dead localhost registry).
+		// Default is set only via KOTO_REGISTRY / explicit config.
 		util.Outf("%s", args[0])
 		return nil
 	case "inspect":
@@ -111,6 +110,16 @@ func RegistryGroup(rest []string) error {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		if verb == "rm" {
+			if entry, ok := regs[args[0]]; ok {
+				// Clear a default left pointing at the removed
+				// registry (older versions set it on add).
+				cfg := config.LoadHostConfig()
+				host := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(entry.URL, "https://"), "http://"), "/")
+				if cfg.Registry == host {
+					cfg.Registry = ""
+					_ = config.SaveHostConfig(cfg)
+				}
+			}
 			delete(regs, args[0])
 			_ = saveRegistries(regs)
 		}

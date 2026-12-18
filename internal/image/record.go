@@ -90,6 +90,24 @@ func ResolveImage(s string) (*Image, error) {
 				return img, nil
 			}
 		}
+		// Fall back to any local image with same repo:tag (e.g.
+		// pulled as docker.io/alpine while a default registry is
+		// configured): local lookup must never depend on registry
+		// config. Prefer docker.io, then local, then first match.
+		var fallback *Image
+		for _, img := range ListImages() {
+			if img.Name == ref.Repo && img.Tag == ref.Tag {
+				if img.Registry == "docker.io" || img.Registry == "" {
+					return img, nil
+				}
+				if fallback == nil {
+					fallback = img
+				}
+			}
+		}
+		if fallback != nil {
+			return fallback, nil
+		}
 	}
 	return nil, errs.NotFound("image", ref.String())
 }

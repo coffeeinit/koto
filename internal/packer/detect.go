@@ -52,6 +52,14 @@ func detectJS(dir string, local Input) *Plan {
 	case exists(dir, "package-lock.json"):
 		install = "npm ci --omit=dev"
 	}
+	if pkg.Scripts["build"] != "" {
+		// Build tools (vite, tsc, react-scripts) live in
+		// devDependencies: a production-only install makes
+		// `npm run build` fail with exit 127 (vite: not found).
+		install = strings.ReplaceAll(install, " --omit=dev", "")
+		install = strings.ReplaceAll(install, " --prod", "")
+		install = strings.ReplaceAll(install, " --production", "")
+	}
 	provider := "js"
 	if pkg.Deps["react"] != "" || pkg.DevDeps["react"] != "" || pkg.Deps["next"] != "" {
 		provider = "react"

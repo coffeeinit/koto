@@ -117,7 +117,11 @@ func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error)
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return "", 0, err
 	}
-	neededMiB := int(util.DirSize(rootDir)>>20) + 64
+	// Headroom: databases init inside the root (postgres initdb,
+	// mariadb-install-db) need far more than a few MiB; 64MiB made
+	// ext4-inside DBs die with "No space left on device". Sparse
+	// per-VM clones keep the apparent size cheap on disk.
+	neededMiB := int(util.DirSize(rootDir)>>20) + 1024
 	if sizeMiB > neededMiB {
 		neededMiB = sizeMiB
 	}

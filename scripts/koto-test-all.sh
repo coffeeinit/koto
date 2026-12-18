@@ -12,6 +12,8 @@
 # Strict: core workflow failures show FAIL. Continues on failure.
 set -u
 KOTO="${1:-$(command -v koto || echo ./bin/koto)}"
+# Absolute path: tests cd into temp dirs (cli-init), relative ./bin/koto breaks.
+case "$KOTO" in /*) ;; *) KOTO="$(cd "$(dirname "$KOTO")" && pwd)/$(basename "$KOTO")";; esac
 REPORT="${KOTO_TEST_REPORT:-koto-test-report.txt}"
 TIMEOUT="${KOTO_TEST_TIMEOUT:-180}"
 SUFFIX="$$"
@@ -428,8 +430,8 @@ run cli-volume-check ok --timeout 120 "$KOTO" volume check "koto-test-covvol-$SU
 run cli-volume-resize ok --timeout 120 "$KOTO" volume resize "koto-test-covvol-$SUFFIX" --size 512M
 run cli-volume-usage ok "$KOTO" volume usage "koto-test-covvol-$SUFFIX"
 run cli-volume-backup ok --timeout 120 "$KOTO" volume backup "koto-test-covvol-$SUFFIX" -o "$WORK/vol-backup.gz"
-run cli-volume-restore ok --timeout 120 "$KOTO" volume restore "koto-test-covvol2-$SUFFIX" -f "$WORK/vol-backup.gz"
-run cli-volume-rm2 ok "$KOTO" volume rm -f "koto-test-covvol-$SUFFIX" "koto-test-covvol2-$SUFFIX"
+run cli-volume-restore ok --timeout 120 "$KOTO" volume restore "koto-test-covvol3-$SUFFIX" -f "$WORK/vol-backup.gz"
+run cli-volume-rm2 ok "$KOTO" volume rm -f "koto-test-covvol-$SUFFIX" "koto-test-covvol2-$SUFFIX" "koto-test-covvol3-$SUFFIX"
 run cli-network-policy-ls ok "$KOTO" network policy ls
 run cli-network-create2 ok "$KOTO" network create "koto-test-covnet-$SUFFIX" --subnet 10.98.0.0/24
 run cli-network-ip-ls ok "$KOTO" network ip ls "koto-test-covnet-$SUFFIX"

@@ -7,7 +7,7 @@ Combined with the two image formats that is four modes:
 | Mode | Image | Data dir | Survives restart | Survives `vm rm` + recreate |
 |---|---|---|---|---|
 | a) ext4-inside | `--format ext4` | inside rootfs | yes | **no** — each VM gets its own copy of the ext4 rootfs, deleted with the VM |
-| b) squashfs-overlay | squashfs (default) | overlay upper | yes | **no** — overlay is per-VM, lost on removal |
+| b) squashfs-overlay | squashfs (default) | overlay upper (per-VM ext4 disk) | yes | **no** — overlay is per-VM, lost on removal |
 | c) **squashfs + ext4 volume** | squashfs (default) | `-v NAME:/data/dir` | yes | **yes — recommended** |
 | d) ext4 + ext4 volume | `--format ext4` | `-v NAME:/data/dir` | yes | yes (volume part) |
 

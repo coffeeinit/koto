@@ -13,7 +13,16 @@ import (
 // config drive live there). Writable tmpfs paths are mounted later by
 // mountWritableTmpfs, after the overlay pivot, so their directory
 // skeleton can be read from the image itself.
+// imageSkeletons are captured before any tmpfs mount hides image
+// dirs: mountBase puts tmpfs on /run, which otherwise erases
+// /run/mysqld (MariaDB entrypoint dies: find: '/run/mysqld': No
+// such file) and any other image-shipped runtime dirs.
+var imageSkeletons = map[string][]skeletonEntry{}
+
 func mountBase() {
+	for _, d := range writableTmpfs {
+		imageSkeletons[d.path] = snapshotSkeleton(d.path)
+	}
 	_ = syscall.Mount("proc", "/proc", "proc", 0, "")
 	_ = syscall.Mount("sysfs", "/sys", "sysfs", 0, "")
 	_ = syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, "")
@@ -114,6 +123,9 @@ func restoreSkeleton(root string, entries []skeletonEntry) {
 // skeleton that the mount would otherwise hide.
 func mountTmpfsWithSkeleton(path, opts string) error {
 	entries := snapshotSkeleton(path)
+	if captured, ok := imageSkeletons[path]; ok && len(captured) > len(entries) {
+		entries = captured
+	}
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		return err
 	}
