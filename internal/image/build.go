@@ -48,7 +48,7 @@ func BuildGroup(rest []string) error {
 // koto.yml (native) -> Dockerfile (BuildKit) -> Railpack auto-detect.
 // It only builds and stores microVM images and never starts a VM.
 func Build(rest []string) error {
-	var ymlFile, tag, fsFormat, builder string
+	var ymlFile, tag, fsFormat, builder, planFile string
 	var labels, stripPaths []string
 	var noCache, jsonProgress bool
 	fs := cli.NewFlags()
@@ -63,6 +63,7 @@ func Build(rest []string) error {
 	fs.Bool("no-cache", &noCache)
 	fs.Bool("json", &jsonProgress)
 	fs.Str("builder", &builder)
+	fs.Str("plan", &planFile)
 	args, err := fs.Parse(rest, cli.UsageByCmd["build"])
 	if err != nil {
 		return err
@@ -77,14 +78,14 @@ func Build(rest []string) error {
 		return err
 	}
 	rep := newProgressReporter("build", jsonProgress)
-	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, labels, stripPaths, rep); err != nil {
+	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, rep); err != nil {
 		rep.failed("build", err)
 		return err
 	}
 	return nil
 }
 
-func buildCmd(args []string, ymlFile, tag, fsFormat, builder string, labels, stripPaths []string, rep *progressReporter) error {
+func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths []string, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -116,6 +117,17 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder string, labels, str
 
 	if builder == "" {
 		builder = "auto"
+	}
+	if planFile != "" {
+		if !filepath.IsAbs(planFile) {
+			if abs, err := filepath.Abs(planFile); err == nil {
+				planFile = abs
+			}
+		}
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile, labels, stripPaths, rep)
+	}
+	if builder == "packer" {
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
 	}
 	// Explicit -f file wins; Dockerfile/Containerfile via -f needs dockerfile builder.
 	if ymlFile != "" && util.FileExists(ymlFile) {

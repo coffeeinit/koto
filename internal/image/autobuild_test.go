@@ -238,3 +238,63 @@ func TestRegistryPushPullSearchMockKotoRegistry(t *testing.T) {
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func TestBuildDockerfileLocalExporterDirect(t *testing.T) {
+	installMockPackTools(t, "")
+	t.Setenv("KOTO_HOME", t.TempDir())
+	prependMockBin(t, "buildctl", `#!/bin/sh
+set -e
+for a in "$@"; do case "$a" in type=local,dest=*) DEST=$(echo "$a" | sed 's/type=local,dest=//');; type=oci*) echo "oci should not be used" >&2; exit 9;; esac; done
+mkdir -p "$DEST/bin" "$DEST/usr/bin"
+printf '#!/bin/sh\n' > "$DEST/bin/sh"
+echo app > "$DEST/usr/bin/app"
+`)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\nENV PORT=8080\nEXPOSE 8080\nCMD [\"/usr/bin/app\"]\n")
+	if err := Build([]string{"-t", "localapp:latest", "--format", "ext4", dir}); err != nil {
+		t.Fatalf("local exporter build: %v", err)
+	}
+	img, err := LoadImage(ImageRef{Repo: "localapp", Tag: "latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.RootfsFormat != "ext4" || len(img.Config.Cmd) != 1 || img.Config.Cmd[0] != "/usr/bin/app" || len(img.Config.Env) != 1 {
+		t.Fatalf("img format=%s cmd=%v env=%v", img.RootfsFormat, img.Config.Cmd, img.Config.Env)
+	}
+}
+
+func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
+	installMockPackTools(t, "")
+	t.Setenv("KOTO_HOME", t.TempDir())
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
+	// packer detector, native direct squashfs
+	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err != nil {
+		t.Fatalf("packer static: %v", err)
+	}
+	img, err := LoadImage(ImageRef{Repo: "site", Tag: "latest"})
+	if err != nil || img.RootfsFormat != "squashfs" {
+		t.Fatalf("site img %+v %v", img, err)
+	}
+	// plan JSON (copy/file only -> native)
+	plan := filepath.Join(dir, "railpack-plan.json")
+	writeFile(t, plan, `{"steps":[{"name":"site","inputs":[{"local":true}],"commands":[{"file":{"path":"/usr/local/bin/serve","contents":"#!/bin/sh\n","mode":493}}]}],"deploy":{"inputs":[{"step":"site"}],"startCommand":"/usr/local/bin/serve"}}`)
+	if err := Build([]string{"--plan", plan, "-t", "plansite:latest", "--ext4", dir}); err != nil {
+		t.Fatalf("plan build: %v", err)
+	}
+	img, err = LoadImage(ImageRef{Repo: "plansite", Tag: "latest"})
+	if err != nil || img.RootfsFormat != "ext4" {
+		t.Fatalf("plan img %+v %v", img, err)
+	}
+	// invalid plan rejected
+	writeFile(t, plan, `{"steps":[]}`)
+	if err := Build([]string{"--plan", plan, dir}); err == nil || !strings.Contains(err.Error(), "invalid --plan") {
+		t.Fatalf("invalid plan err=%v", err)
+	}
+	// exec plan without external builder: actionable, never host-exec
+	t.Setenv("PATH", t.TempDir())
+	writeFile(t, plan, `{"steps":[{"name":"build","inputs":[{"local":true}],"commands":["make"]}],"deploy":{"inputs":[{"step":"build"}],"startCommand":"./app"}}`)
+	if err := Build([]string{"--plan", plan, dir}); err == nil || !strings.Contains(err.Error(), "never run on the host") {
+		t.Fatalf("exec plan err=%v", err)
+	}
+}

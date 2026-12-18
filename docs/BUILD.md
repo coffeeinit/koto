@@ -101,3 +101,29 @@ Repos without koto.yml build via Dockerfile/Railpack auto-detect:
 
 This is the entry point koto-central calls: backend runs the build
 on the host and streams `--json` NDJSON progress to the UI.
+
+## Direct rootfs export (no OCI round-trip) + Go package options
+
+Dockerfile/Railpack/packer builds prefer BuildKit `exporter=local`
+(rootfs directory) or Railpack's rootfs export, then koto packs
+**directly** with `mkfs.ext4`/`mksquashfs`. OCI exporter is fallback
+only (it preserves full image config; local exporter drops it, so
+final-stage CMD/ENTRYPOINT/ENV/WORKDIR/USER/EXPOSE are parsed from
+the Dockerfile). `koto build --plan railpack-plan.json` accepts a
+Railpack BuildPlan JSON, validates steps/deploy/start command, and
+executes natively (safe copy/file plans) or via external
+railpack/BuildKit — see `docs/PACKER.md`.
+
+Go packages exist if embedding were wanted:
+`github.com/railwayapp/railpack/core/plan` (BuildPlan JSON),
+`railpack/buildkit` (`ConvertPlanToLLB`), `github.com/moby/buildkit/client`
++ `client/llb`, exporters local/tar/oci/image. **Not imported.**
+Measured here: main `koto` is ~10.4MB stripped with **zero** external
+deps (no go.sum). A throwaway module importing only
+`moby/buildkit/client`+`llb` did not finish `go mod tidy` within
+100s of downloads (containerd, grpc, otel, … transitives) — estimate
+150+ modules and +15–30MB binary, plus a BuildKit daemon still
+required at runtime. Recommendation: keep shelling out to
+railpack/buildctl today; if embedding is ever needed, ship a separate
+optional **`koto-builder` helper binary** so main `koto` stays slim
+and zero-dep. `internal/packer` is the in-tree, zero-dep path.

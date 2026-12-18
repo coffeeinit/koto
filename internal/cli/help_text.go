@@ -161,13 +161,14 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
 	"inspect": "usage: koto inspect [--json|-o json] [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--builder auto|koto|dockerfile|railpack] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
+	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--builder auto|koto|dockerfile|railpack|packer] [--plan railpack-plan.json] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
 Builds microVM images. Detection order: koto.yml (native, deterministic) ->
 Dockerfile (BuildKit via buildctl/docker buildx) -> Railpack auto-detect
 (package.json/requirements.txt/go.mod/Cargo.toml/... on BuildKit).
-External builders produce OCI/rootfs fed into the same squashfs/ext4 convert
-pipeline; missing railpack/buildkit binaries error with install guidance.
+Dockerfile/Railpack/packer prefer exporter=local rootfs packed DIRECTLY to
+ext4/squashfs (OCI exporter fallback); --plan accepts Railpack BuildPlan JSON;
+--builder packer uses koto internal/packer (native safe assembly or external). missing railpack/buildkit binaries error with install guidance.
 CONTEXT may be a local directory or a GitHub/Git URL (e.g. https://github.com/user/repo#main:subdir),
 so repos without koto.yml still build zero-config.
 `,
