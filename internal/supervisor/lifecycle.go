@@ -87,7 +87,7 @@ func CmdStart(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto start NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageStart)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -118,7 +118,7 @@ func CmdStop(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto stop [-t SECONDS] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageStop)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -144,7 +144,7 @@ func CmdRestart(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto restart NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageRestart)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -177,7 +177,7 @@ func CmdKill(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto kill [-s SIGNAL] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageKill)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -217,7 +217,7 @@ func pauseUnpause(rest []string, pause bool) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto %s NAME...", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageRoot, verb)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -249,7 +249,7 @@ func CmdWait(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto wait NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageWait)
 	}
 	for _, name := range args {
 		for {

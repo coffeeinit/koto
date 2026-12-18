@@ -9,13 +9,13 @@ import (
 // PolicyCmd implements koto network policy ls|create|update|rm|rule|attach|detach.
 func PolicyCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network policy <ls|create|update|rm|rule|attach|detach>")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicy044C)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls":
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy ls")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyLs)
 		}
 		var rows []map[string]any
 		for _, policy := range ListPolicies() {
@@ -36,7 +36,7 @@ func PolicyCmd(rest []string) error {
 		}, cli.ListFlags{}, "Name")
 	case "create":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy create NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyCreate)
 		}
 		if err := util.ValidName("network policy", args[0]); err != nil {
 			return err
@@ -54,12 +54,12 @@ func PolicyCmd(rest []string) error {
 		var defaultAction string
 		fs := cli.NewFlags()
 		fs.Str("default", &defaultAction)
-		args, err := fs.Parse(args, "usage: koto network policy update NAME --default allow|deny")
+		args, err := fs.Parse(args, cli.UsageNetworkPolicyUpdate)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 || (defaultAction != "allow" && defaultAction != "deny") {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy update NAME --default allow|deny")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyUpdate)
 		}
 		policy, err := LoadPolicy(args[0])
 		if err != nil {
@@ -74,7 +74,7 @@ func PolicyCmd(rest []string) error {
 		return nil
 	case "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy rm NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRm)
 		}
 		if _, err := LoadPolicy(args[0]); err != nil {
 			return err
@@ -91,7 +91,7 @@ func PolicyCmd(rest []string) error {
 		return nil
 	case "attach", "detach":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy %s POLICY NETWORK", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicy, verb)
 		}
 		policy, err := LoadPolicy(args[0])
 		if err != nil {
@@ -133,11 +133,11 @@ func PolicyCmd(rest []string) error {
 
 func policyRuleCmd(args []string) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network policy rule <ls|add|rm> POLICY [RULE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRule78Ab)
 	}
 	verb, args := args[0], args[1:]
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network policy rule %s POLICY [RULE]", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRule, verb)
 	}
 	policy, err := LoadPolicy(args[0])
 	if err != nil {
@@ -146,7 +146,7 @@ func policyRuleCmd(args []string) error {
 	switch verb {
 	case "ls":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy rule ls POLICY")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRuleLs)
 		}
 		var rows []map[string]any
 		for _, rule := range policy.Rules {
@@ -165,7 +165,7 @@ func policyRuleCmd(args []string) error {
 		}, cli.ListFlags{}, "ID")
 	case "add":
 		if len(args) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy rule add POLICY '<RULE>'")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRuleAdd)
 		}
 		rule, err := ParseFirewallRule(joinSpace(args[1:]), "0.0.0.0/0")
 		if err != nil {
@@ -187,7 +187,7 @@ func policyRuleCmd(args []string) error {
 		return nil
 	case "rm":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network policy rule rm POLICY RULE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkPolicyRuleRm)
 		}
 		old := *policy
 		found := false

@@ -22,7 +22,7 @@ func CmdStats(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto stats NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageStats)
 	}
 	var rows []map[string]any
 	for _, name := range args {
@@ -62,7 +62,7 @@ func CmdTop(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto top NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageTop)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)

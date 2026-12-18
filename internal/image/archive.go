@@ -3,6 +3,7 @@ package image
 import (
 	"archive/tar"
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -76,12 +77,12 @@ func SaveCmd(rest []string) error {
 	var output string
 	fs := newFlagsFor()
 	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, "usage: koto save IMAGE [-o FILE]")
+	args, err := fs.Parse(rest, cli.UsageSave)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto save IMAGE [-o FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSave)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -96,7 +97,7 @@ func SaveCmd(rest []string) error {
 // LoadCmd implements koto load FILE.
 func LoadCmd(rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto load FILE")
+		return errs.Fail(errs.ExitUsage, cli.UsageLoad)
 	}
 
 	f, err := os.Open(rest[0])

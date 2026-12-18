@@ -32,7 +32,7 @@ func Group(rest []string, h Hooks) error {
 		return export(args, h)
 	case "import":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto snapshot import FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSnapshotImport)
 		}
 		return importArchive(args[0], h)
 	case "prune":
@@ -57,12 +57,12 @@ func create(args []string, h Hooks) error {
 	fs.Str("label,name", &label)
 	fs.Bool("diff", &diff)
 	fs.Bool("sync-files", &syncFiles)
-	args, err := fs.Parse(args, "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotCreate79Be)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotCreate)
 	}
 	v, err := loadVM(h, args[0])
 	if err != nil {
@@ -117,7 +117,7 @@ func create(args []string, h Hooks) error {
 
 func inspect(args []string, h Hooks) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot inspect ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotInspect)
 	}
 	for _, vmName := range h.names() {
 		for _, m := range listFor(vmName) {
@@ -133,7 +133,7 @@ func ls(args []string, h Hooks) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto snapshot ls [NAME]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotLs)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func restore(args []string, h Hooks) error {
 	fs.Slice("network-override", &netOverrides)
 	fs.Str("vsock-override", &vsockOverride)
 
-	args, err := fs.Parse(args, "usage: koto snapshot restore NAME --label L [--mem-backend File|Uffd|SharedMemfd] [--clock-realtime] [--huge-pages Snapshot|None|Transparent|2M] [--track-dirty-pages] [--drive-override ID=PATH] [--pmem-override ID=PATH] [--network-override ID=DEV] [--vsock-override UDS]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotRestore3492)
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func restore(args []string, h Hooks) error {
 		}
 	}
 	if len(args) != 1 || label == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot restore <NAME --label L|VM/LABEL>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRestore)
 	}
 	if memBackend == "" {
 		memBackend = "File"
@@ -295,12 +295,12 @@ func removeSnap(args []string) error {
 	fs := cli.NewFlags()
 	fs.Str("label,name", &label)
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto snapshot rm NAME --label L [-f]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotRm)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || label == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot rm NAME --label L")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRm5E9D)
 	}
 	snap := snapDir(args[0], label)
 	if !util.FileExists(snap) {

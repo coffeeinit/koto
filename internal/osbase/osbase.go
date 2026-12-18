@@ -16,17 +16,17 @@ import (
 // Group implements koto os pull|ls.
 func Group(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto os <pull|ls>")
+		return errs.Fail(errs.ExitUsage, cli.UsageOs)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "pull":
-		args, err := cli.NewFlags().Parse(args, "usage: koto os pull IMAGE (e.g. alpine:3.20)\n")
+		args, err := cli.NewFlags().Parse(args, cli.UsageOsPull)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto os pull IMAGE")
+			return errs.Fail(errs.ExitUsage, cli.UsageOsPull6488)
 		}
 		return pull(args[0])
 	case "ls", "list":
@@ -102,7 +102,7 @@ func ls(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto os ls\n")
+	args, err := fs.Parse(args, cli.UsageOsLs)
 	if err != nil {
 		return err
 	}

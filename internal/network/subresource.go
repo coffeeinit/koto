@@ -40,13 +40,13 @@ func subresource(verb string, rest []string, h Hooks) error {
 	case "route":
 		return routeCmd(rest)
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto network %s", verb)
+	return errs.Fail(errs.ExitUsage, cli.UsageNetwork2272, verb)
 }
 
 // tapBridgeCmd implements koto network tap|bridge ls|create|rm.
 func tapBridgeCmd(verb string, rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network %s <create|ls|rm>", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageNetwork7F58, verb)
 	}
 	if rest[0] == "ls" {
 		if verb == "tap" {
@@ -77,12 +77,12 @@ func tapBridgeCmd(verb string, rest []string) error {
 		var hostDev string
 		fs := cli.NewFlags()
 		fs.Str("host-dev", &hostDev)
-		args, err := fs.Parse(rest[1:], "usage: koto network "+verb+" create NAME")
+		args, err := fs.Parse(rest[1:], cli.UsageNetwork+verb+" create NAME")
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 || len(args[0]) > 15 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network %s create NAME (interface name max 15 characters)", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageNetwork528B, verb)
 		}
 		name := args[0]
 		if err := util.ValidName("interface", name); err != nil {
@@ -142,7 +142,7 @@ func tapBridgeCmd(verb string, rest []string) error {
 		util.Outf("%s", name)
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto network %s <create|ls|rm>", verb)
+	return errs.Fail(errs.ExitUsage, cli.UsageNetwork7F58, verb)
 }
 
 // ipCmd implements koto network ip ls|alloc|release.
@@ -206,14 +206,14 @@ func ipCmd(rest []string, h Hooks) error {
 		util.Outf("%s", ip.String())
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto network ip <ls|alloc|release>")
+	return errs.Fail(errs.ExitUsage, cli.UsageNetworkIp)
 }
 
 // routeCmd implements koto network route ls|add|rm. ls reads the host table;
 // add/rm apply host routes directly (root required by the kernel).
 func routeCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network route <ls|add|rm> [CIDR] [via GATEWAY] [dev DEVICE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkRouteC3Fc)
 	}
 	switch rest[0] {
 	case "ls", "list":
@@ -225,7 +225,7 @@ func routeCmd(rest []string) error {
 		return nil
 	case "add", "rm", "del":
 		if len(rest) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network route %s CIDR [via GATEWAY] [dev DEVICE]", rest[0])
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkRoute, rest[0])
 		}
 		if _, _, err := net.ParseCIDR(rest[1]); err != nil && rest[1] != "default" {
 			return errs.Fail(errs.ExitUsage, "invalid route destination %q (want CIDR or default)", rest[1])
@@ -239,5 +239,5 @@ func routeCmd(rest []string) error {
 		}
 		return util.RunTool("ip", append([]string{"route", verb}, rest[1:]...)...)
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto network route <ls|add|rm>")
+	return errs.Fail(errs.ExitUsage, cli.UsageNetworkRouteCa10)
 }

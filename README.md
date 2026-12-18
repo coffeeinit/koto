@@ -56,7 +56,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ## Install
 
-**Requirements:** Linux with KVM (`/dev/kvm`), Firecracker and its `jailer`, a `vmlinux` kernel, and `squashfs-tools` / `e2fsprogs` for image packing. Run `koto doctor` to verify all of it.
+**Requirements:** Linux with KVM (`/dev/kvm`), Firecracker and its `jailer`, a `vmlinux` kernel, and `squashfs-tools` / `e2fsprogs` for image packing. Run `koto doctor` to verify all of it. Full guide: [docs/INSTALL.md](docs/INSTALL.md) (requirements, release tarball, state layout, Docker mapping).
 
 ```bash
 git clone https://github.com/coffeeinit/koto.git

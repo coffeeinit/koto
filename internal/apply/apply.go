@@ -57,12 +57,12 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
 	fs.Bool("dry-run", &dryRun)
-	args, err := fs.Parse(rest, "usage: koto apply [-f FILE] [--dry-run]")
+	args, err := fs.Parse(rest, cli.UsageApply)
 	if err != nil {
 		return err
 	}
 	if len(args) > 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto apply [-f FILE] [--dry-run]")
+		return errs.Fail(errs.ExitUsage, cli.UsageApply)
 	}
 	file, err = resolveManifestFile(file)
 	if err != nil {
@@ -452,12 +452,12 @@ func DiffCmd(rest []string, c vm.Cmds) error {
 	var file string
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
-	args, err := fs.Parse(rest, "usage: koto diff [-f FILE]")
+	args, err := fs.Parse(rest, cli.UsageDiff51Bf)
 	if err != nil {
 		return err
 	}
 	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto diff [-f FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageDiff51Bf)
 	}
 	if file == "" {
 		for _, cand := range []string{"koto.yml", "koto.yaml"} {
@@ -531,12 +531,12 @@ func DeleteCmd(rest []string, c vm.Cmds) error {
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
 	fs.Bool("force", &force)
-	args, err := fs.Parse(rest, "usage: koto delete [-f FILE] [--force]")
+	args, err := fs.Parse(rest, cli.UsageDelete)
 	if err != nil {
 		return err
 	}
 	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto delete [-f FILE] [--force]")
+		return errs.Fail(errs.ExitUsage, cli.UsageDelete)
 	}
 	file, err = resolveManifestFile(file)
 	if err != nil {
@@ -566,7 +566,7 @@ func DeleteCmd(rest []string, c vm.Cmds) error {
 // GetCmd implements koto get <vm|image|volume|network|kernel|snapshot> [NAME].
 func GetCmd(rest []string, c vm.Cmds) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto get <vm|image|volume|network|kernel|snapshot> [NAME]")
+		return errs.Fail(errs.ExitUsage, cli.UsageGet)
 	}
 	kind, args := rest[0], rest[1:]
 	switch kind {

@@ -26,7 +26,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		return ImagesCmd(args)
 	case "inspect":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image inspect IMAGE...")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageInspect)
 		}
 		var objs []any
 		for _, a := range args {
@@ -53,7 +53,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		return historyCmd(args)
 	case "diff":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image diff IMAGE-A IMAGE-B")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageDiff)
 		}
 		a, err := ResolveImage(args[0])
 		if err != nil {
@@ -69,12 +69,12 @@ func ImageGroup(rest []string, deps Deps) error {
 		var output string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
-		args, err := fs.Parse(args, "usage: koto image export IMAGE -o FILE")
+		args, err := fs.Parse(args, cli.UsageImageExport)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 || output == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto image export IMAGE -o FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageExport)
 		}
 		img, err := ResolveImage(args[0])
 		if err != nil {
@@ -83,7 +83,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		return ExportImageArchive(img, output)
 	case "import":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image import FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageImport)
 		}
 		return LoadCmd(args)
 	case "save":
@@ -96,7 +96,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		return ConvertCmd(args)
 	case "instances":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image instances IMAGE")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageInstances)
 		}
 		img, err := ResolveImage(args[0])
 		if err != nil {
@@ -114,7 +114,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		return imageLabel(verb, args)
 	case "promote", "deprecate":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageImage72F4, verb)
 		}
 		img, err := ResolveImage(args[0])
 		if err != nil {
@@ -135,12 +135,12 @@ func ImageGroup(rest []string, deps Deps) error {
 		var output string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
-		args, err := fs.Parse(args, "usage: koto image export-rootfs IMAGE -o FILE")
+		args, err := fs.Parse(args, cli.UsageImageExportRootfs)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 || output == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto image export-rootfs IMAGE -o FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageExportRootfs)
 		}
 		img, err := ResolveImage(args[0])
 		if err != nil {
@@ -153,14 +153,14 @@ func ImageGroup(rest []string, deps Deps) error {
 		return nil
 	case "rebuild":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image rebuild IMAGE")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageRebuild)
 		}
 		return errs.Fail(errs.ExitUsage, "koto image rebuild is not supported for immutable imported squashfs images")
 	case "cache":
 		if len(args) == 2 && args[0] == "clear" {
 			return errs.Fail(errs.ExitFailed, "koto image cache clear IMAGE is not built for squashfs image cache")
 		}
-		return errs.Fail(errs.ExitUsage, "usage: koto image cache clear IMAGE")
+		return errs.Fail(errs.ExitUsage, cli.UsageImageCacheClear)
 	case "-h", "--help", "help":
 		fmt.Print(cli.UsageByCmd["image"])
 		return nil
@@ -170,7 +170,7 @@ func ImageGroup(rest []string, deps Deps) error {
 
 func verifyImage(args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image verify IMAGE")
+		return errs.Fail(errs.ExitUsage, cli.UsageImageVerify)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -234,7 +234,7 @@ func pruneImages(args []string, deps Deps) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto image prune [-f]\n")
+	args, err := fs.Parse(args, cli.UsageImagePrune)
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func pruneImages(args []string, deps Deps) error {
 // TagCmd implements koto tag SRC DST.
 func TagCmd(rest []string) error {
 	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto tag SRC DST")
+		return errs.Fail(errs.ExitUsage, cli.UsageTag)
 	}
 	src, err := ResolveImage(rest[0])
 	if err != nil {
@@ -315,7 +315,7 @@ func RmiCmd(rest []string, deps Deps) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto rmi [-f] IMAGE...")
+		return errs.Fail(errs.ExitUsage, cli.UsageRmi)
 	}
 	for _, a := range args {
 		img, err := ResolveImage(a)
@@ -343,7 +343,7 @@ func RmiCmd(rest []string, deps Deps) error {
 
 func historyCmd(args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image history IMAGE")
+		return errs.Fail(errs.ExitUsage, cli.UsageImageHistory)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -362,7 +362,7 @@ func historyCmd(args []string) error {
 
 func mountImage(verb string, args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageImage72F4, verb)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -389,7 +389,7 @@ func mountImage(verb string, args []string) error {
 
 func imageField(verb string, args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageImage72F4, verb)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -414,7 +414,7 @@ func imageField(verb string, args []string) error {
 
 func imageLabel(verb string, args []string) error {
 	if len(args) < 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE [KEY=VALUE]", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageImage2F27, verb)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -425,7 +425,7 @@ func imageLabel(verb string, args []string) error {
 	}
 	if verb == "unlabel" {
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto image unlabel IMAGE KEY")
+			return errs.Fail(errs.ExitUsage, cli.UsageImageUnlabel)
 		}
 		delete(img.Config.Labels, args[1])
 	} else if len(args) == 2 {
@@ -435,7 +435,7 @@ func imageLabel(verb string, args []string) error {
 		}
 		img.Config.Labels[k] = v
 	} else {
-		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE KEY=VALUE", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageImage, verb)
 	}
 	if err := SaveImage(img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -446,7 +446,7 @@ func imageLabel(verb string, args []string) error {
 
 func imageFileCmd(verb string, args []string) error {
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto image %s IMAGE PATH", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageImage8825, verb)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {

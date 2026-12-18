@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,12 +33,12 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 // PushCmd implements `koto push [REGISTRY/]REPO:TAG` purely via Koto's native OCI Distribution v2 client
 // (no docker daemon or skopeo required).
 func PushCmd(rest []string) error {
-	args, err := newFlagsFor().Parse(rest, "usage: koto push REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image (image.json + rootfs) via OCI Distribution v2 HTTP API.\n")
+	args, err := newFlagsFor().Parse(rest, cli.UsagePush774A)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto push REGISTRY/REPO:TAG")
+		return errs.Fail(errs.ExitUsage, cli.UsagePush)
 	}
 	ref, err := ResolveRegistryRef(args[0])
 	if err != nil {
@@ -94,12 +95,12 @@ func PullCmd(rest []string) error {
 	var native bool
 	fs := newFlagsFor()
 	fs.Bool("native", &native)
-	args, err := fs.Parse(rest, "usage: koto pull [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs.\n")
+	args, err := fs.Parse(rest, cli.UsagePullD412)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto pull [REGISTRY/]REPO[:TAG]")
+		return errs.Fail(errs.ExitUsage, cli.UsagePull)
 	}
 	ref, err := ResolvePullRef(args[0])
 	if err != nil {
@@ -264,12 +265,12 @@ func ConvertCmd(rest []string) error {
 	fs.Slice("strip", &opts.Strip)
 	fs.Slice("label,l", &opts.Labels)
 	fs.Bool("native", &native)
-	args, err := fs.Parse(rest, "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]\n")
+	args, err := fs.Parse(rest, cli.UsageConvert5190)
 	if err != nil {
 		return err
 	}
 	if len(args) > 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]")
+		return errs.Fail(errs.ExitUsage, cli.UsageConvert)
 	}
 	if opts.FSFormat != "" {
 		opts.FSFormat = strings.ToLower(opts.FSFormat)
@@ -334,7 +335,7 @@ func ConvertCmd(rest []string) error {
 			}
 		}
 		if ymlFile == "" || !util.FileExists(ymlFile) {
-			return errs.Fail(errs.ExitUsage, "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]")
+			return errs.Fail(errs.ExitUsage, cli.UsageConvert58A7)
 		}
 		return convertFromKotoYML(ymlFile, "", "", opts)
 	}
@@ -635,4 +636,3 @@ func applyConvertYMLMetadata(ic *ImageConfig, yi *YMLImage, y *KotoYML, cliLabel
 		}
 	}
 }
-

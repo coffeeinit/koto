@@ -206,12 +206,12 @@ func RemoveFirewall(n *Network) error {
 // FirewallCmd implements koto network firewall ls|add|rm.
 func FirewallCmd(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network firewall <ls|add|rm> NETWORK [RULE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkFirewall)
 	}
 	verb, args := rest[0], rest[1:]
 	if verb == "ls" {
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network firewall ls NETWORK")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkFirewallLs)
 		}
 		n, err := Load(args[0])
 		if err != nil {
@@ -238,9 +238,9 @@ func FirewallCmd(rest []string, h Hooks) error {
 	}
 	if (verb == "add" && len(args) < 2) || (verb == "rm" && len(args) != 2) {
 		if verb == "add" {
-			return errs.Fail(errs.ExitUsage, "usage: koto network firewall add NETWORK '<RULE>'")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkFirewallAdd)
 		}
-		return errs.Fail(errs.ExitUsage, "usage: koto network firewall rm NETWORK RULE-ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkFirewallRm)
 	}
 	n, err := Load(args[0])
 	if err != nil {

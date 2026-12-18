@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/util"
@@ -24,7 +25,7 @@ func PortGroup(rest []string) error {
 		return portPublish(args)
 	case "inspect":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto port inspect ID (HOST or HOST/PROTO)")
+			return errs.Fail(errs.ExitUsage, cli.UsagePortInspect)
 		}
 		v, p, _, err := findPort(args[0])
 		if err != nil {
@@ -36,7 +37,7 @@ func PortGroup(rest []string) error {
 		return portUpdate(args)
 	case "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto port rm ID")
+			return errs.Fail(errs.ExitUsage, cli.UsagePortRm)
 		}
 		v, p, index, err := findPort(args[0])
 		if err != nil {
@@ -60,14 +61,14 @@ func PortGroup(rest []string) error {
 // PortForward implements koto port-forward VM HOST:GUEST, a shortcut for publish.
 func PortForward(rest []string) error {
 	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto port-forward VM HOST:GUEST")
+		return errs.Fail(errs.ExitUsage, cli.UsagePortForward)
 	}
 	return PortGroup(append([]string{"publish"}, rest...))
 }
 
 func portPublish(args []string) error {
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto port publish VM HOST:GUEST")
+		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
 	}
 	v, err := Load(args[0])
 	if err != nil {
@@ -108,7 +109,7 @@ func portPublish(args []string) error {
 
 func portUpdate(args []string) error {
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto port update ID HOST:GUEST[/PROTO]")
+		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
 	}
 	v, _, index, err := findPort(args[0])
 	if err != nil {

@@ -20,7 +20,7 @@ import (
 // Group implements koto system <verb>.
 func Group(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto system <info|status|start|stop|restart|logs|prune|df>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSystem)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -30,7 +30,7 @@ func Group(rest []string) error {
 		return prune(args)
 	case "start":
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto system start")
+			return errs.Fail(errs.ExitUsage, cli.UsageSystemStart)
 		}
 		names := vm.RestartableNames()
 		if len(names) == 0 {
@@ -68,7 +68,7 @@ func df(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto system df\n")
+	args, err := fs.Parse(args, cli.UsageSystemDf)
 	if err != nil {
 		return err
 	}
@@ -101,7 +101,7 @@ func prune(args []string) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto system prune [-f]\n")
+	args, err := fs.Parse(args, cli.UsageSystemPrune)
 	if err != nil {
 		return err
 	}
@@ -156,12 +156,12 @@ func logs(args []string) error {
 		var output string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
-		restArgs, err := fs.Parse(args[1:], "usage: koto system logs export -o FILE")
+		restArgs, err := fs.Parse(args[1:], cli.UsageSystemLogsExport)
 		if err != nil {
 			return err
 		}
 		if len(restArgs) != 0 || output == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto system logs export -o FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSystemLogsExport)
 		}
 		data, err := os.ReadFile(state.StatePath("events.log"))
 		if err != nil && !os.IsNotExist(err) {
@@ -174,7 +174,7 @@ func logs(args []string) error {
 		return nil
 	}
 	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto system logs [export -o FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSystemLogs)
 	}
 	f, err := os.Open(state.StatePath("events.log"))
 	if err != nil {

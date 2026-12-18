@@ -3,6 +3,7 @@ package guestagent
 import (
 	"bytes"
 	"encoding/base64"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,7 +33,7 @@ func CmdCP(rest []string) error {
 
 func parseArgs(rest []string) ([]string, error) {
 	if len(rest) != 2 {
-		return nil, errs.Fail(errs.ExitUsage, "usage: koto cp SRC DST (guest side is NAME:/path)")
+		return nil, errs.Fail(errs.ExitUsage, cli.UsageCp)
 	}
 	return rest, nil
 }

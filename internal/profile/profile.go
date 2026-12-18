@@ -68,7 +68,7 @@ func Group(rest []string) error {
 		return ls(args)
 	case "use":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto profile use NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageProfileUse)
 		}
 		p, err := Load(args[0])
 		if err != nil {
@@ -83,7 +83,7 @@ func Group(rest []string) error {
 		return nil
 	case "inspect":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto profile inspect NAME...")
+			return errs.Fail(errs.ExitUsage, cli.UsageProfileInspect)
 		}
 		var objs []any
 		for _, a := range args {
@@ -107,12 +107,12 @@ func create(args []string) error {
 	fs := cli.NewFlags()
 	fs.Int("cpus", &cpus)
 	fs.Str("memory", &memory)
-	args, err := fs.Parse(args, "usage: koto profile create NAME --cpus N --memory MiB\n")
+	args, err := fs.Parse(args, cli.UsageProfileCreate80B3)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || cpus < 1 || memory == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto profile create NAME --cpus N --memory MiB")
+		return errs.Fail(errs.ExitUsage, cli.UsageProfileCreate)
 	}
 	if err := util.ValidName("profile", args[0]); err != nil {
 		return err
@@ -134,7 +134,7 @@ func ls(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto profile ls\n")
+	args, err := fs.Parse(args, cli.UsageProfileLs)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func ls(args []string) error {
 // PresetGroup implements koto preset <ls|create|inspect|rm>. A preset is a profile.
 func PresetGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto preset <ls|create|inspect|rm>")
+		return errs.Fail(errs.ExitUsage, cli.UsagePreset)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -164,14 +164,14 @@ func PresetGroup(rest []string) error {
 		return Group([]string{"ls"})
 	case "create":
 		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto preset create NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsagePresetCreate)
 		}
 		return Group(append([]string{"create", args[0]}, args[1:]...))
 	case "inspect":
 		return Group(append([]string{"inspect"}, args...))
 	case "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto preset rm NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsagePresetRm)
 		}
 		p := pathOf(args[0])
 		if !util.FileExists(p) {

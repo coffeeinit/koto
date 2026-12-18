@@ -2,6 +2,7 @@ package guestagent
 
 import (
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/util"
@@ -11,10 +12,10 @@ import (
 // AgentGroup implements koto agent install|status|restart|logs VM.
 func AgentGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto agent <install|status|restart|logs> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageAgent4622)
 	}
 	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto agent %s VM", rest[0])
+		return errs.Fail(errs.ExitUsage, cli.UsageAgent, rest[0])
 	}
 	v, err := vm.Load(rest[1])
 	if err != nil {

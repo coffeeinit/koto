@@ -89,7 +89,7 @@ func CmdExec(rest []string) error {
 		return err
 	}
 	if len(args) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...")
+		return errs.Fail(errs.ExitUsage, cli.UsageExec)
 	}
 	v, err := vm.Load(args[0])
 	if err != nil {
@@ -100,7 +100,7 @@ func CmdExec(rest []string) error {
 		command = command[1:]
 	}
 	if len(command) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...")
+		return errs.Fail(errs.ExitUsage, cli.UsageExec)
 	}
 	code, err := Exec(v, command, envs, workdir)
 	if err != nil {
@@ -119,7 +119,7 @@ func CmdHealth(rest []string) error {
 		rest = rest[1:]
 	}
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm health NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmHealth)
 	}
 	v, err := vm.Load(rest[0])
 	if err != nil {

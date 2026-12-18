@@ -58,7 +58,7 @@ func RmCmd(rest []string, c Cmds) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto rm [-f] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageRm)
 	}
 	for _, name := range args {
 		v, err := Load(name)
@@ -96,7 +96,7 @@ func RenameCmd(rest []string) error {
 		return err
 	}
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto rename OLD NEW")
+		return errs.Fail(errs.ExitUsage, cli.UsageRename)
 	}
 	old, newName := args[0], args[1]
 	v, err := Load(old)
@@ -138,7 +138,7 @@ func InspectCmd(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto inspect [-f FORMAT] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageInspect)
 	}
 	var objs []any
 	for _, name := range args {

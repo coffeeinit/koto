@@ -154,7 +154,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 	if imageArg == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto %s [flags] IMAGE [COMMAND...]", map[bool]string{true: "run", false: "create"}[start])
+		return errs.Fail(errs.ExitUsage, cli.UsageRoot8855, map[bool]string{true: "run", false: "create"}[start])
 	}
 
 	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).

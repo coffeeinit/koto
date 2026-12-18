@@ -4,6 +4,7 @@ package misc
 
 import (
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 
 	"github.com/coffeeinit/koto/internal/config"
@@ -19,7 +20,7 @@ func InitCmd(rest []string) error {
 	for _, arg := range rest {
 		switch arg {
 		case "-h", "--help":
-			return errs.Fail(errs.ExitUsage, "usage: koto init [--simple|--full|--compose]")
+			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		case "--simple":
 			mode = "simple"
 		case "--full":
@@ -27,7 +28,7 @@ func InitCmd(rest []string) error {
 		case "--compose":
 			mode = "compose"
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto init [--simple|--full|--compose]")
+			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		}
 	}
 	path := "koto.yml"
@@ -138,7 +139,7 @@ func CompletionCmd(rest []string) error {
 	if len(rest) == 1 {
 		shell = rest[0]
 	} else if len(rest) > 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
+		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
 	const cmds = "run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
@@ -189,7 +190,7 @@ compdef _koto koto
 			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
 		}
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
+		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
 	return nil
 }
@@ -214,7 +215,7 @@ func LoginCmd(rest []string) error {
 	case 1:
 		registry = rest[0]
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto login [REGISTRY]")
+		return errs.Fail(errs.ExitUsage, cli.UsageLogin)
 	}
 	if registry == "" {
 		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add, or run koto login REGISTRY")

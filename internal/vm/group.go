@@ -66,7 +66,7 @@ func VMGroup(rest []string, c Cmds) error {
 		}
 		if len(args) > 0 && args[0] == "flush" {
 			if len(args) != 2 {
-				return errs.Fail(errs.ExitUsage, "usage: koto vm metrics flush NAME")
+				return errs.Fail(errs.ExitUsage, cli.UsageVmMetricsFlush)
 			}
 			return ActionCmd([]string{args[1], "FlushMetrics"})
 		}
@@ -88,7 +88,7 @@ func VMGroup(rest []string, c Cmds) error {
 		return AttachCmd(args)
 	case "debug":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm debug NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDebug)
 		}
 		return c.Exec(append([]string{args[0], "/bin/sh"}, args[1:]...))
 	case "commit":
@@ -228,11 +228,11 @@ func createEmpty(name string) error {
 // EnvCmd implements koto vm env ls|set|unset NAME.
 func EnvCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm env <ls|set|unset> NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmEnv3Dd9)
 	}
 	verb, args := rest[0], rest[1:]
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm env %s NAME", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmEnv, verb)
 	}
 	v, err := Load(args[0])
 	if err != nil {
@@ -245,7 +245,7 @@ func EnvCmd(rest []string) error {
 		}
 	case "set":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm env set NAME KEY=VALUE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmEnvSet)
 		}
 		k, val, ok := cutEq(args[1])
 		if !ok {
@@ -255,7 +255,7 @@ func EnvCmd(rest []string) error {
 		return saveOrFail(v)
 	case "unset":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm env unset NAME KEY")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmEnvUnset)
 		}
 		v.Env = util.RemoveEnvPrefix(v.Env, args[1]+"=")
 		return saveOrFail(v)
@@ -268,7 +268,7 @@ func EnvCmd(rest []string) error {
 // MetadataCmd implements koto vm label|unlabel|annotate NAME [KEY=VALUE].
 func MetadataCmd(verb string, rest []string) error {
 	if len(rest) < 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm %s NAME [KEY=VALUE]", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVm4Bc2, verb)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -276,12 +276,12 @@ func MetadataCmd(verb string, rest []string) error {
 	}
 	if verb == "unlabel" {
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm unlabel NAME KEY")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmUnlabel)
 		}
 		delete(v.Labels, rest[1])
 	} else {
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm %s NAME KEY=VALUE", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageVm, verb)
 		}
 		k, val, ok := cutEq(rest[1])
 		if !ok {
@@ -309,7 +309,7 @@ func MetadataCmd(verb string, rest []string) error {
 // LockCmd implements koto vm protect|unprotect|lock|unlock NAME.
 func LockCmd(verb string, rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm %s NAME", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVm488D, verb)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -335,7 +335,7 @@ func LockCmd(verb string, rest []string) error {
 // RestartPolicyCmd implements koto vm restart-policy set NAME POLICY.
 func RestartPolicyCmd(rest []string) error {
 	if len(rest) != 3 || rest[0] != "set" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm restart-policy set NAME POLICY")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmRestartPolicySet)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -355,7 +355,7 @@ func RestartPolicyCmd(rest []string) error {
 // HealthCheckCmd implements koto vm health-check set NAME COMMAND.
 func HealthCheckCmd(rest []string) error {
 	if len(rest) != 3 || rest[0] != "set" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm health-check set NAME COMMAND")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmHealthCheckSet)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -373,7 +373,7 @@ func HealthCheckCmd(rest []string) error {
 // shutdown stops the VM, halt kills it, and reboot restarts it.
 func PowerCmd(verb string, rest []string, c Cmds) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm %s NAME", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVm488D, verb)
 	}
 	switch verb {
 	case "shutdown":
@@ -388,12 +388,12 @@ func PowerCmd(verb string, rest []string, c Cmds) error {
 // RootfsCmd implements koto vm rootfs set|inspect NAME [IMAGE].
 func RootfsCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm rootfs <set|inspect> NAME [IMAGE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmRootfs)
 	}
 	verb := rest[0]
 	if verb == "inspect" {
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm rootfs inspect NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmRootfsInspect)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -403,7 +403,7 @@ func RootfsCmd(rest []string) error {
 		return nil
 	}
 	if verb != "set" || len(rest) != 3 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm rootfs set NAME IMAGE")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmRootfsSet)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -427,7 +427,7 @@ func RootfsCmd(rest []string) error {
 // PresetCmd implements koto vm preset apply NAME PRESET.
 func PresetCmd(rest []string) error {
 	if len(rest) != 3 || rest[0] != "apply" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm preset apply NAME PRESET")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmPresetApply)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -449,7 +449,7 @@ func PresetCmd(rest []string) error {
 // Only resize is built. grow-fs needs a guest operation that is not in the agent protocol.
 func DiskCmd(rest []string) error {
 	if len(rest) < 3 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm disk <resize|grow-fs> NAME DRIVE-ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDisk)
 	}
 	verb, name, drive := rest[0], rest[1], rest[2]
 	v, err := Load(name)
@@ -460,17 +460,17 @@ func DiskCmd(rest []string) error {
 		return errs.NotBuilt("koto vm disk grow-fs", "Guest-side filesystem growth requires a guest agent operation that is not in this agent protocol.")
 	}
 	if verb != "resize" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm disk <resize|grow-fs> NAME DRIVE-ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDisk)
 	}
 	var size string
 	fs := cli.NewFlags()
 	fs.Str("size", &size)
-	args, err := fs.Parse(rest[3:], "usage: koto vm disk resize NAME DRIVE-ID --size SIZE")
+	args, err := fs.Parse(rest[3:], cli.UsageVmDiskResize)
 	if err != nil {
 		return err
 	}
 	if len(args) != 0 || size == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm disk resize NAME DRIVE-ID --size SIZE")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDiskResize)
 	}
 	for i, m := range v.Mounts {
 		if drive == m.Volume || drive == strconv.Itoa(i+1) {
@@ -486,7 +486,7 @@ func DiskCmd(rest []string) error {
 // DeviceCmd implements koto vm device ls NAME.
 func DeviceCmd(rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm device ls NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDeviceLs)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -502,12 +502,12 @@ func DeviceCmd(rest []string) error {
 // NetworkRouteCmd implements koto vm network ls|add|remove.
 func NetworkRouteCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network <ls|add|remove>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetwork)
 	}
 	switch rest[0] {
 	case "ls", "list":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm network ls NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkLs)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -519,28 +519,28 @@ func NetworkRouteCmd(rest []string) error {
 		return nil
 	case "add":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm network add NAME NETWORK")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkAdd)
 		}
 		return networkGroup([]string{"connect", rest[2], rest[1]})
 	case "remove":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm network remove NAME NETWORK")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkRemove)
 		}
 		return networkGroup([]string{"disconnect", rest[2], rest[1]})
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network <ls|add|remove>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetwork)
 	}
 }
 
 // VolumeRouteCmd implements koto vm volume ls|add|remove.
 func VolumeRouteCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm volume <ls|add|remove>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmVolume)
 	}
 	switch rest[0] {
 	case "ls", "list":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm volume ls NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVolumeLs)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -552,7 +552,7 @@ func VolumeRouteCmd(rest []string) error {
 		return nil
 	case "add":
 		if len(rest) != 3 && len(rest) != 4 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm volume add NAME VOLUME --mount PATH")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVolumeAdd)
 		}
 		args := append([]string{rest[2], rest[1]}, rest[3:]...)
 		if len(args) == 2 {
@@ -561,11 +561,11 @@ func VolumeRouteCmd(rest []string) error {
 		return volumeGroup(append([]string{"attach"}, args...))
 	case "remove":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm volume remove NAME VOLUME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVolumeRemove)
 		}
 		return volumeGroup([]string{"detach", rest[2], rest[1]})
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm volume <ls|add|remove>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmVolume)
 	}
 }
 
@@ -575,13 +575,13 @@ func DriveCmd(rest []string) error {
 		return DiskCmd(rest)
 	}
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm drive <ls|inspect|attach|detach|update|rate-limit|rate-limit-rm>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDriveCbba)
 	}
 	verb := rest[0]
 	switch verb {
 	case "ls", "list":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive ls NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveLs)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -598,7 +598,7 @@ func DriveCmd(rest []string) error {
 		return nil
 	case "attach":
 		if len(rest) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM --id ID --path FILE [--mount /PATH] [--io-engine Sync|Async] [--cache Unsafe|Writeback] [--num-queues N] [--blk-size N] [--discard] [--image-format Raw|Vmdk] [--dmb-size-mib N]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveAttach)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -622,7 +622,7 @@ func DriveCmd(rest []string) error {
 		var isRoot bool
 		fs.Bool("root", &isRoot)
 		fs.Bool("discard", &discard)
-		args, err := fs.Parse(rest[2:], "usage: koto vm drive attach VM --id ID --path FILE [flags]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmDriveAttach85Fb)
 		if err != nil {
 			return err
 		}
@@ -631,7 +631,7 @@ func DriveCmd(rest []string) error {
 			args = nil
 		}
 		if len(args) != 0 || id == "" || pathOnHost == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM <DRIVE-ID PATH|--id ID --path FILE> [flags]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveAttachA0C0)
 		}
 		for _, m := range v.Mounts {
 			if m.DriveID == id {
@@ -660,12 +660,12 @@ func DriveCmd(rest []string) error {
 		var force bool
 		fs := cli.NewFlags()
 		fs.Bool("f,force", &force)
-		args, err := fs.Parse(rest[1:], "usage: koto vm drive detach VM DRIVE-ID [--force]")
+		args, err := fs.Parse(rest[1:], cli.UsageVmDriveDetach)
 		if err != nil {
 			return err
 		}
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive detach VM DRIVE-ID [--force]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveDetach)
 		}
 		v, err := Load(args[0])
 		if err != nil {
@@ -690,7 +690,7 @@ func DriveCmd(rest []string) error {
 		return nil
 	case "inspect":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive inspect VM DRIVE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveInspect)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -704,17 +704,17 @@ func DriveCmd(rest []string) error {
 		return errs.NotFound("drive", rest[2])
 	case "update":
 		if len(rest) < 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive update VM DRIVE-ID --path FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveUpdate)
 		}
 		var pathOnHost string
 		fs := cli.NewFlags()
 		fs.Str("path", &pathOnHost)
-		args, err := fs.Parse(rest[3:], "usage: koto vm drive update VM DRIVE-ID --path FILE")
+		args, err := fs.Parse(rest[3:], cli.UsageVmDriveUpdate)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || pathOnHost == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive update VM DRIVE-ID --path FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveUpdate)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -738,17 +738,17 @@ func DriveCmd(rest []string) error {
 			return errs.NotFound("drive", rest[2])
 		}
 		if len(rest) < 4 || rest[1] != "set" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitSet)
 		}
 		var bwStr string
 		fs := cli.NewFlags()
 		fs.Str("bw-bytes", &bwStr)
-		args, err := fs.Parse(rest[2:], "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+		args, err := fs.Parse(rest[2:], cli.UsageVmDriveRateLimitSet)
 		if err != nil {
 			return err
 		}
 		if len(args) != 2 || bwStr == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitSet)
 		}
 		v, err := Load(args[0])
 		if err != nil {
@@ -764,7 +764,7 @@ func DriveCmd(rest []string) error {
 		})
 	case "rate-limit-rm":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit-rm VM DRIVE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveRateLimitRm)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -779,7 +779,7 @@ func DriveCmd(rest []string) error {
 		})
 	case "set-root":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive set-root VM DRIVE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveSetRoot)
 		}
 		v, err := Load(rest[1])
 		if err != nil {
@@ -806,7 +806,7 @@ func DriveCmd(rest []string) error {
 			sub = sub[1:]
 		}
 		if len(sub) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive %s [set] VM DRIVE-ID VALUE", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDrive, verb)
 		}
 		v, err := Load(sub[0])
 		if err != nil {
@@ -837,7 +837,7 @@ func DriveCmd(rest []string) error {
 				val = p
 			}
 			if val == "" {
-				return errs.Fail(errs.ExitUsage, "usage: koto vm drive path set VM DRIVE-ID PATH")
+				return errs.Fail(errs.ExitUsage, cli.UsageVmDrivePathSet)
 			}
 			v.Mounts[idx].PathOnHost = val
 			if v.State == "running" || v.State == "paused" {
@@ -902,7 +902,7 @@ func DriveCmd(rest []string) error {
 		return nil
 	case "topology":
 		if len(rest) < 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive topology [set] VM DRIVE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveTopology)
 		}
 		sub := rest[1:]
 		if sub[0] == "set" {
@@ -928,7 +928,7 @@ func argsZeroOr(s string) string { return s }
 // IPPortsCmd implements koto vm ip NAME and koto vm ports NAME.
 func IPPortsCmd(verb string, rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm %s NAME", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVm488D, verb)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -947,7 +947,7 @@ func IPPortsCmd(verb string, rest []string) error {
 // KernelCmd implements koto vm kernel set NAME KERNEL and koto vm kernel inspect NAME.
 func KernelCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm kernel <set|inspect> NAME [KERNEL]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmKernel)
 	}
 	verb, name := rest[0], rest[1]
 	v, err := Load(name)
@@ -972,13 +972,13 @@ func KernelCmd(rest []string) error {
 		util.Outf("%s", v.Kernel)
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto vm kernel set NAME KERNEL")
+	return errs.Fail(errs.ExitUsage, cli.UsageVmKernelSet)
 }
 
 // BootArgsCmd implements koto vm boot-args set NAME ARGS.
 func BootArgsCmd(rest []string) error {
 	if len(rest) != 3 || rest[0] != "set" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm boot-args set NAME ARGS")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmBootArgsSet)
 	}
 	v, err := Load(rest[1])
 	if err != nil {

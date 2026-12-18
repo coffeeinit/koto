@@ -205,7 +205,7 @@ func BuildSeccompArgs(vmDir, mode, customFilterPath string) ([]string, string, e
 // Group implements koto security <check|profile>.
 func Group(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto security <check|profile>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurity)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -224,7 +224,7 @@ func Group(rest []string, h Hooks) error {
 
 func profileCmd(args []string) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto security profile <list|show|validate|export> [NAME|FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfile)
 	}
 	sub := args[0]
 	profiles := BuiltinProfiles()
@@ -237,7 +237,7 @@ func profileCmd(args []string) error {
 		return nil
 	case "show":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile show <advanced|basic|off>")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileShow)
 		}
 		p, ok := profiles[args[1]]
 		if !ok {
@@ -246,7 +246,7 @@ func profileCmd(args []string) error {
 		return cli.InspectObjects([]any{p}, "")
 	case "validate":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile validate FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileValidate)
 		}
 		if err := ValidateFilterFile(args[1]); err != nil {
 			return err
@@ -257,12 +257,12 @@ func profileCmd(args []string) error {
 		var out string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &out)
-		rem, err := fs.Parse(args[1:], "usage: koto security profile export <advanced|basic> [-o FILE]")
+		rem, err := fs.Parse(args[1:], cli.UsageSecurityProfileExport)
 		if err != nil {
 			return err
 		}
 		if len(rem) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile export <advanced|basic> [-o FILE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileExport)
 		}
 		p, ok := profiles[rem[0]]
 		if !ok || p.Filter == nil {
@@ -277,7 +277,7 @@ func profileCmd(args []string) error {
 		util.Outf("%s", out)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto security profile <list|show|validate|export>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfile55E1)
 	}
 }
 

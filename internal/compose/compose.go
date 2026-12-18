@@ -42,7 +42,7 @@ func Group(rest []string, c vm.Cmds) error {
 	}
 	if verb == "exec" {
 		if len(args) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto compose exec SERVICE COMMAND...")
+			return errs.Fail(errs.ExitUsage, cli.UsageComposeExec)
 		}
 	} else if len(args) > 0 {
 		return errs.Fail(errs.ExitUsage, "compose %s takes no positional arguments", verb)
@@ -287,12 +287,12 @@ func DiffCmd(rest []string, c vm.Cmds) error {
 	var file string
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
-	args, err := fs.Parse(rest, "usage: koto diff -f FILE")
+	args, err := fs.Parse(rest, cli.UsageDiff)
 	if err != nil {
 		return err
 	}
 	if len(args) != 0 || file == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto diff -f FILE")
+		return errs.Fail(errs.ExitUsage, cli.UsageDiff)
 	}
 	return Group([]string{"config", "-f", file}, c)
 }

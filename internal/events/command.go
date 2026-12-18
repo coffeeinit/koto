@@ -28,7 +28,7 @@ func CommandAt(path string, rest []string) error {
 	if len(args) == 1 {
 		objectFilter = args[0] // spec §6: vm events NAME
 	} else if len(args) > 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto events [NAME]")
+		return errs.Fail(errs.ExitUsage, cli.UsageEvents)
 	}
 	data, _ := os.ReadFile(path)
 	rows := parseRows(data)

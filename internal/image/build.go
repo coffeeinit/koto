@@ -15,7 +15,7 @@ import (
 func BuildGroup(rest []string) error {
 	if len(rest) > 0 && rest[0] == "cache" {
 		if len(rest) == 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto build cache <ls|prune>")
+			return errs.Fail(errs.ExitUsage, cli.UsageBuildCache)
 		}
 		switch rest[1] {
 		case "ls":
@@ -38,7 +38,7 @@ func BuildGroup(rest []string) error {
 			util.Outf("removed %d build cache entries", count)
 			return nil
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto build cache <ls|prune>")
+			return errs.Fail(errs.ExitUsage, cli.UsageBuildCache)
 		}
 	}
 	return Build(rest)

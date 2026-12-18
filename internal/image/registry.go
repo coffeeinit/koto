@@ -36,7 +36,7 @@ func saveRegistries(m map[string]RegistryEntry) error {
 // RegistryGroup implements koto registry <ls|add|inspect|login|logout|rm|search>.
 func RegistryGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry <ls|add|inspect|login|logout|rm|search>")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistry3905)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -60,7 +60,7 @@ func RegistryGroup(rest []string) error {
 		return nil
 	case "add":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry add NAME URL")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryAdd)
 		}
 		regs := loadRegistries()
 		regs[args[0]] = RegistryEntry{Name: args[0], URL: args[1]}
@@ -76,7 +76,7 @@ func RegistryGroup(rest []string) error {
 		return nil
 	case "inspect":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry inspect NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryInspect)
 		}
 		regs := loadRegistries()
 		cfg := config.LoadHostConfig()
@@ -93,12 +93,12 @@ func RegistryGroup(rest []string) error {
 		return cli.InspectObjects(objs, "")
 	case "login":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryLoginB197)
 		}
 		return TokenLogin(args)
 	case "logout", "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry %s NAME", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistry, verb)
 		}
 		t := state.LoadTokens()
 		regs := loadRegistries()
@@ -116,7 +116,7 @@ func RegistryGroup(rest []string) error {
 		return nil
 	case "search":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry search TERM")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistrySearch)
 		}
 		return searchCatalog(args[0])
 	default:
@@ -176,12 +176,12 @@ func TokenLogin(rest []string) error {
 	var username string
 	fs := cli.NewFlags()
 	fs.Str("username,u", &username)
-	args, err := fs.Parse(rest, "usage: koto registry login NAME [--username USER]")
+	args, err := fs.Parse(rest, cli.UsageRegistryLogin)
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistryLoginB197)
 	}
 	tokens := state.LoadTokens()
 	switch args[0] {
@@ -197,7 +197,7 @@ func TokenLogin(rest []string) error {
 		return nil
 	case "rm":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto token rm REGISTRY")
+			return errs.Fail(errs.ExitUsage, cli.UsageTokenRm)
 		}
 		delete(tokens, args[1])
 		if err := state.SaveTokens(tokens); err != nil {
@@ -207,7 +207,7 @@ func TokenLogin(rest []string) error {
 		return nil
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME [--username USER]")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistryLogin)
 	}
 	registryKey := resolveRegistryTokenKey(args[0], loadRegistries())
 	fmt.Fprint(os.Stderr, "Token: ")

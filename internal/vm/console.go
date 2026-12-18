@@ -40,7 +40,7 @@ func LogsCmd(rest []string) error {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto logs [-f] [-t] [--tail N] NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageLogs)
 	}
 	name := args[0]
 	if _, err := Load(name); err != nil {
@@ -103,7 +103,7 @@ func LogsCmd(rest []string) error {
 // AttachCmd implements koto attach NAME. It follows the console log.
 func AttachCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto attach NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageAttach)
 	}
 	return LogsCmd(append([]string{"-f"}, rest...))
 }
