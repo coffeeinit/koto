@@ -14,7 +14,6 @@ import (
 // config drive, start the vsock agent, run the workload, and power off.
 func RunInit() int {
 	mountBase()
-	makeDevLinks()
 	cfg := readConfig()
 
 	if cfg.RootfsFormat != "ext4" {
@@ -27,11 +26,16 @@ func RunInit() int {
 				return 125
 			}
 			// Overlay unavailable (kernel without overlayfs): tmpfs
-			// mounts below still give writable /tmp /run /var/log /var/tmp.
+			// mounts below still give writable /tmp /run /var/log
+			// /var/tmp /var/cache with image skeletons preserved.
 			guestLogf("writable overlay unavailable (%v); continuing with tmpfs writable paths", err)
 		}
 	}
 
+	// After the overlay pivot (or fallback): fresh writable tmpfs
+	// paths preserving image dir skeletons (nginx log/cache dirs).
+	mountWritableTmpfs()
+	makeDevLinks()
 	copyEtc()
 	applyHostname(cfg)
 	writeResolv(cfg)
@@ -165,7 +169,8 @@ func mountGuestMounts(cfg agentproto.GuestConfig) error {
 				opts += fmt.Sprintf(",size=%d", m.SizeBytes)
 			}
 
-			err = syscall.Mount("tmpfs", path, "tmpfs", 0, opts)
+			// Preserve image dirs under the tmpfs (nginx etc).
+			err = mountTmpfsWithSkeleton(path, opts)
 		} else {
 			fstype := m.FSType
 			if fstype == "" {

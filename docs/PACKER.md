@@ -27,16 +27,18 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   `koto build --plan packer-plan.json [CONTEXT]`
   (`--format ext4|squashfs` direct packing via existing conversion).
 - Dockerfile builds are unsupported (error suggests koto.yml/packer).
-- Exec steps run in builder rootfs: provider base image from koto's
-  own store (`koto pull node:22-alpine` / `php:8.3-cli-alpine` /
-  `python:3.12-alpine`) or `KOTO_BUILDER_ROOTFS`, via labelled chroot
-  backend (root required) where builder microVM unavailable.
+- Exec steps run in builder rootfs: provider base image
+  (`node:22-alpine` / `php:8.3-cli-alpine` / `python:3.12-alpine`)
+  auto-pulled with progress on first use and cached in koto's own
+  store (no manual `koto pull` needed), or `KOTO_BUILDER_ROOTFS`,
+  via labelled chroot backend (root required) where builder
+  microVM unavailable. The build only fails if the auto-pull fails.
 
 ## Safety rule
 
 Exec commands are **never run on the host**. A plan needing exec or a
-base image runs in builder rootfs/microVM, else
-fails asking for builder base image. Native = copy/file plans only.
+base image runs in builder rootfs/microVM; a missing builder base is
+auto-pulled first. Native = copy/file plans only.
 
 ## Roadmap / next after MVP
 

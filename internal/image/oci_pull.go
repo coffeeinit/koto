@@ -530,6 +530,19 @@ func extractBlobFile(path, rootfs string) error {
 	return extractOCITar(rdr, rootfs)
 }
 
+// tarPerm converts a tar header mode to a plain permission mask.
+// Header modes may carry unix file-type bits (0o41777 for a sticky
+// dir), setuid/setgid/sticky bits (0o1777), or Go FileMode type bits
+// (os.ModeSticky); os.Root.MkdirAll/OpenFile reject anything beyond
+// 0o777 with "unsupported file mode". Perm() strips all of it;
+// applyTarMeta's chmod restores setuid/setgid/sticky afterwards.
+func tarPerm(mode int64) os.FileMode {
+	if p := os.FileMode(mode).Perm(); p != 0 {
+		return p
+	}
+	return 0o755
+}
+
 func extractOCITar(r io.Reader, rootfs string) error {
 	root, err := os.OpenRoot(rootfs)
 	if err != nil {
@@ -607,15 +620,12 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			// os.Root.MkdirAll rejects setuid/setgid/sticky bits
-			// ("unsupported file mode", e.g. tmp/ 0o1777 in alpine);
-			// applyTarMeta's chmod restores them afterwards.
-			dirMode := os.FileMode(hdr.Mode) & 0o777
-			if dirMode == 0 {
-				dirMode = 0o755
-			}
-			if err := root.MkdirAll(rel, dirMode); err != nil {
-				return fmt.Errorf("create OCI directory %s: %w", rel, err)
+			if err := root.MkdirAll(rel, tarPerm(hdr.Mode)); err != nil {
+				// Belt and braces: never let a mode quirk break a
+				// pull (alpine tmp/ 0o1777); chmod restores bits.
+				if err2 := root.MkdirAll(rel, 0o755); err2 != nil {
+					return fmt.Errorf("create OCI directory %s (mode %#o): %w", rel, hdr.Mode, err)
+				}
 			}
 			applyTarMeta(root, rel, hdr)
 
@@ -664,7 +674,7 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			f, err := root.OpenFile(
 				rel,
 				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-				os.FileMode(hdr.Mode)&0o777,
+				tarPerm(hdr.Mode),
 			)
 			if err != nil {
 				return fmt.Errorf("write OCI file %s: %w", rel, err)

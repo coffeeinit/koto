@@ -5,23 +5,123 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 )
 
-// mountBase mounts proc, sys, dev, run and tmp. The rootfs is read-only.
+// mountBase mounts proc, sys, dev and a tmpfs /run (overlay upper and
+// config drive live there). Writable tmpfs paths are mounted later by
+// mountWritableTmpfs, after the overlay pivot, so their directory
+// skeleton can be read from the image itself.
 func mountBase() {
 	_ = syscall.Mount("proc", "/proc", "proc", 0, "")
 	_ = syscall.Mount("sysfs", "/sys", "sysfs", 0, "")
 	_ = syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, "")
 	_ = syscall.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755,size=67108864")
-	_ = syscall.Mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777,size=268435456")
-	for _, d := range []struct{ path, opts string }{
-		{"/var/log", "mode=0755,size=67108864"},
-		{"/var/tmp", "mode=1777,size=134217728"},
-	} {
-		_ = os.MkdirAll(d.path, 0o755)
-		_ = syscall.Mount("tmpfs", d.path, "tmpfs", 0, d.opts)
+}
+
+// writableTmpfs are the paths guaranteed writable on a read-only
+// squashfs root. /var/cache is where nginx & friends keep temp dirs.
+var writableTmpfs = []struct{ path, opts string }{
+	{"/run", "mode=0755,size=67108864"},
+	{"/tmp", "mode=1777,size=268435456"},
+	{"/var/log", "mode=0755,size=67108864"},
+	{"/var/tmp", "mode=1777,size=134217728"},
+	{"/var/cache", "mode=0755,size=134217728"},
+}
+
+// mountWritableTmpfs mounts tmpfs over each writable path, preserving
+// the image's directory skeleton underneath (e.g. /var/log/nginx with
+// its access.log -> /dev/stdout symlink, /var/cache/nginx). Without
+// this, tmpfs hides those dirs and apps fail on read-only/missing
+// paths even though the image shipped them.
+func mountWritableTmpfs() {
+	for _, d := range writableTmpfs {
+		if err := mountTmpfsWithSkeleton(d.path, d.opts); err != nil {
+			guestLogf("tmpfs %s: %v", d.path, err)
+		}
 	}
+}
+
+// skeletonEntry is one directory or symlink from the image tree.
+type skeletonEntry struct {
+	rel    string
+	mode   os.FileMode
+	uid    int
+	gid    int
+	link   string // symlink target; "" for directories
+	isLink bool
+}
+
+// snapshotSkeleton records dirs and symlinks under root (not regular
+// files). Missing root yields no entries.
+func snapshotSkeleton(root string) []skeletonEntry {
+	var out []skeletonEntry
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == "." {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		e := skeletonEntry{rel: rel, mode: info.Mode().Perm()}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			e.uid, e.gid = int(st.Uid), int(st.Gid)
+		}
+		switch {
+		case d.IsDir():
+			out = append(out, e)
+		case d.Type()&os.ModeSymlink != 0:
+			if target, err := os.Readlink(p); err == nil {
+				e.isLink, e.link = true, target
+				out = append(out, e)
+			}
+		}
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].rel < out[j].rel })
+	return out
+}
+
+// restoreSkeleton recreates recorded dirs/symlinks under root.
+func restoreSkeleton(root string, entries []skeletonEntry) {
+	for _, e := range entries {
+		target := filepath.Join(root, e.rel)
+		if e.isLink {
+			_ = os.MkdirAll(filepath.Dir(target), 0o755)
+			_ = os.Remove(target)
+			_ = os.Symlink(e.link, target)
+			_ = os.Lchown(target, e.uid, e.gid)
+			continue
+		}
+		mode := e.mode
+		if mode == 0 {
+			mode = 0o755
+		}
+		if err := os.MkdirAll(target, mode); err == nil {
+			_ = os.Chmod(target, mode)
+			_ = os.Chown(target, e.uid, e.gid)
+		}
+	}
+}
+
+// mountTmpfsWithSkeleton mounts tmpfs at path and restores the image
+// skeleton that the mount would otherwise hide.
+func mountTmpfsWithSkeleton(path, opts string) error {
+	entries := snapshotSkeleton(path)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return err
+	}
+	if err := syscall.Mount("tmpfs", path, "tmpfs", 0, opts); err != nil {
+		return err
+	}
+	restoreSkeleton(path, entries)
+	return nil
 }
 
 // copyEtc copies the image /etc to a writable tmpfs and binds it over /etc.

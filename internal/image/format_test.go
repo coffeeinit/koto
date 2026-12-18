@@ -22,13 +22,13 @@ func TestFormatFlagsAndNotice(t *testing.T) {
 		t.Fatal("invalid format accepted")
 	}
 	n := FormatNotice("squashfs")
-	for _, want := range []string{"read-only", "/var/log", "--format ext4", "--writable-overlay"} {
+	for _, want := range []string{"read-only", "/var/log", "/var/cache", "--format ext4", "--writable-overlay"} {
 		if !strings.Contains(n, want) {
 			t.Fatalf("notice missing %q: %s", want, n)
 		}
 	}
 	ev := formatEvent("pull", "squashfs", "abc", 10, "done")
-	if !ev.ReadOnly || ev.Format != "squashfs" || len(ev.Writable) != 4 || ev.Warning == "" {
+	if !ev.ReadOnly || ev.Format != "squashfs" || len(ev.Writable) != 5 || ev.Warning == "" {
 		t.Fatalf("bad format event %+v", ev)
 	}
 	if ev := formatEvent("pull", "ext4", "abc", 10, "done"); ev.ReadOnly || ev.Warning != "" {
@@ -102,8 +102,11 @@ func TestExtractOCITarStickyDir(t *testing.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for _, h := range []*tar.Header{
-		{Name: "tmp/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		// Real alpine layer shape, plus mode variants seen in the
+		// wild: unix type bits (0o41777) and Go ModeSticky bits.
+		{Name: "tmp/", Typeflag: tar.TypeDir, Mode: 0o41777},
 		{Name: "var/tmp/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		{Name: "var/cache/", Typeflag: tar.TypeDir, Mode: int64(os.ModeDir | os.ModeSticky | 0o755)},
 		{Name: "root/", Typeflag: tar.TypeDir, Mode: 0o700},
 		{Name: "var/cache/nginx/", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "usr/bin/su", Typeflag: tar.TypeReg, Mode: 0o4755, Size: 2},
@@ -126,5 +129,13 @@ func TestExtractOCITarStickyDir(t *testing.T) {
 	}
 	if info.Mode()&os.ModeSticky == 0 {
 		t.Fatalf("tmp sticky bit lost: %v", info.Mode())
+	}
+	for mode, want := range map[int64]os.FileMode{
+		0o1777: 0o777, 0o41777: 0o777, 0o4755: 0o755, 0o700: 0o700,
+		int64(os.ModeSticky | 0o777): 0o777, 0: 0o755,
+	} {
+		if got := tarPerm(mode); got != want {
+			t.Fatalf("tarPerm(%#o) = %v, want %v", mode, got, want)
+		}
 	}
 }

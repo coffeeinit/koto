@@ -53,6 +53,15 @@ func TarDir(w io.Writer, srcDir string) error {
 	})
 }
 
+// tarPerm strips unix/Go file-type and setuid/setgid/sticky bits from
+// a tar header mode; os.Root rejects anything beyond 0o777.
+func tarPerm(mode int64) os.FileMode {
+	if p := os.FileMode(mode).Perm(); p != 0 {
+		return p
+	}
+	return 0o755
+}
+
 // ExtractTar safely unpacks a plain or gzip tar stream into dest.
 func ExtractTar(r io.Reader, dest string) error {
 	br := bufio.NewReader(r)
@@ -103,7 +112,7 @@ func ExtractTar(r io.Reader, dest string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(name, 0o755); err != nil {
+			if err := root.MkdirAll(name, tarPerm(hdr.Mode)); err != nil {
 				return fmt.Errorf("create directory %s: %w", name, err)
 			}
 
@@ -115,7 +124,7 @@ func ExtractTar(r io.Reader, dest string) error {
 			f, err := root.OpenFile(
 				name,
 				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-				os.FileMode(hdr.Mode)&0o777,
+				tarPerm(hdr.Mode),
 			)
 			if err != nil {
 				return fmt.Errorf("create file %s: %w", name, err)

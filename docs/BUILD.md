@@ -10,7 +10,7 @@ output (`format`, `read_only`, `writable_paths`, `warning` fields).
 | | squashfs | ext4 |
 |---|---|---|
 | Image | read-only, compressed, one shared file, deduped | writable, larger, per-VM copy-on-write clone |
-| Writable paths | `/tmp` (256MiB tmpfs), `/run` (64MiB), `/var/log` (64MiB), `/var/tmp` (128MiB), plus overlay upper layer over the whole root | whole root filesystem |
+| Writable paths | `/tmp` (256MiB tmpfs), `/run` (64MiB), `/var/log` (64MiB), `/var/tmp` (128MiB), `/var/cache` (128MiB, image dir skeletons preserved under tmpfs), plus overlay upper layer over the whole root | whole root filesystem |
 | Persistence | tmpfs/overlay writes lost on VM removal unless `--writable-overlay VOLUME` (ext4 volume holds overlay upper/work) | writes persist in VM rootfs |
 | Use when | normal services, immutable deploys, many VMs per image | app must write anywhere persistently, package installs at runtime |
 
@@ -42,8 +42,8 @@ binaries.** Detection (local dir or cloned GitHub repo):
 
 Force with `--builder auto|koto|packer`; `--plan packer-plan.json`
 accepts plan JSON. Install/build exec steps run inside a builder
-rootfs (provider base image pulled by koto itself, e.g.
-`koto pull node:22-alpine`, or `KOTO_BUILDER_ROOTFS` dir) via labelled
+rootfs (provider base image auto-pulled by koto itself on first use,
+e.g. `node:22-alpine`, cached after; or `KOTO_BUILDER_ROOTFS` dir) via labelled
 chroot backend where a builder microVM is unavailable, microVM backend
 on KVM hosts — never on the host. Resulting rootfs is packed
 **directly** to ext4/squashfs, no OCI round-trip.

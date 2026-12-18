@@ -1,7 +1,9 @@
 package image
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,16 +80,90 @@ func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 	}
 }
 
-func TestBuildPackerExecNeedsBuilderRootfs(t *testing.T) {
+// stubPullBuilderBase replaces the auto-pull with a fake registry pull.
+func stubPullBuilderBase(t *testing.T, fn func(base string, rep *progressReporter) error) {
+	t.Helper()
+	old := pullBuilderBaseImage
+	pullBuilderBaseImage = fn
+	t.Cleanup(func() { pullBuilderBaseImage = old })
+}
+
+func TestBuildPackerAutoPullsBuilderBase(t *testing.T) {
 	installMockPackTools(t, "")
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
+	// Missing base -> auto-pull attempted; only a pull failure errors.
+	var pulled []string
+	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
+		pulled = append(pulled, base)
+		return errors.New("registry unreachable")
+	})
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
 	writeFile(t, filepath.Join(dir, "index.js"), "console.log(1)")
 	err := Build([]string{"--builder", "packer", "-t", "jsapp:latest", dir})
-	if err == nil || !strings.Contains(err.Error(), "builder base") {
+	if err == nil || !strings.Contains(err.Error(), "auto-pull failed") || !strings.Contains(err.Error(), "never on the host") {
 		t.Fatalf("err = %v", err)
+	}
+	if len(pulled) != 1 || pulled[0] != "node:22-alpine" {
+		t.Fatalf("auto-pulled = %v, want [node:22-alpine]", pulled)
+	}
+}
+
+func TestResolveBuilderRootfsAutoPullSuccess(t *testing.T) {
+	installMockPackTools(t, "")
+	t.Setenv("KOTO_HOME", t.TempDir())
+	t.Setenv("KOTO_BUILDER_ROOTFS", "")
+	// Fake pull: store the base image like `koto pull` would (rootfs is a
+	// tar here; mock unsquashfs extracts it).
+	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
+		ref, err := ResolvePullRef(base)
+		if err != nil {
+			return err
+		}
+		img := &Image{Name: ref.Repo, Registry: ref.Registry, Tag: ref.Tag, RootfsFormat: "squashfs"}
+		if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
+			return err
+		}
+		tarBytes := makeRawTarBytes(t, map[string]string{"bin/node": "#!/bin/sh\n", "usr/bin/npm": "#!/bin/sh\n"})
+		if err := os.WriteFile(img.Rootfs(), tarBytes, 0o600); err != nil {
+			return err
+		}
+		return SaveImage(img)
+	})
+	var progress bytes.Buffer
+	rep := &progressReporter{w: &progress, event: "build"}
+	dst, err := resolveBuilderRootfs("js", t.TempDir(), rep)
+	if err != nil {
+		t.Fatalf("resolveBuilderRootfs: %v", err)
+	}
+	if !fileExists(filepath.Join(dst, "bin", "node")) {
+		t.Fatalf("builder rootfs missing bin/node: %s", dst)
+	}
+	if !strings.Contains(progress.String(), "pulling it now") || !strings.Contains(progress.String(), "ready") {
+		t.Fatalf("progress = %q", progress.String())
+	}
+	// Cached now: second resolve must not pull again.
+	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
+		t.Fatalf("unexpected second pull of %s", base)
+		return nil
+	})
+	if _, err := resolveBuilderRootfs("js", t.TempDir(), rep); err != nil {
+		t.Fatalf("cached resolve: %v", err)
+	}
+	// PHP/Python bases map to their toolchain images.
+	for provider, want := range map[string]string{"php": "php:8.3-cli-alpine", "python": "python:3.12-alpine"} {
+		var got string
+		stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
+			got = base
+			return errors.New("nope")
+		})
+		if _, err := resolveBuilderRootfs(provider, t.TempDir(), rep); err == nil || !strings.Contains(err.Error(), "auto-pull failed") {
+			t.Fatalf("%s err = %v", provider, err)
+		}
+		if got != want {
+			t.Fatalf("%s pulled %q, want %q", provider, got, want)
+		}
 	}
 }
 
@@ -180,12 +256,13 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
-	// packer JS provider: exec install step -> external backend if present,
-	// otherwise actionable error (never host-exec). Mock railpack present
-	// in PATH from earlier tests is not guaranteed, so accept either a
-	// built image or the actionable external-builder error.
+	// packer JS provider: exec install step -> builder base auto-pulled;
+	// stub the pull to fail (never host-exec, no network in tests).
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
-	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "builder base") {
+	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
+		return errors.New("registry unreachable")
+	})
+	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "auto-pull failed") {
 		t.Fatalf("packer js err = %v", err)
 	}
 	// plan JSON (copy/file only -> native)

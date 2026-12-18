@@ -10,7 +10,7 @@ import (
 // rootfs format: tmpfs mounts plus the overlay upper layer. Apps that
 // log to /var/log or scratch in /tmp must never hit a read-only error
 // on a squashfs image.
-var WritablePaths = []string{"/tmp", "/run", "/var/log", "/var/tmp"}
+var WritablePaths = []string{"/tmp", "/run", "/var/log", "/var/tmp", "/var/cache"}
 
 // NormalizeFormat validates an image format flag value. "" means default.
 func NormalizeFormat(s string) (string, error) {

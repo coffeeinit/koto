@@ -242,7 +242,7 @@ func IPArg(ip, gateway, mask, hostname string) string {
 }
 
 // DefaultWritableTmpfs returns tmpfs mounts guaranteeing writable
-// /tmp, /run, /var/log, /var/tmp on a read-only squashfs root,
+// /tmp, /run, /var/log, /var/tmp, /var/cache on a read-only squashfs root,
 // skipping paths the user already mounted.
 func DefaultWritableTmpfs(existing []GuestMount) []GuestMount {
 	taken := map[string]bool{}
@@ -255,6 +255,7 @@ func DefaultWritableTmpfs(existing []GuestMount) []GuestMount {
 		{Path: "/run", SizeBytes: 64 << 20, Mode: "0755"},
 		{Path: "/var/log", SizeBytes: 64 << 20, Mode: "0755"},
 		{Path: "/var/tmp", SizeBytes: 128 << 20, Mode: "1777"},
+		{Path: "/var/cache", SizeBytes: 128 << 20, Mode: "0755"},
 	} {
 		if !taken[d.Path] {
 			out = append(out, GuestMount{Device: "tmpfs", Path: d.Path, FSType: "tmpfs", SizeBytes: d.SizeBytes, Mode: d.Mode})
