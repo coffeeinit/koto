@@ -332,20 +332,51 @@ Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
   prune [-f]          Clean exited VMs, unused images and temporary data
   df                  Show disk usage
 `,
-	"info":     "usage: koto info [--json]\n",
-	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
-	"node":     "usage: koto node [detail|ls] [--json] [-o json]\n\nLocal node detail (v1 single host): hostname, CPU/memory/disk, KVM, Firecracker version, VM counts, networks, storage. Cluster registration is v1.1; role is standalone.\n",
+	"info":   "usage: koto info [--json]\n",
+	"doctor": "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
+	"node": `usage: koto node [detail|ls|metrics|logs] [--json] [-o json] [--tail N]
+
+Local node detail (v1 single host), expanded: hostname, role, OS/kernel,
+KVM, Firecracker and jailer presence/version, host RAM (total/free/
+available/used/buffers/cached/swap with percents), CPU count/load/uptime
+and /proc/stat CPU times with percents, processes, state-filesystem disk
+(total/free/available/used/inodes with percents), every network interface
+(rx/tx bytes/packets/errors/drops plus totals), per-VM state counts,
+allocated vCPU/memory, supervisor/Firecracker pid/RSS/CPU seconds, jailer,
+guest IP, published ports and metrics/log sizes with totals, bridge
+kotobr0 and tap counters, ip_forward/route_localnet, and the state-dir
+storage breakdown by subdir. Human output is grouped with all fields;
+--json is the same report with numeric values (no subset). Cluster
+registration is v1.1; role is standalone.
+
+  detail|ls          Full node detail (default)
+  metrics [--json]   Same full report as metrics (see also: koto metrics host|node)
+  logs [--tail N]    Last N console-log lines per VM, prefixed [vm] (default 50, capped at 1000 per VM)
+`,
 	"version":  "usage: koto version [--json]\n",
 	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",
 	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",
 	"port":     "usage: koto port <publish|ls|inspect|update|rm> [VM] [HOST:GUEST[/tcp|udp]]\n\nNo host ports are published unless you ask.\n",
 	"init":     "usage: koto init [--simple|--full|--compose]\n\nWrites a starter koto.yml (Simple Docker-like YAML by default, or Full koto: 1 with --full).\n",
 
-	"attach":          "usage: koto attach NAME\n\nAttach to a VM console (serial). Detach with Ctrl-] where supported.\n",
-	"console":         "usage: koto console <attach|detach|logs|inspect> NAME\n",
-	"checkpoint":      "usage: koto checkpoint <create|restore|ls> [VM|ID]\n\nVM checkpoints (Firecracker snapshots). See also: koto snapshot.\n",
-	"firecracker":     "usage: koto firecracker <version|info|start|stop|describe-snapshot|seccomp> [VM|FILE]\n\nFirecracker 1.19.0 binary/process operations.\n",
-	"metrics":         "usage: koto metrics <host|node|firecracker> [NAME|VM] [--flush]\n\nfirecracker prints the latest Firecracker metrics record from the VM metrics file ($KOTO_HOME/vms/VM/metrics.json); --flush asks Firecracker to write a fresh record first.\n",
+	"attach":      "usage: koto attach NAME\n\nAttach to a VM console (serial). Detach with Ctrl-] where supported.\n",
+	"console":     "usage: koto console <attach|detach|logs|inspect> NAME\n",
+	"checkpoint":  "usage: koto checkpoint <create|restore|ls> [VM|ID]\n\nVM checkpoints (Firecracker snapshots). See also: koto snapshot.\n",
+	"firecracker": "usage: koto firecracker <version|info|start|stop|describe-snapshot|seccomp> [VM|FILE]\n\nFirecracker 1.19.0 binary/process operations.\n",
+	"metrics": `usage: koto metrics <host|node|firecracker> [NAME|VM] [--json] [-o json] [--flush]
+
+  host [--json]          Full rich node/host report: RAM, CPU/load/uptime/times,
+                         processes, disk/inodes, interfaces, per-VM allocation and
+                         Firecracker RSS/CPU, jailer, bridge/taps, sysctls, storage
+                         breakdown. Human grouped, or --json numeric (no subset).
+  node [NAME] [--json]   Same full report for the local node. NAME is optional
+                         (the old required-NAME form still works) and is echoed
+                         as requested_node next to the local hostname.
+  firecracker VM [--flush] [--json|--raw]
+                         Latest Firecracker metrics record from the VM metrics
+                         file ($KOTO_HOME/vms/VM/metrics.json); --flush asks
+                         Firecracker to write a fresh record first.
+`,
 	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
 	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
 	"os":              "usage: koto os <pull|ls>\n\nGuest OS base image helpers.\n",
@@ -477,9 +508,12 @@ to clear it.
 	UsageManifest                       = "usage: koto manifest <inspect REF|create REF MANIFEST...>"
 	UsageLogin                          = "usage: koto login [REGISTRY]"
 	UsageLogs                           = "usage: koto logs [-f] [-t] [--tail N] NAME"
-	UsageMetrics                        = "usage: koto metrics <host|node|firecracker>"
+	UsageMetrics                        = "usage: koto metrics <host|node|firecracker> [NAME|VM] [--json] [--flush]"
+	UsageMetricsHost                    = "usage: koto metrics host [--json] [-o json]"
+	UsageNodeMetrics                    = "usage: koto node metrics [--json] [-o json]"
+	UsageNodeLogs                       = "usage: koto node logs [--tail N]"
 	UsageMetricsFirecracker             = "usage: koto metrics firecracker VM [--flush] [--json|--raw]  (all Firecracker metrics fields; --json numeric, --raw one-line record)"
-	UsageMetricsNode                    = "usage: koto metrics node NAME"
+	UsageMetricsNode                    = "usage: koto metrics node [NAME] [--json] [-o json]"
 	UsageNetwork                        = "usage: koto network "
 	UsageNetwork2272                    = "usage: koto network %s"
 	UsageNetwork528B                    = "usage: koto network %s create NAME (interface name max 15 characters)"

@@ -3,20 +3,10 @@ package host
 import (
 	"encoding/json"
 	"fmt"
-	"os"
-	"runtime"
-	"syscall"
 
 	"github.com/coffeeinit/koto/internal/cli"
-	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/image"
-	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
-	"github.com/coffeeinit/koto/internal/vm"
-	"github.com/coffeeinit/koto/internal/volume"
 )
 
 // NodeDetail is the local node report (v1: single host only).
@@ -49,83 +39,170 @@ type NodeDetail struct {
 	Images          int    `json:"images"`
 	Volumes         int    `json:"volumes"`
 	Networks        int    `json:"networks"`
+
+	// Expanded detail (additive; the fields above keep their names,
+	// types and meaning). Metrics carries the full rich report that
+	// node metrics / metrics host / metrics node print; the scalars
+	// below mirror its headline numbers at the top level.
+	KernelRelease        string         `json:"kernel_release"`
+	CollectedAt          string         `json:"collected_at"`
+	CollectedAtUnix      int64          `json:"collected_at_unix"`
+	FirecrackerPresent   bool           `json:"firecracker_present"`
+	Load1                float64        `json:"load1"`
+	Load5                float64        `json:"load5"`
+	Load15               float64        `json:"load15"`
+	UptimeSeconds        float64        `json:"uptime_seconds"`
+	MemoryFreeBytes      uint64         `json:"memory_free_bytes"`
+	MemoryAvailableBytes uint64         `json:"memory_available_bytes"`
+	MemoryUsedBytes      uint64         `json:"memory_used_bytes"`
+	MemoryUsedPercent    float64        `json:"memory_used_percent"`
+	MemoryBuffersBytes   uint64         `json:"memory_buffers_bytes"`
+	MemoryCachedBytes    uint64         `json:"memory_cached_bytes"`
+	SwapTotalBytes       uint64         `json:"swap_total_bytes"`
+	SwapFreeBytes        uint64         `json:"swap_free_bytes"`
+	SwapUsedBytes        uint64         `json:"swap_used_bytes"`
+	SwapUsedPercent      float64        `json:"swap_used_percent"`
+	DiskTotalBytes       int64          `json:"disk_total_bytes"`
+	DiskUsedBytes        int64          `json:"disk_used_bytes"`
+	DiskUsedPercent      float64        `json:"disk_used_percent"`
+	DiskInodesTotal      uint64         `json:"disk_inodes_total"`
+	DiskInodesFree       uint64         `json:"disk_inodes_free"`
+	DiskInodesUsed       uint64         `json:"disk_inodes_used"`
+	VMsCreated           int            `json:"vms_created"`
+	VMsOther             int            `json:"vms_other"`
+	AllocatedVCPUs       int            `json:"allocated_vcpus"`
+	AllocatedMemoryMiB   int            `json:"allocated_memory_mib"`
+	AllocatedMemoryBytes int64          `json:"allocated_memory_bytes"`
+	RunningVCPUs         int            `json:"running_vcpus"`
+	RunningMemoryMiB     int            `json:"running_memory_mib"`
+	JailerPresent        bool           `json:"jailer_present"`
+	JailerUsable         bool           `json:"jailer_usable"`
+	JailerPath           string         `json:"jailer_path"`
+	JailerVersion        string         `json:"jailer_version"`
+	JailedCount          int            `json:"jailed_count"`
+	JailedRunningCount   int            `json:"jailed_running_count"`
+	BridgeName           string         `json:"bridge_name"`
+	BridgePresent        bool           `json:"bridge_present"`
+	BridgeRxBytes        uint64         `json:"bridge_rx_bytes"`
+	BridgeTxBytes        uint64         `json:"bridge_tx_bytes"`
+	TapCount             int            `json:"tap_count"`
+	TapsRxBytes          uint64         `json:"taps_rx_bytes"`
+	TapsTxBytes          uint64         `json:"taps_tx_bytes"`
+	IPForward            bool           `json:"ip_forward"`
+	RouteLocalnet        bool           `json:"route_localnet"`
+	BridgeRouteLocalnet  bool           `json:"bridge_route_localnet"`
+	StorageBreakdown     []StorageEntry `json:"storage_breakdown"`
+	Metrics              NodeMetrics    `json:"metrics"`
 }
 
-// CollectNodeDetail gathers the local node report.
+// CollectNodeDetail gathers the local node report: the legacy fields
+// plus the full metrics report under Metrics (and mirrored scalars).
 func CollectNodeDetail() NodeDetail {
-	hostname, _ := os.Hostname()
-	kvmRW := false
-	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
-		f.Close()
-		kvmRW = true
-	}
-	var free int64
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(state.Home(), &st); err == nil {
-		free = int64(st.Bavail) * st.Bsize
-	}
+	m := CollectNodeMetrics("")
 	d := NodeDetail{
-		Hostname: hostname, Role: "standalone", Cluster: "none (cluster joins in v1.1)",
-		OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(),
-		MemoryBytes: HostMemTotal(), KVM: util.FileExists("/dev/kvm"), KVMReadWrite: kvmRW,
-		Firecracker: fc.Version(), FirecrackerWant: fc.TargetVersion,
-		Kernel: config.KernelPath(), KernelPresent: util.FileExists(config.KernelPath()),
-		StateDir: state.Home(), DiskFreeBytes: free,
-		StorageBytes: util.DirSize(state.Home()),
-		Images:       len(image.ListImages()), Volumes: len(volume.List()), Networks: len(network.List()),
-	}
-	if d.Firecracker == "" {
-		d.Firecracker = "not installed"
+		Hostname: m.Hostname, Role: m.Role, Cluster: m.Cluster,
+		OS: m.OS, Arch: m.Arch, CPUs: m.Host.CPUs,
+		MemoryBytes: m.Host.Memory.TotalBytes, KVM: m.KVM, KVMReadWrite: m.KVMReadWrite,
+		Firecracker: m.Firecracker, FirecrackerWant: m.FirecrackerTarget,
+		Kernel: m.Kernel, KernelPresent: m.KernelPresent,
+		StateDir: m.Storage.StateDir, DiskFreeBytes: m.Host.Disk.AvailableBytes,
+		StorageBytes: m.Storage.TotalBytes,
+		Images:       m.Images, Volumes: m.Volumes, Networks: m.Networks,
+
+		KernelRelease: m.KernelRelease, CollectedAt: m.CollectedAt, CollectedAtUnix: m.CollectedAtUnix,
+		FirecrackerPresent:   m.FirecrackerFound,
+		Load1:                m.Host.CPU.Load1,
+		Load5:                m.Host.CPU.Load5,
+		Load15:               m.Host.CPU.Load15,
+		UptimeSeconds:        m.Host.CPU.UptimeSeconds,
+		MemoryFreeBytes:      m.Host.Memory.FreeBytes,
+		MemoryAvailableBytes: m.Host.Memory.AvailableBytes,
+		MemoryUsedBytes:      m.Host.Memory.UsedBytes,
+		MemoryUsedPercent:    m.Host.Memory.UsedPercent,
+		MemoryBuffersBytes:   m.Host.Memory.BuffersBytes,
+		MemoryCachedBytes:    m.Host.Memory.CachedBytes,
+		SwapTotalBytes:       m.Host.Memory.SwapTotalBytes,
+		SwapFreeBytes:        m.Host.Memory.SwapFreeBytes,
+		SwapUsedBytes:        m.Host.Memory.SwapUsedBytes,
+		SwapUsedPercent:      m.Host.Memory.SwapUsedPercent,
+		DiskTotalBytes:       m.Host.Disk.TotalBytes,
+		DiskUsedBytes:        m.Host.Disk.UsedBytes,
+		DiskUsedPercent:      m.Host.Disk.UsedPercent,
+		DiskInodesTotal:      m.Host.Disk.InodesTotal,
+		DiskInodesFree:       m.Host.Disk.InodesFree,
+		DiskInodesUsed:       m.Host.Disk.InodesUsed,
+		VMsCreated:           m.VMs.Created,
+		VMsOther:             m.VMs.Other,
+		AllocatedVCPUs:       m.VMs.AllocatedVCPUs,
+		AllocatedMemoryMiB:   m.VMs.AllocatedMemoryMiB,
+		AllocatedMemoryBytes: m.VMs.AllocatedMemoryBytes,
+		RunningVCPUs:         m.VMs.RunningVCPUs,
+		RunningMemoryMiB:     m.VMs.RunningMemoryMiB,
+		JailerPresent:        m.Jailer.Present,
+		JailerUsable:         m.Jailer.Usable,
+		JailerPath:           m.Jailer.Path,
+		JailerVersion:        m.Jailer.Version,
+		JailedCount:          m.Jailer.JailedCount,
+		JailedRunningCount:   m.Jailer.JailedRunningCount,
+		BridgeName:           m.Network.BridgeName,
+		BridgePresent:        m.Network.Bridge.Present,
+		BridgeRxBytes:        m.Network.Bridge.RxBytes,
+		BridgeTxBytes:        m.Network.Bridge.TxBytes,
+		TapCount:             m.Network.TapCount,
+		TapsRxBytes:          m.Network.TapsTotals.RxBytes,
+		TapsTxBytes:          m.Network.TapsTotals.TxBytes,
+		IPForward:            m.Network.IPForward,
+		RouteLocalnet:        m.Network.RouteLocalnet,
+		BridgeRouteLocalnet:  m.Network.BridgeRouteLocalnet,
+		StorageBreakdown:     m.Storage.Breakdown,
+		Metrics:              m,
 	}
 	d.Memory = util.HumanSize(int64(d.MemoryBytes))
-	d.DiskFree = util.HumanSize(free)
+	d.DiskFree = util.HumanSize(d.DiskFreeBytes)
 	d.Storage = util.HumanSize(d.StorageBytes)
-	for _, v := range vm.List() {
-		d.VMsTotal++
-		switch v.State {
-		case "running":
-			d.VMsRunning++
-		case "paused":
-			d.VMsPaused++
-		default:
-			d.VMsExited++
-		}
-	}
+	d.VMsTotal = m.VMs.Total
+	d.VMsRunning = m.VMs.Running
+	d.VMsPaused = m.VMs.Paused
+	// Legacy semantics: vms_exited counts every non-running/paused VM.
+	d.VMsExited = m.VMs.Total - m.VMs.Running - m.VMs.Paused
 	return d
 }
 
-// NodeCmd implements koto node [detail|ls] [--json] [-o json].
+// NodeCmd implements the node command group: detail (default), ls,
+// metrics and logs. Cluster verbs are not faked in v1.
 func NodeCmd(rest []string) error {
-	var asJSON bool
-	var output string
-	fs := cli.NewFlags()
-	fs.Bool("json", &asJSON)
-	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, cli.UsageByCmd["node"])
-	if err != nil {
-		return err
+	verb := "detail"
+	args := rest
+	if len(rest) > 0 && rest[0] != "" && rest[0][0] != '-' {
+		verb, args = rest[0], rest[1:]
 	}
-	if output == "json" {
-		asJSON = true
-	} else if output != "" && output != "table" && output != "wide" {
-		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
-	}
-	if len(args) > 1 || (len(args) == 1 && args[0] != "detail" && args[0] != "ls" && args[0] != "list" && args[0] != "show") {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["node"])
-	}
-	d := CollectNodeDetail()
-	if asJSON {
-		b, _ := json.MarshalIndent(d, "", "  ")
-		fmt.Println(string(b))
+	switch verb {
+	case "metrics":
+		return NodeMetricsCmd(args)
+	case "logs":
+		return NodeLogsCmd(args)
+	case "detail", "ls", "list", "show":
+		pos, asJSON, err := parseJSONOutputFlags(args, cli.UsageByCmd["node"])
+		if err != nil {
+			return err
+		}
+		// Flags may precede the verb (node --json detail).
+		if len(pos) == 1 && (pos[0] == "detail" || pos[0] == "ls" || pos[0] == "list" || pos[0] == "show") {
+			pos = nil
+		}
+		if len(pos) != 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["node"])
+		}
+		d := CollectNodeDetail()
+		if asJSON {
+			b, _ := json.MarshalIndent(d, "", "  ")
+			fmt.Println(string(b))
+			return nil
+		}
+		util.Outf("node        %s (%s, %s) memory=%s disk_free=%s storage=%s", d.Hostname, d.Role, d.Cluster, d.Memory, d.DiskFree, d.Storage)
+		util.Outf("vms         total=%d running=%d paused=%d exited=%d", d.VMsTotal, d.VMsRunning, d.VMsPaused, d.VMsExited)
+		PrintNodeMetrics(d.Metrics)
 		return nil
 	}
-	util.Outf("node        %s (%s, %s)", d.Hostname, d.Role, d.Cluster)
-	util.Outf("os/arch     %s/%s  cpus=%d  memory=%s", d.OS, d.Arch, d.CPUs, d.Memory)
-	util.Outf("kvm         present=%v read_write=%v", d.KVM, d.KVMReadWrite)
-	util.Outf("firecracker %s (target %s)", d.Firecracker, d.FirecrackerWant)
-	util.Outf("kernel      %s (present=%v)", d.Kernel, d.KernelPresent)
-	util.Outf("state       %s  storage=%s  disk_free=%s", d.StateDir, d.Storage, d.DiskFree)
-	util.Outf("vms         total=%d running=%d paused=%d exited=%d", d.VMsTotal, d.VMsRunning, d.VMsPaused, d.VMsExited)
-	util.Outf("images=%d volumes=%d networks=%d", d.Images, d.Volumes, d.Networks)
-	return nil
+	return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["node"])
 }

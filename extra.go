@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
@@ -269,13 +268,10 @@ func metricsGroup(rest []string) error {
 	}
 	switch rest[0] {
 	case "host":
-		return host.InfoCmd([]string{"--json"})
+		return host.MetricsHostCmd(rest[1:])
 	case "node":
-		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, cli.UsageMetricsNode)
-		}
-		util.Outf("node=%s cpu=%d memory=%s", rest[1], runtime.NumCPU(), util.HumanSize(int64(host.HostMemTotal())))
-		return nil
+		// NAME optional; the old required-NAME form keeps working.
+		return host.MetricsNodeCmd(rest[1:])
 	case "firecracker":
 		// Firecracker has no GET /metrics; koto configures a per-VM
 		// metrics file (PUT /metrics) and reads the latest record.
