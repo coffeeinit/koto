@@ -4,74 +4,105 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 func exists(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 
-// Detect builds a plan for common stacks (minimal providers). Returns nil
-// if nothing recognizable. Exec steps are for external backend; native
+// Detect builds a plan for the three supported no-compile stacks:
+// JS/React (package.json), PHP (composer.json), Python
+// (requirements.txt/pyproject.toml). Anything else returns nil and the
+// caller falls back to railpack/buildkit external or koto.yml.
+// Exec steps are for the external/sandboxed backend; the native
 // executor refuses them (host safety) — see NeedsExternal.
 func Detect(dir string) *Plan {
 	local := Input{Local: true}
 	switch {
-	case exists(dir, "go.mod"):
-		return &Plan{Provider: "go", Steps: []Step{
-			{Name: "build", Inputs: []Input{local}, Commands: []Command{
-				{Kind: "exec", Cmd: "go build -o /app/app ."},
-			}, Caches: []string{"go-build"}},
-		}, Deploy: Deploy{Inputs: []Input{{Step: "build", Include: []string{"/app"}}}, StartCommand: "/app/app"}}
-	case exists(dir, "Cargo.toml"):
-		return &Plan{Provider: "rust", Steps: []Step{
-			{Name: "build", Inputs: []Input{local}, Commands: []Command{
-				{Kind: "exec", Cmd: "cargo build --release"},
-			}, Caches: []string{"cargo"}},
-		}, Deploy: Deploy{Inputs: []Input{{Step: "build"}}, StartCommand: "./target/release/app"}}
 	case exists(dir, "package.json"):
-		var pkg struct {
-			Scripts map[string]string `json:"scripts"`
-			Main    string            `json:"main"`
-		}
-		b, _ := os.ReadFile(filepath.Join(dir, "package.json"))
-		_ = json.Unmarshal(b, &pkg)
-		steps := []Step{{Name: "install", Inputs: []Input{local}, Commands: []Command{{Kind: "exec", Cmd: "npm install --omit=dev"}}, Caches: []string{"npm"}}}
-		last := "install"
-		if pkg.Scripts["build"] != "" {
-			steps = append(steps, Step{Name: "build", Inputs: []Input{{Step: "install"}}, Commands: []Command{{Kind: "exec", Cmd: "npm run build"}}})
-			last = "build"
-		}
-		start := pkg.Scripts["start"]
-		if start == "" {
-			main := pkg.Main
-			if main == "" {
-				main = "index.js"
-			}
-			start = "node " + main
-		}
-		return &Plan{Provider: "node", Steps: steps, Deploy: Deploy{Inputs: []Input{{Step: last}}, StartCommand: start}}
+		return detectJS(dir, local)
+	case exists(dir, "composer.json"):
+		return detectPHP(dir, local)
 	case exists(dir, "requirements.txt") || exists(dir, "pyproject.toml"):
-		start := "python3 main.py"
-		for _, cand := range []string{"app.py", "main.py", "server.py"} {
-			if exists(dir, cand) {
-				start = "python3 " + cand
-				break
-			}
-		}
-		cmds := []Command{}
-		if exists(dir, "requirements.txt") {
-			cmds = append(cmds, Command{Kind: "exec", Cmd: "pip install -r requirements.txt"})
-		}
-		return &Plan{Provider: "python", Steps: []Step{
-			{Name: "install", Inputs: []Input{local}, Commands: cmds, Caches: []string{"pip"}},
-		}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start}}
-	case exists(dir, "index.html"):
-		// Static: native-safe (copy only), no exec.
-		return &Plan{Provider: "static", Steps: []Step{
-			{Name: "site", Inputs: []Input{{Local: true}}, Commands: []Command{
-				{Kind: "file", Path: "/usr/local/bin/serve", Body: "#!/bin/sh\nexec python3 -m http.server 8080 --directory /srv/www\n", Mode: 0o755},
-			}},
-		}, Deploy: Deploy{Inputs: []Input{{Step: "site"}}, StartCommand: "/usr/local/bin/serve"}}
+		return detectPython(dir, local)
 	}
-	_ = strings.TrimSpace
 	return nil
+}
+
+func detectJS(dir string, local Input) *Plan {
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+		Main    string            `json:"main"`
+		Deps    map[string]string `json:"dependencies"`
+		DevDeps map[string]string `json:"devDependencies"`
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, "package.json"))
+	_ = json.Unmarshal(b, &pkg)
+	pm, install, run := "npm", "npm install --omit=dev", "npm run"
+	switch {
+	case exists(dir, "pnpm-lock.yaml"):
+		pm, install, run = "pnpm", "pnpm install --prod --frozen-lockfile", "pnpm run"
+	case exists(dir, "yarn.lock"):
+		pm, install, run = "yarn", "yarn install --production --frozen-lockfile", "yarn"
+	case exists(dir, "bun.lockb") || exists(dir, "bun.lock"):
+		pm, install, run = "bun", "bun install --production", "bun run"
+	case exists(dir, "package-lock.json"):
+		install = "npm ci --omit=dev"
+	}
+	provider := "js"
+	if pkg.Deps["react"] != "" || pkg.DevDeps["react"] != "" || pkg.Deps["next"] != "" {
+		provider = "react"
+	}
+	steps := []Step{{Name: "install", Inputs: []Input{local},
+		Commands: []Command{{Kind: "exec", Cmd: install}}, Caches: []string{pm}}}
+	last := "install"
+	if pkg.Scripts["build"] != "" {
+		steps = append(steps, Step{Name: "build", Inputs: []Input{{Step: "install"}},
+			Commands: []Command{{Kind: "exec", Cmd: run + " build"}}})
+		last = "build"
+	}
+	start := pkg.Scripts["start"]
+	if start == "" {
+		switch {
+		case pkg.Scripts["build"] != "" && (exists(dir, "vite.config.js") || exists(dir, "vite.config.ts")):
+			start = "npx serve -s dist -l 8080"
+		case pkg.Main != "":
+			start = "node " + pkg.Main
+		default:
+			start = "node index.js"
+		}
+	}
+	return &Plan{Provider: provider, Steps: steps,
+		Deploy: Deploy{Inputs: []Input{{Step: last}}, StartCommand: start}}
+}
+
+func detectPHP(dir string, local Input) *Plan {
+	start := "php -S 0.0.0.0:8080 -t ."
+	if exists(dir, "artisan") {
+		start = "php artisan serve --host=0.0.0.0 --port=8080"
+	} else if exists(dir, "public/index.php") {
+		start = "php -S 0.0.0.0:8080 -t public"
+	}
+	return &Plan{Provider: "php", Steps: []Step{
+		{Name: "install", Inputs: []Input{local},
+			Commands: []Command{{Kind: "exec", Cmd: "composer install --no-dev --optimize-autoloader"}},
+			Caches:   []string{"composer"}},
+	}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start}}
+}
+
+func detectPython(dir string, local Input) *Plan {
+	start := "python3 main.py"
+	for _, cand := range []string{"app.py", "main.py", "server.py", "wsgi.py"} {
+		if exists(dir, cand) {
+			start = "python3 " + cand
+			break
+		}
+	}
+	cmds := []Command{}
+	if exists(dir, "requirements.txt") {
+		cmds = append(cmds, Command{Kind: "exec", Cmd: "pip install -r requirements.txt"})
+	} else {
+		cmds = append(cmds, Command{Kind: "exec", Cmd: "pip install ."})
+	}
+	return &Plan{Provider: "python", Steps: []Step{
+		{Name: "install", Inputs: []Input{local}, Commands: cmds, Caches: []string{"pip"}},
+	}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start}}
 }

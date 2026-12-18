@@ -33,7 +33,7 @@ func TestParseRailpackPlanArrayAndMap(t *testing.T) {
 }
 
 func TestDetectProviders(t *testing.T) {
-	cases := map[string]string{"package.json": "node", "go.mod": "go", "Cargo.toml": "rust", "requirements.txt": "python", "index.html": "static"}
+	cases := map[string]string{"package.json": "js", "composer.json": "php", "requirements.txt": "python"}
 	for file, want := range cases {
 		dir := t.TempDir()
 		body := "{}"
@@ -57,7 +57,7 @@ func TestDetectProviders(t *testing.T) {
 func TestCacheKeyAndStore(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("hi"), 0o644)
-	p := Detect(dir)
+	p := &Plan{Provider: "static", Steps: []Step{{Name: "site", Inputs: []Input{{Local: true}}}}, Deploy: Deploy{Inputs: []Input{{Step: "site"}}, StartCommand: "serve"}}
 	k1, err := CacheKey(p, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestCacheKeyAndStore(t *testing.T) {
 		t.Fatal("cache key ignores content")
 	}
 	blobs := t.TempDir()
-	if err := CacheStore(blobs, CacheRecord{Key: k1, Provider: "static", Image: "x:latest"}); err != nil {
+	if err := CacheStore(blobs, CacheRecord{Key: k1, Provider: "js", Image: "x:latest"}); err != nil {
 		t.Fatal(err)
 	}
 	rec, ok := CacheLookup(blobs, k1)
@@ -80,9 +80,12 @@ func TestCacheKeyAndStore(t *testing.T) {
 func TestExecuteNativeStaticDirectRootfs(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hi</h1>"), 0o644)
-	p := Detect(dir)
+	p, err := Parse([]byte(`{"steps":[{"name":"site","inputs":[{"local":true}],"commands":[{"file":{"path":"/usr/local/bin/serve","contents":"#!/bin/sh\n","mode":493}}]}],"deploy":{"inputs":[{"step":"site"}],"startCommand":"/usr/local/bin/serve"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if p.NeedsExternal() != "" {
-		t.Fatalf("static needs external: %s", p.NeedsExternal())
+		t.Fatalf("copy/file plan needs external: %s", p.NeedsExternal())
 	}
 	out := filepath.Join(t.TempDir(), "rootfs")
 	if err := ExecuteNative(p, dir, t.TempDir(), out); err != nil {
@@ -93,5 +96,28 @@ func TestExecuteNativeStaticDirectRootfs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, "usr/local/bin/serve")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDetectJSReactLockfilesAndPHP(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"dependencies":{"react":"18"},"scripts":{"build":"vite build"}}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "pnpm-lock.yaml"), []byte("x"), 0o644)
+	p := Detect(dir)
+	if p.Provider != "react" || !strings.Contains(p.Steps[0].Commands[0].Cmd, "pnpm install") || len(p.Steps) != 2 {
+		t.Fatalf("react plan %+v", p)
+	}
+	dir2 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir2, "composer.json"), []byte(`{}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir2, "artisan"), []byte("x"), 0o644)
+	p = Detect(dir2)
+	if p.Provider != "php" || !strings.Contains(p.Deploy.StartCommand, "artisan serve") {
+		t.Fatalf("php plan %+v", p)
+	}
+	// go/rust fall back (nil)
+	dir3 := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir3, "go.mod"), []byte("module x"), 0o644)
+	if Detect(dir3) != nil {
+		t.Fatal("go should fall back to external/koto.yml")
 	}
 }

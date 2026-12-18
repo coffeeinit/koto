@@ -372,7 +372,7 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	} else {
 		plan = packer.Detect(contextDir)
 		if plan == nil {
-			return errs.Fail(errs.ExitUsage, "packer: no recognizable app in %s (node/python/go/rust/static); add koto.yml or --plan", contextDir)
+			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks use --builder railpack/dockerfile or koto.yml", contextDir)
 		}
 	}
 	if err := state.EnsureHome(); err != nil {

@@ -268,13 +268,13 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
-	// packer detector, native direct squashfs
-	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err != nil {
-		t.Fatalf("packer static: %v", err)
-	}
-	img, err := LoadImage(ImageRef{Repo: "site", Tag: "latest"})
-	if err != nil || img.RootfsFormat != "squashfs" {
-		t.Fatalf("site img %+v %v", img, err)
+	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
+	// packer JS provider: exec install step -> external backend if present,
+	// otherwise actionable error (never host-exec). Mock railpack present
+	// in PATH from earlier tests is not guaranteed, so accept either a
+	// built image or the actionable external-builder error.
+	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err != nil && !strings.Contains(err.Error(), "external builder") && !strings.Contains(err.Error(), "railpack") {
+		t.Fatalf("packer js: %v", err)
 	}
 	// plan JSON (copy/file only -> native)
 	plan := filepath.Join(dir, "railpack-plan.json")
@@ -282,7 +282,7 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	if err := Build([]string{"--plan", plan, "-t", "plansite:latest", "--ext4", dir}); err != nil {
 		t.Fatalf("plan build: %v", err)
 	}
-	img, err = LoadImage(ImageRef{Repo: "plansite", Tag: "latest"})
+	img, err := LoadImage(ImageRef{Repo: "plansite", Tag: "latest"})
 	if err != nil || img.RootfsFormat != "ext4" {
 		t.Fatalf("plan img %+v %v", img, err)
 	}
