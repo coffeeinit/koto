@@ -66,9 +66,10 @@ func ImageGroup(rest []string, deps Deps) error {
 		util.Outf("%s -> %s: %s", a.Ref().String(), b.Ref().String(), util.HumanSize(b.Size-a.Size))
 		return nil
 	case "export":
-		var output string
+		var output, format string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
+		fs.Str("format", &format)
 		args, err := fs.Parse(args, cli.UsageImageExport)
 		if err != nil {
 			return err
@@ -80,7 +81,14 @@ func ImageGroup(rest []string, deps Deps) error {
 		if err != nil {
 			return err
 		}
-		return ExportImageArchive(img, output)
+		switch format {
+		case "", "koto":
+			return ExportImageArchive(img, output)
+		case "oci":
+			return ExportOCILayoutTar(img, output)
+		default:
+			return errs.Fail(errs.ExitUsage, "invalid --format %q (koto or oci)", format)
+		}
 	case "import":
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageImageImport)

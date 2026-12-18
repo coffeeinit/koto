@@ -104,3 +104,28 @@ packer only. Main `koto` stays ~10.4MB stripped, zero external deps
 (no go.sum); importing buildkit client alone pulls 150+ transitive
 modules (measured: `go mod tidy` did not finish in 100s) and still
 needs a daemon. `internal/packer` is the reusable zero-dep package.
+
+## From scratch (empty rootfs)
+
+`from: scratch` starts from an empty rootfs — no base image pull.
+Copy a static binary (Go/Rust/Zig `CGO_ENABLED=0` style) and set
+`cmd: ["/app"]`; koto adds guest dirs (`/proc /sys /dev /tmp /run
+/etc`) and `/koto-init` (PID 1) at pack time. Example:
+`examples/scratch-static/koto.yml`. Scratch OCI images pulled from a
+registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
+
+## Sharing images: koto-native vs standard OCI
+
+- `koto push REGISTRY/REPO:TAG` — koto-native OCI (image.json +
+  rootfs.squashfs/ext4 layer); another koto pulls the exact microVM
+  rootfs back. Default registry `localhost:5000` (koto-registry).
+- `koto push --oci ghcr.io/OWNER/IMAGE:TAG` — standard OCI image
+  (rootfs files layer + OCI config, `/koto-init` removed): Docker,
+  GHCR and any OCI client can pull/run it; `koto pull` of the same
+  ref repacks it as a microVM rootfs. GitHub-built images (packer /
+  koto.yml) push the same way after `koto build github.com/owner/repo`.
+- `koto save IMAGE -o f.tar` (koto tar) / `--format oci` (OCI layout
+  tar); `koto load f.tar` auto-detects koto / OCI / Docker save.
+- `koto manifest inspect REF`, `koto manifest create REF MANIFEST...`
+  for multi-arch indexes. `search|history|commit|export|import` are
+  top-level Docker-style aliases.

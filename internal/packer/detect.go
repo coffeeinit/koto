@@ -22,6 +22,12 @@ func exists(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name))
 func Detect(dir string) *Plan {
 	local := Input{Local: true}
 	switch {
+	// Laravel/Django repos also carry package.json for frontend
+	// assets (Vite) — the backend marker must win over JS.
+	case exists(dir, "artisan") && exists(dir, "composer.json"):
+		return detectPHP(dir, local)
+	case exists(dir, "manage.py") && (exists(dir, "requirements.txt") || exists(dir, "pyproject.toml")):
+		return detectPython(dir, local)
 	case exists(dir, "package.json"):
 		return detectJS(dir, local)
 	case exists(dir, "composer.json"):
@@ -96,25 +102,91 @@ func detectJS(dir string, local Input) *Plan {
 
 func detectPHP(dir string, local Input) *Plan {
 	start := "php -S 0.0.0.0:8080 -t ."
+	provider := "php"
+	var vars map[string]string
+	cmds := []Command{{Kind: "exec", Cmd: "composer install --no-dev --optimize-autoloader --no-interaction"}}
 	if exists(dir, "artisan") {
+		// Laravel: a fresh clone has no .env/APP_KEY, no writable
+		// storage skeleton and (11+) database-backed sessions/cache.
+		// Prepare them in the builder so `artisan serve` answers on
+		// first boot; file/sync drivers keep the welcome page off a
+		// database. APP_KEY is baked at build time — override with
+		// -e APP_KEY=... for real deployments.
+		provider = "laravel"
 		start = "php artisan serve --host=0.0.0.0 --port=8080"
+		cmds = append(cmds, Command{Kind: "exec", Cmd: "sh -c 'test -f .env || cp .env.example .env; " +
+			"mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache database; " +
+			"touch database/database.sqlite; php artisan key:generate --force --no-interaction; " +
+			"php artisan migrate --force --graceful --no-interaction || true'"})
+		vars = map[string]string{
+			"SESSION_DRIVER": "file", "CACHE_STORE": "file",
+			"QUEUE_CONNECTION": "sync", "APP_ENV": "production", "APP_DEBUG": "false",
+		}
 	} else if exists(dir, "public/index.php") {
 		start = "php -S 0.0.0.0:8080 -t public"
 	}
-	return &Plan{Provider: "php", Steps: []Step{
-		{Name: "install", Inputs: []Input{local},
-			Commands: []Command{{Kind: "exec", Cmd: "composer install --no-dev --optimize-autoloader --no-interaction"}},
-			Caches:   []string{"composer"}},
-	}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start}}
+	return &Plan{Provider: provider, Steps: []Step{
+		{Name: "install", Inputs: []Input{local}, Commands: cmds, Caches: []string{"composer"}},
+	}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start, Variables: vars}}
 }
 
 func detectPython(dir string, local Input) *Plan {
-	start := "python3 main.py"
-	for _, cand := range []string{"app.py", "main.py", "server.py", "wsgi.py"} {
-		if exists(dir, cand) {
-			start = "python3 " + cand
-			break
+	deps := ""
+	for _, f := range []string{"requirements.txt", "pyproject.toml", "Pipfile"} {
+		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+			deps += strings.ToLower(string(b)) + "\n"
 		}
+	}
+	has := func(name string) bool { return strings.Contains(deps, name) }
+	// Find the WSGI/ASGI entry module + app variable (app.py with
+	// `app = Flask(__name__)` and no __main__ block is the common
+	// Flask hello-world shape — `python3 app.py` would exit at once).
+	module, appVar := "", "app"
+	for _, cand := range []string{"app.py", "main.py", "server.py", "wsgi.py", "asgi.py"} {
+		b, err := os.ReadFile(filepath.Join(dir, cand))
+		if err != nil {
+			continue
+		}
+		if module == "" {
+			module = strings.TrimSuffix(cand, ".py")
+		}
+		for _, v := range []string{"app", "application"} {
+			if strings.Contains(string(b), v+" = Flask") || strings.Contains(string(b), v+"=Flask") ||
+				strings.Contains(string(b), v+" = FastAPI") || strings.Contains(string(b), v+"=FastAPI") {
+				module, appVar = strings.TrimSuffix(cand, ".py"), v
+			}
+		}
+	}
+	provider, start := "python", "python3 main.py"
+	if module != "" {
+		start = "python3 " + module + ".py"
+	}
+	switch {
+	case exists(dir, "manage.py") && has("django"):
+		provider = "django"
+		if has("gunicorn") {
+			start = "sh -c 'python3 manage.py migrate --noinput || true; exec gunicorn --bind 0.0.0.0:8080 $(basename $(ls -d */wsgi.py 2>/dev/null | head -1) .py 2>/dev/null || echo wsgi):application'"
+		} else {
+			start = "sh -c 'python3 manage.py migrate --noinput || true; exec python3 manage.py runserver 0.0.0.0:8080'"
+		}
+	case has("fastapi") || has("uvicorn"):
+		provider = "fastapi"
+		if module == "" {
+			module = "main"
+		}
+		start = "uvicorn " + module + ":" + appVar + " --host 0.0.0.0 --port 8080"
+	case has("flask"):
+		provider = "flask"
+		if module == "" {
+			module = "app"
+		}
+		if has("gunicorn") {
+			start = "gunicorn --bind 0.0.0.0:8080 " + module + ":" + appVar
+		} else {
+			start = "flask --app " + module + " run --host 0.0.0.0 --port 8080"
+		}
+	case has("gunicorn") && module != "":
+		start = "gunicorn --bind 0.0.0.0:8080 " + module + ":" + appVar
 	}
 	cmds := []Command{}
 	if exists(dir, "requirements.txt") {
@@ -122,7 +194,7 @@ func detectPython(dir string, local Input) *Plan {
 	} else {
 		cmds = append(cmds, Command{Kind: "exec", Cmd: "pip install ."})
 	}
-	return &Plan{Provider: "python", Steps: []Step{
+	return &Plan{Provider: provider, Steps: []Step{
 		{Name: "install", Inputs: []Input{local}, Commands: cmds, Caches: []string{"pip"}},
 	}, Deploy: Deploy{Inputs: []Input{{Step: "install"}}, StartCommand: start}}
 }

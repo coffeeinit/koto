@@ -115,7 +115,14 @@ type EnclaveConfig struct {
 }
 
 // KotoVM is the record of one microVM. The JSON names are part of the v1 contract.
+// RecordSchemaVersion is the vm.json schema version. Records without
+// it (pre-freeze) are version 0 and read as-is; a record newer than
+// this build understands is refused, never silently mangled. See
+// docs/COMPATIBILITY.md.
+const RecordSchemaVersion = 1
+
 type KotoVM struct {
+	SchemaVersion    int                   `json:"schema_version,omitempty"`
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
@@ -283,6 +290,9 @@ func ReadRecord(name string) (*KotoVM, error) {
 	if v.Name != name {
 		return nil, errs.Fail(errs.ExitFailed, "vm %q record is corrupt: it names vm %q (%s)", name, v.Name, JSONPath(name))
 	}
+	if v.SchemaVersion > RecordSchemaVersion {
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record schema_version %d is newer than this koto understands (%d); upgrade koto", name, v.SchemaVersion, RecordSchemaVersion)
+	}
 	return &v, nil
 }
 
@@ -315,8 +325,11 @@ func (v *KotoVM) Refresh() {
 	}
 }
 
-// Save writes vm.json.
-func Save(v *KotoVM) error { return util.WriteJSON(JSONPath(v.Name), v) }
+// Save writes vm.json, stamping the current schema version.
+func Save(v *KotoVM) error {
+	v.SchemaVersion = RecordSchemaVersion
+	return util.WriteJSON(JSONPath(v.Name), v)
+}
 
 // List returns every VM record, sorted by name.
 func List() []*KotoVM {

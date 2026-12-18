@@ -218,6 +218,15 @@ Use `koto help <command>` for flags. Help text lives in one central file and is 
 
 ## Local OCI registry
 
+GitHub builds produce koto images; share them as standard OCI with
+`koto push --oci ghcr.io/OWNER/IMAGE:TAG` (Docker/GHCR can pull and
+run it) or `koto save --format oci -o image.tar` (OCI layout tar).
+`koto load` auto-detects koto / OCI / Docker save tars, and
+`koto manifest inspect|create` handles multi-arch indexes. Build
+from empty with `from: scratch` in koto.yml (copy a static binary,
+`cmd: ["/app"]`) — no base image needed. CLI surface is frozen for
+1.x; see [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
 The companion `koto-registry` is a pure-Go OCI Distribution v2 server with pluggable storage. `koto push`/`registry search` default to `localhost:5000` when unconfigured (`KOTO_REGISTRY` or `koto registry add` overrides). Never expose an unauthenticated registry beyond localhost. See [docs/REGISTRY.md](docs/REGISTRY.md).
 
 ## Configuration and exit codes

@@ -107,7 +107,7 @@ func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, r
 // prepareBuilderRootfs provisions the builder rootfs shared by both
 // backends: composer for php, and the build context at /app.
 func prepareBuilderRootfs(plan *packer.Plan, contextDir, builderRootfs string, rep *progressReporter) error {
-	if plan.Provider == "php" {
+	if plan.Provider == "php" || plan.Provider == "laravel" {
 		if err := ensureComposer(builderRootfs, rep); err != nil {
 			return err
 		}

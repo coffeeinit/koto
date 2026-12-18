@@ -116,8 +116,8 @@ func TestDetectJSReactLockfilesAndPHP(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir2, "composer.json"), []byte(`{}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir2, "artisan"), []byte("x"), 0o644)
 	p = Detect(dir2)
-	if p.Provider != "php" || !strings.Contains(p.Deploy.StartCommand, "artisan serve") {
-		t.Fatalf("php plan %+v", p)
+	if p.Provider != "laravel" || !strings.Contains(p.Deploy.StartCommand, "artisan serve") {
+		t.Fatalf("laravel plan %+v", p)
 	}
 	// go/rust fall back (nil)
 	dir3 := t.TempDir()

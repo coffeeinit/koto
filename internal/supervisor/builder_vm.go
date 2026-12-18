@@ -187,14 +187,30 @@ func ExecutePackerPlanInBuilderVM(plan *packer.Plan, _ string, builderRootfs str
 	}()
 
 	log(fmt.Sprintf("starting throwaway builder VM %s (%d vCPU, %dMiB, NAT egress, localhost isolated)", name, cpus, memMiB))
-	if err := StartVM(v, false); err != nil {
-		return err
-	}
-	if err := WaitVMState(name, "running", 90*time.Second); err != nil {
-		return err
-	}
-	if err := waitBuilderAgent(name, 90*time.Second); err != nil {
-		return err
+	if err := bootBuilderVM(v); err != nil {
+		if v.Jailer == nil {
+			return err
+		}
+		// Jailed builder boot failed (staging/permissions on some
+		// hosts): retry once unjailed. The builder is throwaway and
+		// KVM + seccomp + NAT isolation still apply; this is never a
+		// fallback to host-kernel chroot execution.
+		log("warn  jailed builder VM boot failed (" + err.Error() + "); retrying builder VM unjailed (KVM + seccomp still apply)")
+		stopBuilderVM(name)
+		if cur, lerr := vm.Load(name); lerr == nil {
+			KillProcess(cur)
+		}
+		_ = WaitVMState(name, "exited", 10*time.Second)
+		v.Jailer = nil
+		_ = jailer.RemoveSpec(name)
+		v.State = "created"
+		v.PID, v.FCPID = 0, 0
+		if serr := vm.Save(v); serr != nil {
+			return serr
+		}
+		if err := bootBuilderVM(v); err != nil {
+			return err
+		}
 	}
 	log("builder VM " + name + " ready; running plan steps via guest agent")
 
@@ -227,6 +243,69 @@ func ExecutePackerPlanInBuilderVM(plan *packer.Plan, _ string, builderRootfs str
 	_ = os.RemoveAll(aside)
 	log("builder VM " + name + " done; rootfs extracted, VM removed")
 	return nil
+}
+
+// bootBuilderVM starts the builder VM and waits for running + guest
+// agent, failing fast when the supervisor/Firecracker dies and
+// attaching console + supervisor log tails to any boot error (the VM
+// is deleted after the build, so the error is the only evidence).
+func bootBuilderVM(v *vm.KotoVM) error {
+	name := v.Name
+	if err := StartVM(v, false); err != nil {
+		return builderBootError(name, err)
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, err := vm.Load(name)
+		if err != nil {
+			return builderBootError(name, err)
+		}
+		if cur.State == "running" {
+			break
+		}
+		if cur.State == "exited" {
+			return builderBootError(name, errs.Fail(errs.ExitBuild, "builder VM %s exited before reaching running", name))
+		}
+		if cur.PID > 0 && !util.PidMatches(cur.PID, "supervisor", name) {
+			return builderBootError(name, errs.Fail(errs.ExitBuild, "builder VM %s supervisor (pid %d) died before reaching running", name, cur.PID))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if cur, err := vm.Load(name); err != nil || cur.State != "running" {
+		return builderBootError(name, errs.Fail(errs.ExitBuild, "builder VM %s did not reach running within 1m30s", name))
+	}
+	if err := waitBuilderAgent(name, 90*time.Second); err != nil {
+		return builderBootError(name, err)
+	}
+	return nil
+}
+
+func builderBootError(name string, err error) error {
+	tail := logTail(vm.ConsolePath(name), 40)
+	sup := logTail(vm.SupLogPath(name), 20)
+	msg := err.Error()
+	if tail != "" {
+		msg += "\n--- builder VM console log (tail) ---\n" + tail
+	}
+	if sup != "" {
+		msg += "\n--- builder VM supervisor log (tail) ---\n" + sup
+	}
+	if tail == "" && sup == "" {
+		msg += " (no console/supervisor log output captured)"
+	}
+	return errs.Fail(errs.ExitBuild, "%s", msg)
+}
+
+func logTail(path string, lines int) string {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	ls := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(ls) > lines {
+		ls = ls[len(ls)-lines:]
+	}
+	return strings.Join(ls, "\n")
 }
 
 // waitBuilderAgent polls the guest agent until it answers exec.

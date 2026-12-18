@@ -26,6 +26,8 @@ Images and builds
   image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
         prune|mount|unmount|pull|push|convert
   registry ls|add|inspect|login|logout|rm|search
+  save|load|push|pull|tag|rmi|search|history|commit|export|import
+  manifest inspect|create
   kernel ls|add|inspect|rm
 
 Virtual machines
@@ -214,7 +216,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
 `,
 	"tag":  "usage: koto tag SRC DST\n",
 	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
-	"push": "usage: koto push [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\n",
+	"push": "usage: koto push [--oci] [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\nDefault is koto-native (exact rootfs round-trip); --oci pushes a standard\nOCI image Docker/GHCR can pull and run.\n",
 	"pull": "usage: koto pull [--force] [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nAlready-current images are skipped after a manifest-digest check\n(\"already up to date (cached)\"); --force re-pulls/repacks anyway.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
 	"vm": `usage: koto vm <verb>
 
@@ -347,8 +349,14 @@ Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
 	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
 	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
 	"os":              "usage: koto os <pull|ls>\n\nGuest OS base image helpers.\n",
-	"save":            "usage: koto save IMAGE [-o FILE]\n\nSave a local image to a tar archive (docker save equivalent).\n",
-	"load":            "usage: koto load FILE\n\nLoad an image archive saved by koto save (docker load equivalent).\n",
+	"save":            "usage: koto save IMAGE [-o FILE] [--format koto|oci]\n\nSave a local image to a tar archive (docker save equivalent).\n--format oci writes a standard OCI layout tar.\n",
+	"manifest":        "usage: koto manifest <inspect REF|create REF MANIFEST...>\n\nInspect a registry manifest/index, or push an OCI index (multi-arch list).\n",
+	"search":          "usage: koto search TERM [--json]\n\nSearch the default registry (alias of koto registry search).\n",
+	"history":         "usage: koto history IMAGE\n\nImage build steps and sizes (alias of koto image history).\n",
+	"commit":          "usage: koto commit VM [IMAGE:TAG]\n\nCommit a VM rootfs as a new image (alias of koto vm commit).\n",
+	"export":          "usage: koto export IMAGE -o FILE [--format koto|oci]\n\nExport an image archive (alias of koto image export).\n",
+	"import":          "usage: koto import FILE\n\nImport an image archive (alias of koto load; auto-detects koto/OCI/Docker tar).\n",
+	"load":            "usage: koto load FILE\n\nLoad an image archive (docker load equivalent). Auto-detects koto save,\nstandard OCI layout and Docker save tars.\n",
 	"login":           "usage: koto login [REGISTRY]\n\nLog in to an OCI registry. Token via stdin or KOTO_TOKEN.\n",
 	"logout":          "usage: koto logout [REGISTRY]\n",
 	"completion":      "usage: koto completion bash|zsh|fish\n\nPrint shell completion script.\n",
@@ -425,7 +433,7 @@ to clear it.
 	UsageImage8825                      = "usage: koto image %s IMAGE PATH"
 	UsageImageCacheClear                = "usage: koto image cache clear IMAGE"
 	UsageImageDiff                      = "usage: koto image diff IMAGE-A IMAGE-B"
-	UsageImageExport                    = "usage: koto image export IMAGE -o FILE"
+	UsageImageExport                    = "usage: koto image export IMAGE -o FILE [--format koto|oci]"
 	UsageImageExportRootfs              = "usage: koto image export-rootfs IMAGE -o FILE"
 	UsageImageHistory                   = "usage: koto image history IMAGE"
 	UsageImageImport                    = "usage: koto image import FILE"
@@ -466,6 +474,7 @@ to clear it.
 	UsageKernelVerify                   = "usage: koto kernel verify NAME"
 	UsageKill                           = "usage: koto kill [-s SIGNAL] NAME..."
 	UsageLoad                           = "usage: koto load FILE"
+	UsageManifest                       = "usage: koto manifest <inspect REF|create REF MANIFEST...>"
 	UsageLogin                          = "usage: koto login [REGISTRY]"
 	UsageLogs                           = "usage: koto logs [-f] [-t] [--tail N] NAME"
 	UsageMetrics                        = "usage: koto metrics <host|node|firecracker>"
@@ -531,7 +540,7 @@ to clear it.
 	UsagePull                           = "usage: koto pull [REGISTRY/]REPO[:TAG]"
 	UsagePullD412                       = "usage: koto pull [--force] [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs. Already-current images skip after a manifest check; --force re-pulls.\n"
 	UsagePush                           = "usage: koto push REGISTRY/REPO:TAG"
-	UsagePush774A                       = "usage: koto push REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image (image.json + rootfs) via OCI Distribution v2 HTTP API.\n"
+	UsagePush774A                       = "usage: koto push [--oci] REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image via OCI Distribution v2 HTTP API.\nDefault koto-native (image.json + rootfs); --oci standard OCI image.\n"
 	UsageRegistry                       = "usage: koto registry %s NAME"
 	UsageRegistry3905                   = "usage: koto registry <ls|add|inspect|login|logout|rm|search>"
 	UsageRegistryAdd                    = "usage: koto registry add NAME URL"
@@ -545,7 +554,7 @@ to clear it.
 	UsageRmi                            = "usage: koto rmi [-f] IMAGE..."
 	UsageRoot                           = "usage: koto %s NAME..."
 	UsageRoot8855                       = "usage: koto %s [flags] IMAGE [COMMAND...]"
-	UsageSave                           = "usage: koto save IMAGE [-o FILE]"
+	UsageSave                           = "usage: koto save IMAGE [-o FILE] [--format koto|oci]"
 	UsageSecurity                       = "usage: koto security <check|profile>"
 	UsageSecurityProfile                = "usage: koto security profile <list|show|validate|export> [NAME|FILE]"
 	UsageSecurityProfile55E1            = "usage: koto security profile <list|show|validate|export>"

@@ -167,3 +167,16 @@ func jailerSpecForTest(base string) *jailer.Spec {
 	spec.ChrootBaseDir = base
 	return &spec
 }
+
+func TestLogTail(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "console.log")
+	if err := os.WriteFile(p, []byte("a\nb\nc\nd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := logTail(p, 2); got != "c\nd" {
+		t.Fatalf("logTail %q", got)
+	}
+	if got := logTail(p+".missing", 2); got != "" {
+		t.Fatalf("logTail missing %q", got)
+	}
+}

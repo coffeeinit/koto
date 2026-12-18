@@ -14,10 +14,21 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   1. **JS/React** (`package.json`; npm/pnpm/yarn/bun by lockfile,
      install, `build` script if present, start script / vite dist /
      node main)
-  2. **PHP** (`composer.json`; `composer install --no-dev`, artisan
-     serve / `php -S` with `public/` docroot detection)
-  3. **Python** (`requirements.txt`/`pyproject.toml`; pip install,
-     app/main/server/wsgi start detection)
+  2. **PHP/Laravel** (`composer.json`; `composer install --no-dev`,
+     artisan serve / `php -S` with `public/` docroot detection).
+     Laravel (`artisan` present) wins over `package.json` (Vite
+     assets); build prepares `.env` from `.env.example`,
+     `key:generate`, storage skeleton + sqlite migrate, deploy env
+     `SESSION_DRIVER=file CACHE_STORE=file QUEUE_CONNECTION=sync`,
+     start `php artisan serve --host=0.0.0.0 --port=8080`.
+     Verified shape: `github.com/laravel/laravel`.
+  3. **Python/Flask/FastAPI/Django** (`requirements.txt`/
+     `pyproject.toml`; pip install). Framework start detection:
+     Flask+gunicorn → `gunicorn --bind 0.0.0.0:8080 app:app`,
+     Flask alone → `flask --app app run --port 8080` (app.py with no
+     `__main__` still serves), FastAPI → `uvicorn main:app`,
+     Django (`manage.py`) → migrate + gunicorn/runserver.
+     Verified shape: `github.com/render-examples/flask-hello-world`.
   Other stacks (go/rust/java/…) return nil → fall back to
   koto.yml (error suggesting it).
 - `exec.go` — cache key = canonical plan + per-file digests, records
@@ -41,7 +52,11 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   usable binary is present. Steps run via the guest agent; the VM is
   powered off, its root drive extracted back, and VM + temp image
   removed. A builder-VM failure fails the build — there is **no
-  silent downgrade** to chroot on a KVM host.
+  silent downgrade** to chroot on a KVM host. Boot errors carry the
+  builder console + supervisor log tails (the VM is deleted after).
+  One exception, labelled in progress output: if the *jailed* builder
+  VM fails to boot, it retries once unjailed (throwaway VM; KVM +
+  seccomp + NAT isolation still apply) — never chroot.
   - No KVM → labelled **chroot fallback** on the host kernel
     (progress line says `chroot backend — no KVM available`;
     trusted code only).

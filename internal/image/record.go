@@ -30,8 +30,14 @@ type HistoryStep struct {
 	Size int64  `json:"Size"`
 }
 
+// ImageSchemaVersion is the image.json schema version; absent = 0
+// (pre-freeze records, read as-is), newer than supported is refused.
+// See docs/COMPATIBILITY.md.
+const ImageSchemaVersion = 1
+
 // Image is one koto image on disk.
 type Image struct {
+	SchemaVersion   int           `json:"schema_version,omitempty"`
 	Name            string        `json:"Name"` // repo/name, no registry
 	Registry        string        `json:"Registry,omitempty"`
 	Tag             string        `json:"Tag"`
@@ -71,6 +77,9 @@ func LoadImage(ref ImageRef) (*Image, error) {
 	var img Image
 	if err := util.ReadJSON(filepath.Join(state.StatePath("images", ref.DirKey(), ref.Tag), "image.json"), &img); err != nil {
 		return nil, errs.NotFound("image", ref.String())
+	}
+	if img.SchemaVersion > ImageSchemaVersion {
+		return nil, errs.Fail(errs.ExitFailed, "image %s schema_version %d is newer than this koto understands (%d); upgrade koto", ref.String(), img.SchemaVersion, ImageSchemaVersion)
 	}
 	return &img, nil
 }
@@ -180,6 +189,7 @@ func ResolveImage(s string) (*Image, error) {
 // same digest, this image's rootfs becomes a hardlink to that single
 // physical file and the duplicate bytes are dropped.
 func SaveImage(img *Image) error {
+	img.SchemaVersion = ImageSchemaVersion
 	if img.Digest != "" && util.FileExists(img.Rootfs()) {
 		for _, other := range ListImages() {
 			if other.Digest == img.Digest && other.Dir() != img.Dir() && util.FileExists(other.Rootfs()) {

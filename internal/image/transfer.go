@@ -37,7 +37,10 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 // PushCmd implements `koto push [REGISTRY/]REPO:TAG` purely via Koto's native OCI Distribution v2 client
 // (no docker daemon or skopeo required).
 func PushCmd(rest []string) error {
-	args, err := newFlagsFor().Parse(rest, cli.UsagePush774A)
+	var oci bool
+	pfs := newFlagsFor()
+	pfs.Bool("oci", &oci)
+	args, err := pfs.Parse(rest, cli.UsagePush774A)
 	if err != nil {
 		return err
 	}
@@ -59,17 +62,33 @@ func PushCmd(rest []string) error {
 		return err
 	}
 
-	var layerBuf bytes.Buffer
-	if err := util.TarDir(&layerBuf, img.Dir()); err != nil {
-		return errs.Fail(errs.ExitFailed, "pack image: %v", err)
-	}
-	cfgData, err := json.Marshal(img)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+	var layerTar, cfgData []byte
+	if oci {
+		// Standard OCI image: rootfs files layer + OCI config, so
+		// Docker/GHCR/any OCI client can pull and run it. koto pull
+		// of the same ref repacks it as a microVM rootfs.
+		var diffID string
+		layerTar, diffID, err = buildOCILayer(img)
+		if err != nil {
+			return err
+		}
+		cfgData = ociConfigJSON(img, diffID)
+	} else {
+		// Koto-native: image.json + rootfs.squashfs/ext4 layer,
+		// round-trips the exact microVM rootfs format.
+		var layerBuf bytes.Buffer
+		if err := util.TarDir(&layerBuf, img.Dir()); err != nil {
+			return errs.Fail(errs.ExitFailed, "pack image: %v", err)
+		}
+		layerTar = layerBuf.Bytes()
+		cfgData, err = json.Marshal(img)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
 	}
 
 	util.Outf("pushing %s -> %s (pure-Go OCI v2)", img.Ref().String(), ref.String())
-	mDigest, err := PushOCINative(ref, layerBuf.Bytes(), cfgData, img.Ref().String())
+	mDigest, err := PushOCINative(ref, layerTar, cfgData, img.Ref().String())
 	if err != nil {
 		return err
 	}
@@ -344,8 +363,11 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 		return img, nil
 	}
 
-	if !util.FileExists(filepath.Join(rootfs, "bin")) && !util.FileExists(filepath.Join(rootfs, "usr")) {
-		return nil, errs.Fail(errs.ExitFailed, "pulled image has no recognizable rootfs (no bin/ or usr/ inside)")
+	// Scratch images (FROM scratch + one static binary) have no bin/
+	// or usr/ — accept any rootfs with at least one file; guest dirs
+	// and /koto-init are added below.
+	if !rootfsHasFiles(rootfs) {
+		return nil, errs.Fail(errs.ExitFailed, "pulled image has an empty rootfs")
 	}
 	var oc OCIConfig
 	_ = util.ReadJSON(filepath.Join(bundle, "config.json"), &oc)
@@ -687,8 +709,8 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	}
 
 	rootfsDir := filepath.Join(bundle, "rootfs")
-	if !util.FileExists(filepath.Join(rootfsDir, "bin")) && !util.FileExists(filepath.Join(rootfsDir, "usr")) {
-		return errs.Fail(errs.ExitFailed, "converted image %s has no recognizable rootfs (no bin/ or usr/ inside)", src)
+	if !rootfsHasFiles(rootfsDir) {
+		return errs.Fail(errs.ExitFailed, "converted image %s has an empty rootfs", src)
 	}
 
 	var stripPaths, keepPaths []string

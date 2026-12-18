@@ -6,6 +6,8 @@
 #         KOTO_TEST_KEEP=1 keep test VMs/images; KOTO_TEST_TIMEOUT=180 per test
 #         KOTO_TEST_GITHUB=1 (default) build github.com/coffeeinit/tensemi
 #         KOTO_TEST_DB=1 (default) PostgreSQL/MariaDB/SQLite persistence matrix
+#         KOTO_TEST_LARAVEL=1 build github.com/laravel/laravel via packer
+#         KOTO_TEST_FLASK=1 build github.com/render-examples/flask-hello-world
 #           (ext4-inside, squashfs-overlay, squashfs+ext4-volume,
 #            ext4+ext4-volume; write, restart, rm+recreate verify)
 # Output: koto-test-report.txt + PASS/FAIL/SKIP summary table at end.
@@ -367,6 +369,32 @@ else
     skip github-tensemi-run "build failed (see github-tensemi-build)"
   fi
 fi
+
+section "GitHub packer apps: Laravel (PHP) + Flask (Python), run + curl"
+# laravel/laravel: composer.json + artisan + package.json (Vite) — packer
+# must pick Laravel, composer install, artisan serve on 8080.
+# render-examples/flask-hello-world: app.py (no __main__) +
+# requirements.txt (flask+gunicorn) — packer must start gunicorn on 8080.
+for app_spec in "laravel KOTO_TEST_LARAVEL github.com/laravel/laravel 18082" \
+                "flask KOTO_TEST_FLASK github.com/render-examples/flask-hello-world 18083"; do
+  set -- $app_spec; app_name=$1; app_env=$2; app_repo=$3; app_port=$4
+  eval "app_enabled=\${$app_env:-1}"
+  if [ "${KOTO_TEST_GITHUB:-1}" != "1" ] || [ "$app_enabled" != "1" ]; then
+    skip "github-$app_name" "$app_env=0 or KOTO_TEST_GITHUB=0"
+  elif [ ! -e /dev/kvm ]; then
+    skip "github-$app_name" "no /dev/kvm"
+  else
+    run "github-$app_name-build" ok --timeout 1800 "$KOTO" build -t "koto-test-$app_name-$SUFFIX:latest" "$app_repo"
+    if "$KOTO" inspect "koto-test-$app_name-$SUFFIX:latest" >>"$REPORT" 2>&1; then
+      run "github-$app_name-run" ok --timeout 120 "$KOTO" run -d --name "koto-test-$app_name-$SUFFIX" -p "$app_port:8080" "koto-test-$app_name-$SUFFIX:latest"
+      run "github-$app_name-wait" ok wait_running "koto-test-$app_name-$SUFFIX"
+      run "github-$app_name-curl" ok --timeout 240 sh -c 'for i in $(seq 1 60); do curl -fsS -m 3 http://127.0.0.1:'"$app_port"'/ && exit 0; sleep 2; done; echo "'"$app_name"' curl failed, logs:"; '"$KOTO"' logs '"koto-test-$app_name-$SUFFIX"' 2>&1 | tail -40; '"$KOTO"' exec '"koto-test-$app_name-$SUFFIX"' /bin/sh -c "ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp; ps aux 2>/dev/null || ps" 2>&1 | tail -30; exit 1'
+      run "github-$app_name-rm" ok "$KOTO" vm rm -f "koto-test-$app_name-$SUFFIX"
+    else
+      skip "github-$app_name-run" "build failed (see github-$app_name-build)"
+    fi
+  fi
+done
 
 section "CLI coverage: every command actually running (safe subset)"
 # Unsafe/interactive/credential commands are SKIPped with reason, never

@@ -140,6 +140,18 @@ func dispatch(argv []string) error {
 		return image.PullCmd(rest)
 	case "convert":
 		return image.ConvertCmd(rest)
+	case "manifest":
+		return image.ManifestCmd(rest)
+	case "search":
+		return image.RegistryGroup(append([]string{"search"}, rest...))
+	case "history":
+		return image.ImageGroup(append([]string{"history"}, rest...), imageDeps())
+	case "commit":
+		return vm.VMGroup(append([]string{"commit"}, rest...), c)
+	case "export":
+		return image.ImageGroup(append([]string{"export"}, rest...), imageDeps())
+	case "import":
+		return image.LoadCmd(rest)
 	case "registry":
 		return image.RegistryGroup(rest)
 	case "login":
