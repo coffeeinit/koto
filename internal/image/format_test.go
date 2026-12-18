@@ -139,3 +139,46 @@ func TestExtractOCITarStickyDir(t *testing.T) {
 		}
 	}
 }
+
+// php:8.3-cli-alpine shape: usrmerged symlinks (bin -> /usr/bin absolute,
+// lib -> usr/lib relative), later layer writes bin/tar through the link.
+func TestExtractOCITarSymlinkDirs(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	add := func(h *tar.Header, body []byte) {
+		h.Size = int64(len(body))
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(&tar.Header{Name: "usr/bin/", Mode: 0o755, Typeflag: tar.TypeDir}, nil)
+	add(&tar.Header{Name: "bin", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "/usr/bin"}, nil)
+	add(&tar.Header{Name: "lib", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "usr/lib"}, nil)
+	add(&tar.Header{Name: "bin/tar", Mode: 0o755, Typeflag: tar.TypeReg}, []byte("tar"))
+	add(&tar.Header{Name: "lib/libphp.so", Mode: 0o755, Typeflag: tar.TypeReg}, []byte("so"))
+	add(&tar.Header{Name: "bin/php", Mode: 0o755, Typeflag: tar.TypeReg}, []byte("php"))
+	// File replacing a symlink must not write through it.
+	add(&tar.Header{Name: "etc-link", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}, nil)
+	add(&tar.Header{Name: "etc-link", Mode: 0o644, Typeflag: tar.TypeReg}, []byte("data"))
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := extractOCITar(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"usr/bin/tar": "tar", "usr/lib/libphp.so": "so", "usr/bin/php": "php", "etc-link": "data",
+	} {
+		b, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil || string(b) != want {
+			t.Fatalf("%s = %q, %v; want %q", path, b, err, want)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(root, "bin")); err != nil || target != "/usr/bin" {
+		t.Fatalf("bin symlink = %q, %v", target, err)
+	}
+}

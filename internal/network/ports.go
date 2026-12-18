@@ -237,6 +237,29 @@ func PortRulesUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 		}
 		handles = append(handles, h2)
 
+		// Hairpin SNAT: a host-localhost client (curl 127.0.0.1:HOST)
+		// is DNAT'd in output with source 127.0.0.1; the guest reply
+		// to 127.0.0.1 is dropped as martian / by localhost isolation.
+		// Masquerade loopback-sourced DNAT traffic out the bridge so
+		// the guest replies to the gateway and conntrack un-DNATs it
+		// back to the localhost client. Guest-initiated traffic to
+		// host localhost stays dropped (input isolation unchanged).
+		hairpin := []string{
+			"oifname", n.Bridge,
+			"ip", "saddr", "127.0.0.0/8",
+			"ip", "daddr", ip,
+			p.Proto, "dport", strconv.Itoa(p.Guest),
+			"ct", "status", "dnat",
+			"masquerade",
+		}
+		h3, err := nftAddRule("postrouting", base+"-hairpin", hairpin...)
+		if err != nil {
+			_ = RemovePortRules(PortMap{Handles: handles})
+			rollback(i)
+			return ports, err
+		}
+		handles = append(handles, h3)
+
 		// Allow loopback DNAT through the bridge.
 		if p.HostIP == "" || p.HostIP == "127.0.0.1" {
 			if err := os.WriteFile(
@@ -269,7 +292,7 @@ func RemovePortRules(p PortMap) error {
 	var firstErr error
 	for _, h := range p.Handles {
 		chain, handle, ok := strings.Cut(h, ":")
-		if !ok || (chain != "prerouting" && chain != "output") {
+		if !ok || (chain != "prerouting" && chain != "output" && chain != "postrouting") {
 			if firstErr == nil {
 				firstErr = errs.Fail(errs.ExitFailed, "invalid saved nft port rule handle %q", h)
 			}

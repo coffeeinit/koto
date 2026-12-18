@@ -165,9 +165,10 @@ func HostSetup(n *Network) error {
 	// Forwarding needed for routed guest traffic when outbound NAT/restricted is enabled;
 	// keep global route_localnet untouched (disabled) so host localhost stays isolated.
 	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644)
-	if EffectiveIsolateLocalhost(n) {
-		_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet", []byte("0"), 0o644)
-	}
+	// Do NOT reset route_localnet here: PortRulesUp enables it on the
+	// bridge when a port is published, and HostSetup runs on every VM
+	// start — resetting it would break already-published ports of
+	// running VMs. Default is 0; only published ports turn it on.
 
 	base := `add table ip koto
 add chain ip koto prerouting { type nat hook prerouting priority dstnat; policy accept; }

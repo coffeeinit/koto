@@ -578,6 +578,9 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 
 		// OCI opaque whiteout: remove all lower-layer entries in this directory.
 		if base == ".wh..wh..opq" {
+			if rdir, rerr := util.ResolveInRoot(root, dir, true); rerr == nil {
+				dir = rdir
+			}
 			f, err := root.Open(dir)
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -612,6 +615,9 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			}
 
 			target := filepath.Join(dir, targetName)
+			if rtarget, rerr := util.ResolveInRoot(root, target, false); rerr == nil {
+				target = rtarget
+			}
 			if err := root.RemoveAll(target); err != nil {
 				return fmt.Errorf("apply whiteout %s: %w", target, err)
 			}
@@ -620,6 +626,9 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
+			if rrel, rerr := util.ResolveInRoot(root, rel, true); rerr == nil {
+				rel = rrel
+			}
 			if err := root.MkdirAll(rel, tarPerm(hdr.Mode)); err != nil {
 				// Belt and braces: never let a mode quirk break a
 				// pull (alpine tmp/ 0o1777); chmod restores bits.
@@ -630,8 +639,10 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			applyTarMeta(root, rel, hdr)
 
 		case tar.TypeSymlink:
-			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-				return fmt.Errorf("create symlink parent %s: %w", rel, err)
+			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
+				return fmt.Errorf("create symlink parent %s: %w", rel, rerr)
+			} else {
+				rel = rrel
 			}
 			if err := root.RemoveAll(rel); err != nil {
 				return fmt.Errorf("replace symlink %s: %w", rel, err)
@@ -648,6 +659,9 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 				return fmt.Errorf("unsafe OCI hard-link target %q", hdr.Linkname)
 			}
 
+			if rtarget, rerr := util.ResolveInRoot(root, target, true); rerr == nil {
+				target = rtarget
+			}
 			info, err := root.Stat(target)
 			if err != nil {
 				return fmt.Errorf("OCI hard-link target %s: %w", target, err)
@@ -656,8 +670,10 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 				return fmt.Errorf("OCI hard-link target is not a regular file: %s", target)
 			}
 
-			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-				return err
+			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
+				return rerr
+			} else {
+				rel = rrel
 			}
 			if err := root.RemoveAll(rel); err != nil {
 				return err
@@ -667,8 +683,15 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			}
 
 		case tar.TypeReg, tar.TypeRegA:
-			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-				return fmt.Errorf("create OCI file parent %s: %w", rel, err)
+			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
+				return fmt.Errorf("create OCI file parent %s: %w", rel, rerr)
+			} else {
+				rel = rrel
+			}
+			// A regular file replacing a symlink must not write
+			// through it (absolute targets escape os.Root).
+			if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				_ = root.RemoveAll(rel)
 			}
 
 			f, err := root.OpenFile(
@@ -691,8 +714,10 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			}
 			applyTarMeta(root, rel, hdr)
 		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
-				return fmt.Errorf("create device parent %s: %w", rel, err)
+			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
+				return fmt.Errorf("create device parent %s: %w", rel, rerr)
+			} else {
+				rel = rrel
 			}
 			_ = root.RemoveAll(rel)
 			mode := uint32(hdr.Mode) & 0o7777

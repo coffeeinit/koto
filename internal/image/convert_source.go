@@ -340,6 +340,11 @@ func extractRootfsFile(path, format, destDir string) error {
 	if _, err := util.LookTool("unsquashfs"); err != nil {
 		return err
 	}
+	// unsquashfs creates destDir itself but not its parent
+	// (/var/lib/koto/tmp/packer-XXX must exist first).
+	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
+		return errs.Fail(errs.ExitBuild, "create extract parent: %v", err)
+	}
 	return util.RunTool("unsquashfs", "-d", destDir, "-q", path)
 }
 
@@ -368,6 +373,9 @@ func extractRootfsToDir(img *Image, destDir string) error {
 	}
 	if _, err := util.LookTool("unsquashfs"); err != nil {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
+		return errs.Fail(errs.ExitBuild, "create extract parent: %v", err)
 	}
 	return util.RunTool("unsquashfs", "-d", destDir, "-q", img.Rootfs())
 }
