@@ -1,18 +1,7 @@
 # internal/packer — koto's own zero-config builder (MVP)
 
-Learned from Railpack + BuildKit, implemented in pure Go, zero external
+Own builder only — no Railpack, no BuildKit. Pure Go, zero external
 dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
-
-## What we learned / copied (concepts, not code)
-
-- **Railpack**: build = JSON *plan* — `steps[]` (inputs, commands,
-  caches, secrets-by-name), `deploy` (inputs, `startCommand`,
-  variables, paths). Detection is providers looking at marker files.
-  Plan is builder-independent.
-- **BuildKit**: content-addressed cache keyed by input digests;
-  exporters (`local`/`tar`/`oci`/`image`) — `local` gives a rootfs
-  directory directly, so koto can pack ext4/squashfs with **no OCI
-  round-trip**.
 
 ## MVP (implemented)
 
@@ -30,39 +19,36 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   3. **Python** (`requirements.txt`/`pyproject.toml`; pip install,
      app/main/server/wsgi start detection)
   Other stacks (go/rust/java/…) return nil → fall back to
-  railpack/buildkit external or koto.yml.
+  koto.yml (error suggesting it).
 - `exec.go` — cache key = canonical plan + per-file digests, records
   in `$KOTO_HOME/blobs/packer/<key>.json`; native executor assembles
   rootfs with copy/file/path only.
 - CLI: `koto build --builder packer [CONTEXT]`,
-  `koto build --plan railpack-plan.json [CONTEXT]`
+  `koto build --plan packer-plan.json [CONTEXT]`
   (`--format ext4|squashfs` direct packing via existing conversion).
-- Dockerfile builds now prefer BuildKit `exporter=local` rootfs →
-  direct ext4/squashfs, OCI exporter fallback (full config). Local
-  exporter drops image config, so final-stage CMD/ENTRYPOINT/ENV/
-  WORKDIR/USER/EXPOSE are parsed from the Dockerfile.
-- Railpack builds already exported rootfs directly; unchanged.
+- Dockerfile builds are unsupported (error suggests koto.yml/packer).
+- Exec steps run in builder rootfs: provider base image from koto's
+  own store (`koto pull node:22-alpine` / `php:8.3-cli-alpine` /
+  `python:3.12-alpine`) or `KOTO_BUILDER_ROOTFS`, via labelled chroot
+  backend (root required) where builder microVM unavailable.
 
 ## Safety rule
 
 Exec commands are **never run on the host**. A plan needing exec or a
-base image delegates to external railpack+BuildKit if installed, else
-fails with install guidance. Native = static/copy/file plans only.
+base image runs in builder rootfs/microVM, else
+fails asking for builder base image. Native = copy/file plans only.
 
 ## Roadmap / next after MVP
 
 1. **Sandboxed exec executor**: run install/build steps inside a
    throwaway koto microVM (dogfooding) or jailer+rootfs chroot —
-   removes railpack/buildkit dependency for node/python/go/rust.
+   for JS/PHP/Python.
 2. Base-image inputs via koto's own OCI pull → rootfs lower layer.
 3. Layer cache: per-step output blobs in `$KOTO_HOME/blobs` keyed by
-   step cache key (today: whole-plan record only), cache mounts for
-   npm/pip/cargo/go-build.
+   step cache key (today: whole-plan record only), cache mounts for npm/pip/composer.
 4. More providers later (go/rust/java/ruby/elixir, monorepos),
-   version resolution (mise-style), `railpack.json` overrides merge.
-5. Optional separate `koto-builder` helper binary if BuildKit/Railpack
-   Go libraries are ever embedded (see BUILD.md size analysis) —
-   never in main `koto`.
+   version resolution (mise-style), plan overrides merge.
+5. Builder microVM backend as default on KVM hosts (chroot fallback).
 6. Plan diff/`koto build --plan --dry-run` printing plan JSON for UI.
 
 ## Reusable package API (future extraction)

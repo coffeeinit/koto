@@ -11,7 +11,7 @@ func exists(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name))
 // Detect builds a plan for the three supported no-compile stacks:
 // JS/React (package.json), PHP (composer.json), Python
 // (requirements.txt/pyproject.toml). Anything else returns nil and the
-// caller falls back to railpack/buildkit external or koto.yml.
+// caller falls back to koto.yml.
 // Exec steps are for the external/sandboxed backend; the native
 // executor refuses them (host safety) — see NeedsExternal.
 func Detect(dir string) *Plan {

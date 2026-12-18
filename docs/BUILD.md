@@ -28,38 +28,25 @@ devtmpfs provides `/dev`). Unknown tar entry types fail with an
 actionable error instead of being silently dropped. Squashfs packing
 uses `-mkfs-time 0` for reproducible image timestamps.
 
-## Builders: koto.yml native, Railpack zero-config, BuildKit engine
+## Builders: koto.yml native + own packer only
 
-GitHub repos usually have no koto.yml, so `koto build` auto-detects
-(local dir or cloned GitHub repo), in this order:
+**No Railpack, no BuildKit, no Dockerfile builds, no external builder
+binaries.** Detection (local dir or cloned GitHub repo):
 
-1. **koto.yml** — native, deterministic recipe (pure-Go builder:
-   from/packages/copy/run, layer/blob dedup, no daemon, slim binary).
-2. **Dockerfile / Containerfile** — BuildKit engine via user-installed
-   `buildctl` (preferred) or `docker buildx`, exporting an OCI tarball
-   into the existing convert pipeline (`--format ext4|squashfs`).
-3. **Railpack auto-detect** — `package.json`, `requirements.txt`,
-   `pyproject.toml`, `go.mod`, `Cargo.toml`, `Gemfile`, `composer.json`,
-   `pom.xml`, `build.gradle`, `mix.exs`, `Procfile`, … Railpack
-   (Railway's zero-config builder, itself on BuildKit) builds the app;
-   koto takes its exported rootfs + detected start command
-   (railpack.json / Procfile / package.json `start`) and packs
-   squashfs/ext4 with `/koto-init`.
-4. Nothing recognizable → clear error suggesting a koto.yml.
+1. **koto.yml** — native, deterministic recipe.
+2. **packer** (`internal/packer`, see `docs/PACKER.md`) — only three
+   no-compile providers: **JS/React** (`package.json`, npm/pnpm/yarn/bun
+   by lockfile), **PHP** (`composer.json`), **Python**
+   (`requirements.txt`/`pyproject.toml`).
+3. Dockerfile-only / other stacks → clear error suggesting koto.yml.
 
-Force a path with `--builder auto|koto|dockerfile|railpack`
-(`-f Dockerfile` also works). External builders are never faked:
-missing `railpack`/`buildctl`/`docker` (or no BuildKit engine /
-`BUILDKIT_HOST`) fails with install guidance, and `koto doctor`
-reports railpack/buildctl/buildkitd/docker presence + versions as
-warnings (native koto.yml builds need none of them).
-
-Decision: **Railpack = zero-config GitHub path, BuildKit = engine
-under it + Dockerfile path, koto.yml = native deterministic path.**
-BuildKit is shelled out to, never embedded: no daemon in koto, no
-bigger binary, cache/multi-stage/secret mounts come from the user's
-BuildKit. Railpack CLI: `railpack build --name NAME --output DIR
-CONTEXT` (https://railpack.com/reference/cli).
+Force with `--builder auto|koto|packer`; `--plan packer-plan.json`
+accepts plan JSON. Install/build exec steps run inside a builder
+rootfs (provider base image pulled by koto itself, e.g.
+`koto pull node:22-alpine`, or `KOTO_BUILDER_ROOTFS` dir) via labelled
+chroot backend where a builder microVM is unavailable, microVM backend
+on KVM hosts — never on the host. Resulting rootfs is packed
+**directly** to ext4/squashfs, no OCI round-trip.
 
 ## How Fly.io / AWS do rootfs (verified notes)
 
@@ -92,38 +79,23 @@ always excluded.
 
 GitHub / git URL (shallow clone, clone removed after build,
 credentials in URLs are redacted from logs/errors and never stored).
-Repos without koto.yml build via Dockerfile/Railpack auto-detect:
+Repos without koto.yml build via packer auto-detect (JS/PHP/Python):
 
     koto build github.com/owner/repo[@ref][#subdir] [--json]
     koto build https://github.com/owner/repo.git#branch:subdir
-    koto build --builder railpack github.com/owner/repo
+    koto build --builder packer github.com/owner/repo
     koto convert github.com/owner/repo@ref
 
 This is the entry point koto-central calls: backend runs the build
 on the host and streams `--json` NDJSON progress to the UI.
 
-## Direct rootfs export (no OCI round-trip) + Go package options
+## Direct rootfs export + why no embedded BuildKit/Railpack
 
-Dockerfile/Railpack/packer builds prefer BuildKit `exporter=local`
-(rootfs directory) or Railpack's rootfs export, then koto packs
-**directly** with `mkfs.ext4`/`mksquashfs`. OCI exporter is fallback
-only (it preserves full image config; local exporter drops it, so
-final-stage CMD/ENTRYPOINT/ENV/WORKDIR/USER/EXPOSE are parsed from
-the Dockerfile). `koto build --plan railpack-plan.json` accepts a
-Railpack BuildPlan JSON, validates steps/deploy/start command, and
-executes natively (safe copy/file plans) or via external
-railpack/BuildKit — see `docs/PACKER.md`.
-
-Go packages exist if embedding were wanted:
-`github.com/railwayapp/railpack/core/plan` (BuildPlan JSON),
-`railpack/buildkit` (`ConvertPlanToLLB`), `github.com/moby/buildkit/client`
-+ `client/llb`, exporters local/tar/oci/image. **Not imported.**
-Measured here: main `koto` is ~10.4MB stripped with **zero** external
-deps (no go.sum). A throwaway module importing only
-`moby/buildkit/client`+`llb` did not finish `go mod tidy` within
-100s of downloads (containerd, grpc, otel, … transitives) — estimate
-150+ modules and +15–30MB binary, plus a BuildKit daemon still
-required at runtime. Recommendation: keep shelling out to
-railpack/buildctl today; if embedding is ever needed, ship a separate
-optional **`koto-builder` helper binary** so main `koto` stays slim
-and zero-dep. `internal/packer` is the in-tree, zero-dep path.
+Packer output is a rootfs directory packed directly with
+`mkfs.ext4`/`mksquashfs` — no OCI image round-trip. Go packages for
+Railpack/BuildKit exist (`railwayapp/railpack/core/plan`,
+`moby/buildkit/client+llb`) but are **not used**: decision is own
+packer only. Main `koto` stays ~10.4MB stripped, zero external deps
+(no go.sum); importing buildkit client alone pulls 150+ transitive
+modules (measured: `go mod tidy` did not finish in 100s) and still
+needs a daemon. `internal/packer` is the reusable zero-dep package.

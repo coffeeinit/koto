@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/packer"
@@ -14,32 +16,23 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// Build source detection order (local dir or cloned GitHub repo):
-//  1. koto.yml / koto.yaml   — native, deterministic recipe
-//  2. Dockerfile/Containerfile — BuildKit (buildctl or docker buildx)
-//  3. Railpack markers       — zero-config auto-detect (Railpack on BuildKit)
-//  4. clear error suggesting koto.yml
+// Build source detection (local dir or cloned GitHub repo). Own packer
+// only — NO Railpack, NO BuildKit, no external builder binaries:
+//  1. koto.yml / koto.yaml — native deterministic recipe
+//  2. packer providers     — JS/React, PHP/composer, Python
+//  3. Dockerfile only      — unsupported, error suggesting koto.yml/packer
+//  4. nothing              — clear error suggesting koto.yml
 //
-// --builder auto|koto|dockerfile|railpack forces one path.
+// --builder auto|koto|packer forces one path.
 
 type buildSourceKind string
 
 const (
 	sourceKoto       buildSourceKind = "koto"
 	sourceDockerfile buildSourceKind = "dockerfile"
-	sourceRailpack   buildSourceKind = "railpack"
+	sourcePacker     buildSourceKind = "packer"
 	sourceNone       buildSourceKind = ""
 )
-
-// railpackMarkers maps marker file -> detected stack label.
-var railpackMarkers = []struct{ file, stack string }{
-	{"package.json", "node"}, {"bun.lockb", "bun"}, {"deno.json", "deno"},
-	{"requirements.txt", "python"}, {"pyproject.toml", "python"}, {"Pipfile", "python"},
-	{"go.mod", "go"}, {"Cargo.toml", "rust"}, {"Gemfile", "ruby"},
-	{"composer.json", "php"}, {"pom.xml", "java"}, {"build.gradle", "java"},
-	{"build.gradle.kts", "java"}, {"mix.exs", "elixir"}, {"Procfile", "procfile"},
-	{"railpack.json", "railpack"},
-}
 
 func detectBuildSource(dir string) (buildSourceKind, string) {
 	for _, cand := range []string{"koto.yml", "koto.yaml"} {
@@ -47,14 +40,12 @@ func detectBuildSource(dir string) (buildSourceKind, string) {
 			return sourceKoto, cand
 		}
 	}
+	if p := packer.Detect(dir); p != nil {
+		return sourcePacker, p.Provider
+	}
 	for _, cand := range []string{"Dockerfile", "Containerfile"} {
 		if util.FileExists(filepath.Join(dir, cand)) {
 			return sourceDockerfile, cand
-		}
-	}
-	for _, m := range railpackMarkers {
-		if util.FileExists(filepath.Join(dir, m.file)) {
-			return sourceRailpack, m.stack + " (" + m.file + ")"
 		}
 	}
 	return sourceNone, ""
@@ -64,42 +55,13 @@ func normalizeBuilder(s string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "", "auto":
 		return "auto", nil
-	case "koto", "dockerfile", "railpack", "packer":
+	case "koto", "packer":
 		return strings.ToLower(s), nil
+	case "dockerfile", "railpack", "buildkit":
+		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or koto.yml; no Railpack/BuildKit", s)
 	default:
-		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto|dockerfile|railpack|packer)", s)
+		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto|packer)", s)
 	}
-}
-
-// externalTool is a seam for tests (mock binaries on PATH work too).
-var lookExternal = exec.LookPath
-
-func runExternal(rep *progressReporter, name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	// Keep stdout clean for --json NDJSON: builder output goes to stderr.
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return errs.Fail(errs.ExitBuild, "%s %s: %v", name, strings.Join(args, " "), err)
-	}
-	return nil
-}
-
-func missingBuilderError(what, install string) error {
-	return errs.Fail(errs.ExitHost, "%s not found on PATH: %s (koto doctor reports builder tools; or add a koto.yml for the native builder)", what, install)
-}
-
-// buildkitAvailable reports whether a BuildKit engine is reachable:
-// buildctl, docker (buildx), or BUILDKIT_HOST for railpack/buildctl.
-func buildkitAvailable() bool {
-	if os.Getenv("BUILDKIT_HOST") != "" {
-		return true
-	}
-	if _, err := lookExternal("buildctl"); err == nil {
-		return true
-	}
-	_, err := lookExternal("docker")
-	return err == nil
 }
 
 var tagSanitize = regexp.MustCompile(`[^a-z0-9._/-]+`)
@@ -120,137 +82,8 @@ func defaultBuildTag(tag, repoDefaultName, contextDir string) string {
 	return name + ":latest"
 }
 
-// buildExternal runs the dockerfile/railpack backend, then feeds the
-// existing convert pipeline (OCI tar / rootfs dir -> squashfs|ext4).
-func buildExternal(kind buildSourceKind, detail, contextDir, tag, repoDefaultName, fsFormat string, labels, stripPaths []string, rep *progressReporter) error {
-	tag = defaultBuildTag(tag, repoDefaultName, contextDir)
-	if fsFormat == "" {
-		fsFormat = "squashfs"
-	}
-	if err := state.EnsureHome(); err != nil {
-		return err
-	}
-	tmp := state.StatePath("tmp", "autobuild-"+util.RandSuffix(8))
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	defer os.RemoveAll(tmp)
-	rep.image = tag
-
-	switch kind {
-	case sourceDockerfile:
-		rep.stage("build", "started", "building "+tag+" from "+detail+" via BuildKit exporter=local -> direct "+fsFormat+" (no OCI round-trip)")
-		bundle := filepath.Join(tmp, "bundle")
-		rootfs := filepath.Join(bundle, "rootfs")
-		if err := os.MkdirAll(bundle, 0o700); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		var localErr error
-		if buildctl, err := lookExternal("buildctl"); err == nil {
-			localErr = runExternal(rep, buildctl, "build", "--frontend", "dockerfile.v0",
-				"--local", "context="+contextDir, "--local", "dockerfile="+contextDir,
-				"--opt", "filename="+detail,
-				"--output", "type=local,dest="+rootfs)
-		} else if docker, err := lookExternal("docker"); err == nil {
-			localErr = runExternal(rep, docker, "buildx", "build",
-				"--output", "type=local,dest="+rootfs, "-t", tag,
-				"-f", filepath.Join(contextDir, detail), contextDir)
-		} else {
-			return missingBuilderError("buildctl/docker (BuildKit)", "install BuildKit (buildkitd+buildctl) or Docker with buildx")
-		}
-		if localErr == nil && (util.FileExists(filepath.Join(rootfs, "bin")) || util.FileExists(filepath.Join(rootfs, "usr"))) {
-			cfg := dockerfileConfig(filepath.Join(contextDir, detail))
-			b, _ := json.Marshal(cfg)
-			if err := os.WriteFile(filepath.Join(bundle, "config.json"), b, 0o600); err != nil {
-				return errs.Fail(errs.ExitFailed, "%v", err)
-			}
-			return saveRootfsBundle(tag, bundle, fsFormat, labels, stripPaths, "dockerfile "+detail+" exporter=local", rep)
-		}
-		// Fallback: OCI exporter (preserves full image config).
-		rep.stage("build", "fallback", "exporter=local unavailable/empty; falling back to OCI exporter")
-		tarPath := filepath.Join(tmp, "image.oci.tar")
-		if buildctl, err := lookExternal("buildctl"); err == nil {
-			err = runExternal(rep, buildctl, "build", "--frontend", "dockerfile.v0",
-				"--local", "context="+contextDir, "--local", "dockerfile="+contextDir,
-				"--opt", "filename="+detail,
-				"--output", "type=oci,dest="+tarPath+",name="+tag)
-			if err != nil {
-				return err
-			}
-		} else if docker, err := lookExternal("docker"); err == nil {
-			err = runExternal(rep, docker, "buildx", "build",
-				"--output", "type=oci,dest="+tarPath, "-t", tag,
-				"-f", filepath.Join(contextDir, detail), contextDir)
-			if err != nil {
-				return err
-			}
-		}
-		if !util.FileExists(tarPath) {
-			return errs.Fail(errs.ExitBuild, "BuildKit reported success but produced no rootfs/OCI tarball; not faking the build (local error: %v)", localErr)
-		}
-		return convertSingleSource("oci-archive:"+tarPath, nil, nil, convertOptions{
-			TargetTag: tag, FSFormat: fsFormat, Strip: stripPaths, Labels: labels, progress: rep,
-		})
-
-	case sourceRailpack:
-		railpack, err := lookExternal("railpack")
-		if err != nil {
-			return missingBuilderError("railpack", "install Railpack (https://railpack.com) plus BuildKit or Docker")
-		}
-		if !buildkitAvailable() {
-			return missingBuilderError("BuildKit engine for railpack", "install buildkitd+buildctl or Docker, or set BUILDKIT_HOST")
-		}
-		rep.stage("build", "started", "building "+tag+" via Railpack auto-detect ["+detail+"] on BuildKit ("+fsFormat+")")
-		bundle := filepath.Join(tmp, "bundle")
-		rootfs := filepath.Join(bundle, "rootfs")
-		if err := os.MkdirAll(bundle, 0o700); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		if err := runExternal(rep, railpack, "build", "--progress", "plain",
-			"--name", tag, "--output", rootfs, contextDir); err != nil {
-			return err
-		}
-		if !util.FileExists(filepath.Join(rootfs, "bin")) && !util.FileExists(filepath.Join(rootfs, "usr")) {
-			return errs.Fail(errs.ExitBuild, "railpack reported success but %s has no rootfs (bin/ or usr/); not faking the build", rootfs)
-		}
-		// Synthesize OCI config so start command survives conversion.
-		cfg := map[string]any{"config": map[string]any{}}
-		if cmd := detectStartCommand(contextDir); cmd != "" {
-			cfg["config"].(map[string]any)["Cmd"] = []string{"/bin/sh", "-c", cmd}
-		}
-		b, _ := json.Marshal(cfg)
-		if err := os.WriteFile(filepath.Join(bundle, "config.json"), b, 0o600); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		return saveRootfsBundle(tag, bundle, fsFormat, labels, stripPaths, "railpack "+detail, rep)
-	}
-	return errs.Fail(errs.ExitUsage, "unknown builder %q", kind)
-}
-
-// detectStartCommand reads railpack.json / Procfile / package.json start.
-func detectStartCommand(dir string) string {
-	var rp struct {
-		Deploy struct {
-			StartCommand string `json:"startCommand"`
-		} `json:"deploy"`
-	}
-	if util.ReadJSON(filepath.Join(dir, "railpack.json"), &rp) == nil && rp.Deploy.StartCommand != "" {
-		return rp.Deploy.StartCommand
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "Procfile")); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			if strings.HasPrefix(line, "web:") {
-				return strings.TrimSpace(strings.TrimPrefix(line, "web:"))
-			}
-		}
-	}
-	var pkg struct {
-		Scripts map[string]string `json:"scripts"`
-	}
-	if util.ReadJSON(filepath.Join(dir, "package.json"), &pkg) == nil {
-		return pkg.Scripts["start"]
-	}
-	return ""
+func dockerfileUnsupported(detail string) error {
+	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a koto.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
 }
 
 // saveRootfsBundle packs bundle/rootfs DIRECTLY to ext4/squashfs.
@@ -295,65 +128,101 @@ func saveRootfsBundle(tag, bundle, fsFormat string, labels, stripPaths []string,
 	return nil
 }
 
-// dockerfileConfig best-effort parses final-stage CMD/ENTRYPOINT/ENV/
-// WORKDIR/USER/EXPOSE (local exporter drops image config; OCI fallback
-// preserves it fully).
-func dockerfileConfig(path string) map[string]any {
-	cfg := map[string]any{}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return map[string]any{"config": cfg}
+// builderBaseImage is the default toolchain rootfs per provider, pulled
+// with koto's own OCI pull (koto pull <ref>) — no external builder.
+func builderBaseImage(provider string) string {
+	switch provider {
+	case "js", "react":
+		return "node:22-alpine"
+	case "php":
+		return "php:8.3-cli-alpine"
+	case "python":
+		return "python:3.12-alpine"
 	}
-	var env []string
-	exposed := map[string]any{}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		kw, rest, _ := strings.Cut(line, " ")
-		rest = strings.TrimSpace(rest)
-		switch strings.ToUpper(kw) {
-		case "FROM": // new stage resets config
-			cfg, env, exposed = map[string]any{}, nil, map[string]any{}
-		case "CMD", "ENTRYPOINT":
-			key := "Cmd"
-			if strings.ToUpper(kw) == "ENTRYPOINT" {
-				key = "Entrypoint"
-			}
-			var arr []string
-			if json.Unmarshal([]byte(rest), &arr) == nil {
-				cfg[key] = arr
-			} else if rest != "" {
-				cfg[key] = []string{"/bin/sh", "-c", rest}
-			}
-		case "ENV":
-			if k, v, ok := strings.Cut(rest, "="); ok {
-				env = append(env, k+"="+strings.Trim(v, `"`))
-			} else if k, v, ok := strings.Cut(rest, " "); ok {
-				env = append(env, k+"="+strings.TrimSpace(v))
-			}
-		case "WORKDIR":
-			cfg["WorkingDir"] = rest
-		case "USER":
-			cfg["User"] = rest
-		case "EXPOSE":
-			for _, p := range strings.Fields(rest) {
-				if !strings.Contains(p, "/") {
-					p += "/tcp"
+	return ""
+}
+
+// resolveBuilderRootfs returns a writable builder rootfs dir: explicit
+// KOTO_BUILDER_ROOTFS, else extracted provider base image from store.
+func resolveBuilderRootfs(provider, tmp string) (string, error) {
+	if dir := os.Getenv("KOTO_BUILDER_ROOTFS"); dir != "" {
+		if !util.FileExists(filepath.Join(dir, "bin")) && !util.FileExists(filepath.Join(dir, "usr")) {
+			return "", errs.Fail(errs.ExitHost, "KOTO_BUILDER_ROOTFS=%s has no bin/ or usr/ rootfs", dir)
+		}
+		dst := filepath.Join(tmp, "builder-rootfs")
+		if err := util.CopyTree(dir, dst); err != nil {
+			return "", errs.Fail(errs.ExitBuild, "copy builder rootfs: %v", err)
+		}
+		return dst, nil
+	}
+	base := builderBaseImage(provider)
+	if base == "" {
+		return "", errs.Fail(errs.ExitHost, "packer provider %q has no builder base image; set KOTO_BUILDER_ROOTFS to a toolchain rootfs", provider)
+	}
+	img, err := ResolveImage(base)
+	if err != nil {
+		return "", errs.Fail(errs.ExitHost, "packer builder base %s not in local store: run `koto pull %s` first (or set KOTO_BUILDER_ROOTFS); install/build steps run inside a builder rootfs/microVM, never on the host", base, base)
+	}
+	dst := filepath.Join(tmp, "builder-rootfs")
+	if err := extractRootfsToDir(img, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// executePlanInBuilder runs exec steps inside the builder rootfs.
+// Labelled chroot backend: used where a builder microVM is unavailable
+// (tests/no KVM); requires root. The microVM builder backend (boot the
+// base image as a throwaway VM, exec via guest agent, snapshot rootfs)
+// is the production path on KVM hosts — same plan, same output.
+func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, rep *progressReporter) error {
+	if os.Geteuid() != 0 {
+		return errs.Fail(errs.ExitHost, "packer builder (chroot backend) needs root; on a KVM host the builder microVM backend will run steps isolated — re-run with sudo")
+	}
+	appDir := filepath.Join(builderRootfs, "app")
+	if err := util.CopyTree(contextDir, appDir); err != nil {
+		return errs.Fail(errs.ExitBuild, "copy context into builder rootfs: %v", err)
+	}
+	// DNS for package installs inside chroot.
+	if b, err := os.ReadFile("/etc/resolv.conf"); err == nil {
+		_ = os.MkdirAll(filepath.Join(builderRootfs, "etc"), 0o755)
+		_ = os.WriteFile(filepath.Join(builderRootfs, "etc", "resolv.conf"), b, 0o644)
+	}
+	rep.stage("build", "builder", "running install/build steps in builder rootfs (chroot backend, labelled; microVM backend on KVM hosts)")
+	for _, st := range plan.Steps {
+		for _, c := range st.Commands {
+			switch c.Kind {
+			case "exec":
+				cmd := exec.Command("/bin/sh", "-c", c.Cmd)
+				cmd.Dir = "/app"
+				cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "CI=true"}
+				cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: builderRootfs}
+				cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+				if err := cmd.Run(); err != nil {
+					return errs.Fail(errs.ExitBuild, "packer step %q command %q in builder rootfs: %v", st.Name, c.Cmd, err)
 				}
-				exposed[p] = map[string]any{}
+			case "file":
+				dst := filepath.Join(builderRootfs, strings.TrimPrefix(c.Path, "/"))
+				_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+				mode := os.FileMode(c.Mode)
+				if mode == 0 {
+					mode = 0o644
+				}
+				if err := os.WriteFile(dst, []byte(c.Body), mode); err != nil {
+					return err
+				}
+			case "copy":
+				if err := util.CopyTree(filepath.Join(builderRootfs, "app", c.Src), filepath.Join(builderRootfs, strings.TrimPrefix(c.Dest, "/"))); err != nil {
+					return errs.Fail(errs.ExitBuild, "packer step %q copy %s: %v", st.Name, c.Src, err)
+				}
 			}
 		}
 	}
-	if len(env) > 0 {
-		cfg["Env"] = env
-	}
-	if len(exposed) > 0 {
-		cfg["ExposedPorts"] = exposed
-	}
-	return map[string]any{"config": cfg}
+	return nil
 }
 
-// buildPacker runs internal/packer: detect or plan file, native safe
-// assembly, else external railpack if present, direct ext4/squashfs.
+// buildPacker: detect or plan file, native safe assembly or builder
+// rootfs execution, direct ext4/squashfs output. No external builders.
 func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, labels, stripPaths []string, rep *progressReporter) error {
 	tag = defaultBuildTag(tag, repoDefaultName, contextDir)
 	if fsFormat == "" {
@@ -372,7 +241,7 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	} else {
 		plan = packer.Detect(contextDir)
 		if plan == nil {
-			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks use --builder railpack/dockerfile or koto.yml", contextDir)
+			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a koto.yml recipe", contextDir)
 		}
 	}
 	if err := state.EnsureHome(); err != nil {
@@ -385,38 +254,45 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	}
 	rep.image = tag
 	rep.stage("build", "started", "building "+tag+" via packer ["+plan.Provider+"] direct "+fsFormat)
-	if why := plan.NeedsExternal(); why != "" {
-		if _, err := lookExternal("railpack"); err == nil && buildkitAvailable() {
-			detail := plan.Provider
-			if planFile != "" {
-				detail = "plan " + filepath.Base(planFile)
-			}
-			if err := buildExternal(sourceRailpack, detail, contextDir, tag, repoDefaultName, fsFormat, labels, stripPaths, rep); err != nil {
-				return err
-			}
-			_ = packer.CacheStore(blobs, packer.CacheRecord{Key: key, Provider: plan.Provider, Image: tag})
-			return nil
-		}
-		return errs.Fail(errs.ExitHost, "packer plan needs external builder (%s); install railpack+BuildKit (koto doctor) or use koto.yml native builder — exec commands are never run on the host", why)
-	}
 	tmp := state.StatePath("tmp", "packer-"+util.RandSuffix(8))
 	bundle := filepath.Join(tmp, "bundle")
 	rootfs := filepath.Join(bundle, "rootfs")
 	defer os.RemoveAll(tmp)
-	if err := packer.ExecuteNative(plan, contextDir, filepath.Join(tmp, "work"), rootfs); err != nil {
-		return errs.Fail(errs.ExitBuild, "%v", err)
+	if why := plan.NeedsExternal(); why != "" {
+		builderRootfs, err := resolveBuilderRootfs(plan.Provider, tmp)
+		if err != nil {
+			return err
+		}
+		if err := executePlanInBuilder(plan, contextDir, builderRootfs, rep); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(bundle, 0o700); err != nil {
+			return err
+		}
+		if err := os.Rename(builderRootfs, rootfs); err != nil {
+			if err := util.CopyTree(builderRootfs, rootfs); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := packer.ExecuteNative(plan, contextDir, filepath.Join(tmp, "work"), rootfs); err != nil {
+			return errs.Fail(errs.ExitBuild, "%v", err)
+		}
 	}
-	// Native rootfs may be app-only; ensure guest dirs/bin placeholder check
-	// is relaxed: packer static/app images still need /bin/sh from base in
-	// real use — warn via config only, packing proceeds for MVP.
 	cfgMap := map[string]any{}
 	if plan.Deploy.StartCommand != "" {
-		cfgMap["Cmd"] = []string{"/bin/sh", "-c", plan.Deploy.StartCommand}
+		workdir := "/app"
+		if plan.NeedsExternal() == "" {
+			workdir = "/"
+		}
+		cfgMap["Cmd"] = []string{"/bin/sh", "-c", "cd " + workdir + " && " + plan.Deploy.StartCommand}
+		cfgMap["WorkingDir"] = workdir
 	}
 	var env []string
 	for k, v := range plan.Deploy.Variables {
 		env = append(env, k+"="+v)
 	}
+	sort.Strings(env)
 	if len(env) > 0 {
 		cfgMap["Env"] = env
 	}

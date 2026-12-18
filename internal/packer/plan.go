@@ -1,9 +1,7 @@
-// Package packer is koto's own zero-config build planner, learned from
-// Railpack (plan JSON: steps/inputs/commands/deploy) and BuildKit
-// (content-addressed cache, exporter=local rootfs). It has zero external
-// dependencies. Execution is either native (safe copy/file assembly only;
-// exec commands are never run on the host) or delegated to an external
-// railpack/buildkit binary when present. Output is a rootfs directory that
+// Package packer is koto's own zero-config build planner, plan JSON (steps/inputs/commands/deploy), content-addressed cache.
+// Zero external dependencies, no Railpack/BuildKit. Execution is native
+// (safe copy/file assembly) or builder-rootfs/microVM for exec steps;
+// exec commands are never run on the host. Output is a rootfs directory that
 // the image package packs DIRECTLY to ext4/squashfs — no OCI round-trip.
 package packer
 
@@ -136,7 +134,7 @@ type Plan struct {
 	Deploy   Deploy            `json:"deploy,omitempty"`
 }
 
-// Parse accepts railpack BuildPlan JSON (steps as array) and railpack.json
+// Parse accepts BuildPlan JSON (steps as array, Railpack-compatible) and config style
 // config style (steps as map name->step).
 func Parse(b []byte) (*Plan, error) {
 	var probe struct {

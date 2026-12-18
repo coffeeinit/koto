@@ -121,27 +121,7 @@ func DoctorCmd(rest []string) error {
 		_, err := exec.LookPath(t)
 		warn(err == nil, "tool "+t+" (ext4 volumes)", "")
 	}
-	// Optional external builders: Railpack (zero-config) on BuildKit.
-	for _, t := range []struct{ name, hint string }{
-		{"railpack", "zero-config GitHub/app builds (https://railpack.com)"},
-		{"buildctl", "BuildKit client for Dockerfile/railpack builds"},
-		{"buildkitd", "BuildKit daemon"},
-		{"docker", "docker buildx Dockerfile builds"},
-	} {
-		p, err := exec.LookPath(t.name)
-		if err != nil {
-			warn(false, "builder "+t.name, " — not on PATH: "+t.hint)
-			continue
-		}
-		ver := ""
-		for _, arg := range []string{"--version", "version"} {
-			if out, verr := exec.Command(p, arg).CombinedOutput(); verr == nil && len(out) > 0 {
-				ver = " " + strings.TrimSpace(strings.Split(string(out), "\n")[0])
-				break
-			}
-		}
-		warn(true, "builder "+t.name, ver)
-	}
+	// Own packer only: no Railpack/BuildKit/Docker builder checks.
 	warn(os.Geteuid() == 0, "running as root (needed to start VMs)", "")
 	_, bridgeErr := util.RunToolOut("ip", "link", "show", errs.DefaultBridge)
 	warn(bridgeErr == nil, "bridge "+errs.DefaultBridge+" (created on first run)", "")

@@ -45,7 +45,7 @@ func BuildGroup(rest []string) error {
 }
 
 // Build implements `koto build` / `koto image build`. Detection order:
-// koto.yml (native) -> Dockerfile (BuildKit) -> Railpack auto-detect.
+// koto.yml (native) -> packer (JS/React, PHP, Python). No Railpack/BuildKit.
 // It only builds and stores microVM images and never starts a VM.
 func Build(rest []string) error {
 	var ymlFile, tag, fsFormat, builder, planFile string
@@ -133,10 +133,7 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 	if ymlFile != "" && util.FileExists(ymlFile) {
 		base := filepath.Base(ymlFile)
 		if base == "Dockerfile" || base == "Containerfile" {
-			if builder == "koto" || builder == "railpack" {
-				return errs.Fail(errs.ExitUsage, "-f %s is a Dockerfile; use --builder dockerfile (or auto)", ymlFile)
-			}
-			return buildExternal(sourceDockerfile, base, filepath.Dir(ymlFile), tag, repoDefaultName, fsFormat, labels, stripPaths, rep)
+			return dockerfileUnsupported(base)
 		}
 	}
 	if ymlFile == "" {
@@ -146,54 +143,26 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 			if kind != sourceKoto {
 				return errs.Fail(errs.ExitUsage, "--builder koto but no koto.yml in %s; add a koto.yml recipe or use --builder auto", contextDir)
 			}
-		case "dockerfile":
-			if kind != sourceDockerfile {
-				// koto.yml may coexist; dockerfile builder only needs the Dockerfile.
-				found := false
-				for _, cand := range []string{"Dockerfile", "Containerfile"} {
-					if util.FileExists(filepath.Join(contextDir, cand)) {
-						kind, detail, found = sourceDockerfile, cand, true
-						break
-					}
-				}
-				if !found {
-					return errs.Fail(errs.ExitUsage, "--builder dockerfile but no Dockerfile/Containerfile in %s", contextDir)
-				}
-			}
-			return buildExternal(kind, detail, contextDir, tag, repoDefaultName, fsFormat, labels, stripPaths, rep)
-		case "railpack":
-			if kind == sourceNone {
-				return errs.Fail(errs.ExitUsage, "--builder railpack but no recognizable app in %s (looked for package.json, requirements.txt, go.mod, Cargo.toml, Gemfile, composer.json, pom.xml, …); add a koto.yml for a deterministic build", contextDir)
-			}
-			if kind != sourceRailpack {
-				// Forced railpack: re-detect markers ignoring koto.yml/Dockerfile.
-				for _, m := range railpackMarkers {
-					if util.FileExists(filepath.Join(contextDir, m.file)) {
-						kind, detail = sourceRailpack, m.stack+" ("+m.file+")"
-						break
-					}
-				}
-				if kind != sourceRailpack {
-					return errs.Fail(errs.ExitUsage, "--builder railpack but no recognizable app markers in %s; add a koto.yml", contextDir)
-				}
-			}
-			return buildExternal(kind, detail, contextDir, tag, repoDefaultName, fsFormat, labels, stripPaths, rep)
-		default: // auto: koto.yml -> Dockerfile -> railpack -> error
+		case "packer":
+			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
+		default: // auto: koto.yml -> packer -> dockerfile-unsupported -> error
 			switch kind {
-			case sourceDockerfile, sourceRailpack:
-				return buildExternal(kind, detail, contextDir, tag, repoDefaultName, fsFormat, labels, stripPaths, rep)
+			case sourcePacker:
+				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
+			case sourceDockerfile:
+				return dockerfileUnsupported(detail)
 			case sourceNone:
-				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no koto.yml, no Dockerfile, and no recognizable app (package.json/requirements.txt/go.mod/Cargo.toml/Gemfile/composer.json/pom.xml/…). Add a koto.yml recipe (native, deterministic) or a Dockerfile", contextDir)
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no koto.yml and no packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml). Add a koto.yml recipe (native, deterministic)", contextDir)
 			}
 		}
 		ymlFile = filepath.Join(contextDir, detail)
 	}
 	if !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (add koto.yml, a Dockerfile, or an app Railpack can detect; or use koto pull/convert for OCI images)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (add koto.yml or a packer-supported JS/PHP/Python app; or use koto pull/convert for OCI images)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
-		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want koto.yml, or a Dockerfile with --builder dockerfile", ymlFile)
+		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want koto.yml", ymlFile)
 	}
 
 	y, err := LoadKotoYML(ymlFile)

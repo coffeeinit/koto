@@ -161,16 +161,14 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
 	"inspect": "usage: koto inspect [--json|-o json] [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--builder auto|koto|dockerfile|railpack|packer] [--plan railpack-plan.json] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
+	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--builder auto|koto|packer] [--plan packer-plan.json] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
 Builds microVM images. Detection order: koto.yml (native, deterministic) ->
-Dockerfile (BuildKit via buildctl/docker buildx) -> Railpack auto-detect
-(package.json/requirements.txt/go.mod/Cargo.toml/... on BuildKit).
-Dockerfile/Railpack/packer prefer exporter=local rootfs packed DIRECTLY to
-ext4/squashfs (OCI exporter fallback); --plan accepts Railpack BuildPlan JSON;
---builder packer uses koto internal/packer (native safe assembly or external). missing railpack/buildkit binaries error with install guidance.
-CONTEXT may be a local directory or a GitHub/Git URL (e.g. https://github.com/user/repo#main:subdir),
-so repos without koto.yml still build zero-config.
+packer (own builder: JS/React, PHP/composer, Python; install/build steps run
+in a builder rootfs/microVM, never on host, output direct ext4/squashfs).
+No Railpack, no BuildKit, no Dockerfile builds. --plan accepts packer plan
+JSON (Railpack BuildPlan compatible). CONTEXT may be a local directory or a
+GitHub/Git URL, so repos without koto.yml still build zero-config.
 `,
 	"convert": `usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]
 

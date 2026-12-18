@@ -1,8 +1,6 @@
 package image
 
 import (
-	"archive/tar"
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -29,24 +27,33 @@ func TestDetectBuildSourceOrder(t *testing.T) {
 	if k, _ := detectBuildSource(dir); k != sourceNone {
 		t.Fatalf("empty dir = %q", k)
 	}
-	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node ."}}`)
-	if k, d := detectBuildSource(dir); k != sourceRailpack || !strings.Contains(d, "node") {
-		t.Fatalf("package.json = %q %q", k, d)
-	}
 	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
 	if k, _ := detectBuildSource(dir); k != sourceDockerfile {
-		t.Fatalf("dockerfile precedence = %q", k)
+		t.Fatalf("dockerfile = %q", k)
+	}
+	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node ."}}`)
+	if k, d := detectBuildSource(dir); k != sourcePacker || d != "js" {
+		t.Fatalf("package.json = %q %q", k, d)
 	}
 	writeFile(t, filepath.Join(dir, "koto.yml"), "name: x\nfrom: alpine:3.20\n")
 	if k, _ := detectBuildSource(dir); k != sourceKoto {
 		t.Fatalf("koto.yml precedence = %q", k)
 	}
-	for marker := range map[string]bool{"requirements.txt": true, "go.mod": true, "Cargo.toml": true, "Gemfile": true, "composer.json": true, "pom.xml": true} {
+	for marker, want := range map[string]string{"composer.json": "php", "requirements.txt": "python", "pyproject.toml": "python"} {
 		d2 := t.TempDir()
 		writeFile(t, filepath.Join(d2, marker), "x")
-		if k, _ := detectBuildSource(d2); k != sourceRailpack {
-			t.Fatalf("%s = %q", marker, k)
+		if k, d := detectBuildSource(d2); k != sourcePacker || d != want {
+			t.Fatalf("%s = %q %q", marker, k, d)
 		}
+	}
+	// Unsupported stacks fall back to none/dockerfile error, never external.
+	d3 := t.TempDir()
+	writeFile(t, filepath.Join(d3, "go.mod"), "module x")
+	if k, _ := detectBuildSource(d3); k != sourceNone {
+		t.Fatalf("go.mod = %q, want none", k)
+	}
+	if _, err := normalizeBuilder("railpack"); err == nil || !strings.Contains(err.Error(), "removed") {
+		t.Fatalf("railpack builder err = %v", err)
 	}
 	if _, err := normalizeBuilder("bogus"); err == nil {
 		t.Fatal("bogus builder accepted")
@@ -61,98 +68,26 @@ func TestBuildNoSourceSuggestsKotoYML(t *testing.T) {
 	}
 }
 
-func TestBuildRailpackMissingBinaryActionable(t *testing.T) {
+func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
-	t.Setenv("PATH", t.TempDir()) // no railpack/buildkit/docker
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node ."}}`)
+	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
 	err := Build([]string{dir})
-	if err == nil || !strings.Contains(err.Error(), "railpack not found") {
+	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "koto.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-func prependMockBin(t *testing.T, name, script string) {
-	t.Helper()
-	binDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-}
-
-func TestBuildRailpackMockBinary(t *testing.T) {
+func TestBuildPackerExecNeedsBuilderRootfs(t *testing.T) {
 	installMockPackTools(t, "")
 	t.Setenv("KOTO_HOME", t.TempDir())
-	prependMockBin(t, "buildctl", "#!/bin/sh\nexit 0\n")
-	prependMockBin(t, "railpack", `#!/bin/sh
-set -e
-OUT=""
-while [ $# -gt 0 ]; do case "$1" in --output) OUT="$2"; shift 2;; *) shift;; esac; done
-mkdir -p "$OUT/bin" "$OUT/usr/bin" "$OUT/app"
-printf '#!/bin/sh\n' > "$OUT/bin/sh"
-echo hello > "$OUT/app/index.js"
-`)
+	t.Setenv("KOTO_BUILDER_ROOTFS", "")
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
-	if err := Build([]string{"-t", "railapp:latest", dir}); err != nil {
-		t.Fatalf("railpack build: %v", err)
-	}
-	img, err := LoadImage(ImageRef{Repo: "railapp", Tag: "latest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if img.RootfsFormat != "squashfs" || len(img.Config.Cmd) != 3 || img.Config.Cmd[2] != "node index.js" {
-		t.Fatalf("img = %+v cmd=%v", img, img.Config.Cmd)
-	}
-}
-
-func TestBuildDockerfileMockBuildctl(t *testing.T) {
-	installMockPackTools(t, "")
-	t.Setenv("KOTO_HOME", t.TempDir())
-	// Fixture OCI archive the mock buildctl copies to --output dest.
-	layer := makeGzipTar(t, map[string]string{"bin/sh": "#!/bin/sh\n", "usr/bin/app": "x"})
-	cfg, _ := json.Marshal(map[string]any{"architecture": "amd64", "os": "linux",
-		"config": map[string]any{"Cmd": []string{"/usr/bin/app"}}})
-	manifest, _ := json.Marshal(map[string]any{"schemaVersion": 2,
-		"mediaType": "application/vnd.oci.image.manifest.v1+json",
-		"config":    map[string]any{"mediaType": "application/vnd.oci.image.config.v1+json", "digest": shaHex(cfg), "size": len(cfg)},
-		"layers":    []map[string]any{{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": shaHex(layer), "size": len(layer)}}})
-	index, _ := json.Marshal(map[string]any{"schemaVersion": 2,
-		"manifests": []map[string]any{{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": shaHex(manifest), "size": len(manifest)}}})
-	var buf bytes.Buffer
-	tw := tar.NewWriter(&buf)
-	for name, body := range map[string][]byte{
-		"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`), "index.json": index,
-		"blobs/sha256/" + strings.TrimPrefix(shaHex(manifest), "sha256:"): manifest,
-		"blobs/sha256/" + strings.TrimPrefix(shaHex(cfg), "sha256:"):      cfg,
-		"blobs/sha256/" + strings.TrimPrefix(shaHex(layer), "sha256:"):    layer,
-	} {
-		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))})
-		_, _ = tw.Write(body)
-	}
-	_ = tw.Close()
-	fixture := filepath.Join(t.TempDir(), "fixture.oci.tar")
-	if err := os.WriteFile(fixture, buf.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	prependMockBin(t, "buildctl", `#!/bin/sh
-set -e
-for a in "$@"; do case "$a" in type=oci,dest=*) DEST=$(echo "$a" | sed 's/type=oci,dest=//;s/,.*//');; esac; done
-cp "`+fixture+`" "$DEST"
-`)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\nCMD [\"/usr/bin/app\"]\n")
-	writeFile(t, filepath.Join(dir, "package.json"), `{}`) // dockerfile wins over railpack
-	if err := Build([]string{"-t", "dockapp:latest", dir}); err != nil {
-		t.Fatalf("dockerfile build: %v", err)
-	}
-	img, err := LoadImage(ImageRef{Repo: "dockapp", Tag: "latest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(img.Config.Cmd) != 1 || img.Config.Cmd[0] != "/usr/bin/app" {
-		t.Fatalf("cmd = %v", img.Config.Cmd)
+	writeFile(t, filepath.Join(dir, "index.js"), "console.log(1)")
+	err := Build([]string{"--builder", "packer", "-t", "jsapp:latest", dir})
+	if err == nil || !strings.Contains(err.Error(), "builder base") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -239,30 +174,6 @@ func TestRegistryPushPullSearchMockKotoRegistry(t *testing.T) {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-func TestBuildDockerfileLocalExporterDirect(t *testing.T) {
-	installMockPackTools(t, "")
-	t.Setenv("KOTO_HOME", t.TempDir())
-	prependMockBin(t, "buildctl", `#!/bin/sh
-set -e
-for a in "$@"; do case "$a" in type=local,dest=*) DEST=$(echo "$a" | sed 's/type=local,dest=//');; type=oci*) echo "oci should not be used" >&2; exit 9;; esac; done
-mkdir -p "$DEST/bin" "$DEST/usr/bin"
-printf '#!/bin/sh\n' > "$DEST/bin/sh"
-echo app > "$DEST/usr/bin/app"
-`)
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\nENV PORT=8080\nEXPOSE 8080\nCMD [\"/usr/bin/app\"]\n")
-	if err := Build([]string{"-t", "localapp:latest", "--format", "ext4", dir}); err != nil {
-		t.Fatalf("local exporter build: %v", err)
-	}
-	img, err := LoadImage(ImageRef{Repo: "localapp", Tag: "latest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if img.RootfsFormat != "ext4" || len(img.Config.Cmd) != 1 || img.Config.Cmd[0] != "/usr/bin/app" || len(img.Config.Env) != 1 {
-		t.Fatalf("img format=%s cmd=%v env=%v", img.RootfsFormat, img.Config.Cmd, img.Config.Env)
-	}
-}
-
 func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	installMockPackTools(t, "")
 	t.Setenv("KOTO_HOME", t.TempDir())
@@ -273,8 +184,9 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	// otherwise actionable error (never host-exec). Mock railpack present
 	// in PATH from earlier tests is not guaranteed, so accept either a
 	// built image or the actionable external-builder error.
-	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err != nil && !strings.Contains(err.Error(), "external builder") && !strings.Contains(err.Error(), "railpack") {
-		t.Fatalf("packer js: %v", err)
+	t.Setenv("KOTO_BUILDER_ROOTFS", "")
+	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "builder base") {
+		t.Fatalf("packer js err = %v", err)
 	}
 	// plan JSON (copy/file only -> native)
 	plan := filepath.Join(dir, "railpack-plan.json")
@@ -291,10 +203,10 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	if err := Build([]string{"--plan", plan, dir}); err == nil || !strings.Contains(err.Error(), "invalid --plan") {
 		t.Fatalf("invalid plan err=%v", err)
 	}
-	// exec plan without external builder: actionable, never host-exec
-	t.Setenv("PATH", t.TempDir())
+	// exec plan without builder rootfs: actionable, never host-exec
+	t.Setenv("KOTO_BUILDER_ROOTFS", "")
 	writeFile(t, plan, `{"steps":[{"name":"build","inputs":[{"local":true}],"commands":["make"]}],"deploy":{"inputs":[{"step":"build"}],"startCommand":"./app"}}`)
-	if err := Build([]string{"--plan", plan, dir}); err == nil || !strings.Contains(err.Error(), "never run on the host") {
+	if err := Build([]string{"--plan", plan, dir}); err == nil || !strings.Contains(err.Error(), "never on the host") && !strings.Contains(err.Error(), "builder") {
 		t.Fatalf("exec plan err=%v", err)
 	}
 }
