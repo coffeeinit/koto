@@ -1,4 +1,4 @@
-# Koto Architecture (`v1.0.0`)
+# Koto Architecture (`v1.0.0-beta`)
 
 Koto is a minimalist, single-binary microVM orchestrator written in pure Go with zero external runtime dependencies beyond standard Linux kernel facilities (`KVM`, `tap`/`bridge`, `nftables`, `cgroups v2`) and Firecracker `v1.19.0`.
 

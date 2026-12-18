@@ -71,6 +71,14 @@ Share only the summary tail + FAILED lines.
   `--spread/--require` exit 2.
 - No Railpack, no BuildKit, no Dockerfile builds — by design.
 
+## Beta tag gate (owner only, do not automate)
+
+1. KVM test-all green (except registry-search SKIP).
+2. Owner merges branch to main personally.
+3. Tag `v1.0.0-beta` — release workflow builds amd64/arm64 tarballs +
+   SHA256SUMS, marks the GitHub release **prerelease**, notes from
+   `docs/RELEASE-v1.0.0-beta.md`. Full instructions there.
+
 ## GA gate
 
 1. All KVM items above green in one test-all run.

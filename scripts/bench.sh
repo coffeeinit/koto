@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible Koto v1.0.0 microVM cold-boot and exec benchmark.
+# Reproducible Koto v1.0.0-beta microVM cold-boot and exec benchmark.
 # Usage: sudo ./scripts/bench.sh [IMAGE] [COUNT]
 
 set -Eeuo pipefail
@@ -28,7 +28,7 @@ if ! [[ "$MEM" =~ ^[1-9][0-9]*$ ]] ||
     exit 1
 fi
 
-echo "== Koto v1.0.0 microVM Benchmark =="
+echo "== Koto v1.0.0-beta microVM Benchmark =="
 koto version
 
 echo "Image: $IMAGE"

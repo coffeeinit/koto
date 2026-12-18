@@ -42,8 +42,8 @@ jobs:
             mkdir -p "dist/pkg-${arch}"
             cp "dist/koto-linux-${arch}" "dist/pkg-${arch}/koto"
             cp "dist/koto-init-linux-${arch}" "dist/pkg-${arch}/koto-init"
-            cp README.md LICENSE install.sh docs/INSTALL.md docs/BETA-CHECKLIST.md "dist/pkg-${arch}/"
-            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE install.sh INSTALL.md BETA-CHECKLIST.md
+            cp README.md LICENSE install.sh docs/INSTALL.md docs/BETA-CHECKLIST.md docs/RELEASE-v1.0.0-beta.md "dist/pkg-${arch}/"
+            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE install.sh INSTALL.md BETA-CHECKLIST.md RELEASE-v1.0.0-beta.md
             rm -rf "dist/pkg-${arch}"
           done
 
@@ -56,10 +56,11 @@ jobs:
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 &&
             gh release edit "${GITHUB_REF_NAME}" \
               --title "Koto ${GITHUB_REF_NAME}" \
-              --notes-file RELEASE.md ||
+              --notes-file docs/RELEASE-v1.0.0-beta.md ||
             gh release create "${GITHUB_REF_NAME}" \
+              $(case "${GITHUB_REF_NAME}" in *-*) echo --prerelease;; esac) \
               --title "Koto ${GITHUB_REF_NAME}" \
-              --notes-file RELEASE.md
+              --notes-file docs/RELEASE-v1.0.0-beta.md
 
           gh release upload "${GITHUB_REF_NAME}" \
             dist/koto-*.tar.gz \

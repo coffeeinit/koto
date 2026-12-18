@@ -17,7 +17,7 @@ import (
 
 // KotoVersion and BuildTime are set by main via -ldflags at build time.
 var (
-	KotoVersion = "1.0.0"
+	KotoVersion = "1.0.0-beta"
 	BuildTime   = "unknown"
 )
 

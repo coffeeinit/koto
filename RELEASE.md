@@ -21,7 +21,7 @@ Target runtime: **Firecracker `v1.19.0` Swagger/API** (`1` Linux host, `/dev/kvm
 
 ## Firecracker `v1.19.0` Verification Checklist (`[verify]`)
 
-- [x] `koto version` reports `1.0.0` and Firecracker `v1.19.0` target
+- [x] `koto version` reports `1.0.0-beta` and Firecracker `v1.19.0` target
 - [x] `koto build -f koto.yml` builds microVM images strictly from `koto.yml` recipes (preserving `/init -> /sbin/tini` and `template.*` labels) without touching Dockerfiles or external daemons
 - [x] `koto run` checks local store first, else builds from `koto.yml`, else pulls via pure-Go OCI Distribution v2
 - [x] `koto run --pcie-hotplug-ports 2 ...` omits `pci=off` in `/boot-source` kernel args and allows `koto vm drive detach VM vol0 --force`

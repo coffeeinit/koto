@@ -147,7 +147,7 @@ func CompletionCmd(rest []string) error {
 	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
 	case "bash":
-		fmt.Printf(`# koto v1.0.0 bash completion
+		fmt.Printf(`# koto v1.0.0-beta bash completion
 _koto_completions() {
   local cur prev
   cur="${COMP_WORDS[COMP_CWORD]}"
@@ -175,7 +175,7 @@ complete -F _koto_completions koto
 `, cmds)
 	case "zsh":
 		fmt.Printf(`#compdef koto
-# koto v1.0.0 zsh completion
+# koto v1.0.0-beta zsh completion
 _koto() {
   local -a subcmds
   subcmds=(%s)
@@ -188,7 +188,7 @@ _koto() {
 compdef _koto koto
 `, cmds)
 	case "fish":
-		fmt.Printf("# koto v1.0.0 fish completion\ncomplete -c koto -f\n")
+		fmt.Printf("# koto v1.0.0-beta fish completion\ncomplete -c koto -f\n")
 		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "pull", "push", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "registry", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
 			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
 		}
