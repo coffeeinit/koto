@@ -44,6 +44,10 @@ type ociManifest struct {
 // into bundleDir ({bundleDir}/config.json + {bundleDir}/rootfs) with SHA256 digest checks
 // and whiteout handling, without needing skopeo or umoci.
 func PullOCINative(ref ImageRef, bundleDir string) error {
+	return pullOCINative(ref, bundleDir, humanReporter("pull"))
+}
+
+func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error {
 	baseURL, repo := registryBaseURL(ref)
 	hc := &http.Client{Timeout: 60 * time.Second}
 
@@ -98,7 +102,8 @@ func PullOCINative(ref ImageRef, bundleDir string) error {
 
 	rootfs := filepath.Join(bundleDir, "rootfs")
 	for idx, layer := range m.Layers {
-		util.Outf("  layer %d/%d  %s (%s)", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size))
+		rep.step("layer", idx+1, len(m.Layers),
+			fmt.Sprintf("  layer %d/%d  %s (%s)", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size)))
 		blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, layer.Digest)
 		if err := downloadAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs); err != nil {
 			return err

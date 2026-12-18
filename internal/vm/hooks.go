@@ -178,3 +178,6 @@ func VolumeDetach(volName, vmName string) error {
 
 // Keep the cli import used when the helpers above are trimmed.
 var _ = cli.NewFlags
+
+// GrowFSHook is wired in wire.go to the guest agent grow-fs operation.
+var GrowFSHook func(v *KotoVM, drive string) error

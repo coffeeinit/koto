@@ -58,10 +58,10 @@ type MmdsConfig struct {
 
 // Logger maps PUT /logger.
 type Logger struct {
-	LogPath       string `json:"log_path"`
-	Level         string `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
-	ShowLevel     bool   `json:"show_level,omitempty"`
-	ShowLogOrigin bool   `json:"show_log_origin,omitempty"`
+	LogPath       string   `json:"log_path"`
+	Level         string   `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
+	ShowLevel     bool     `json:"show_level,omitempty"`
+	ShowLogOrigin bool     `json:"show_log_origin,omitempty"`
 	Options       []string `json:"options,omitempty"`
 }
 
@@ -70,30 +70,36 @@ type Metrics struct {
 	MetricsPath string `json:"metrics_path"`
 }
 
-func (c *Client) GetBalloon() ([]byte, error)                 { return c.Get("/balloon") }
-func (c *Client) PutBalloon(b Balloon) error                  { return c.Do("PUT", "/balloon", b) }
-func (c *Client) PatchBalloon(u BalloonUpdate) error          { return c.Do("PATCH", "/balloon", u) }
-func (c *Client) GetBalloonStats() ([]byte, error)            { return c.Get("/balloon/statistics") }
-func (c *Client) PatchBalloonStats(s BalloonStatsUpdate) error { return c.Do("PATCH", "/balloon/statistics", s) }
-func (c *Client) GetBalloonHintingStatus() ([]byte, error)    { return c.Get("/balloon/hinting/status") }
+func (c *Client) GetBalloon() ([]byte, error)        { return c.Get("/balloon") }
+func (c *Client) PutBalloon(b Balloon) error         { return c.Do("PUT", "/balloon", b) }
+func (c *Client) PatchBalloon(u BalloonUpdate) error { return c.Do("PATCH", "/balloon", u) }
+func (c *Client) GetBalloonStats() ([]byte, error)   { return c.Get("/balloon/statistics") }
+func (c *Client) PatchBalloonStats(s BalloonStatsUpdate) error {
+	return c.Do("PATCH", "/balloon/statistics", s)
+}
+func (c *Client) GetBalloonHintingStatus() ([]byte, error) { return c.Get("/balloon/hinting/status") }
 func (c *Client) StartBalloonHinting(s *BalloonHintingStart) error {
 	if s == nil {
 		return c.Do("POST", "/balloon/hinting/start", map[string]any{})
 	}
 	return c.Do("POST", "/balloon/hinting/start", s)
 }
-func (c *Client) StopBalloonHinting() error { return c.Do("POST", "/balloon/hinting/stop", map[string]any{}) }
+func (c *Client) StopBalloonHinting() error {
+	return c.Do("POST", "/balloon/hinting/stop", map[string]any{})
+}
 
-func (c *Client) GetHotplugMemory() ([]byte, error)               { return c.Get("/hotplug/memory") }
-func (c *Client) PutHotplugMemory(m HotplugMemory) error          { return c.Do("PUT", "/hotplug/memory", m) }
-func (c *Client) PatchHotplugMemory(u HotplugMemoryUpdate) error  { return c.Do("PATCH", "/hotplug/memory", u) }
+func (c *Client) GetHotplugMemory() ([]byte, error)      { return c.Get("/hotplug/memory") }
+func (c *Client) PutHotplugMemory(m HotplugMemory) error { return c.Do("PUT", "/hotplug/memory", m) }
+func (c *Client) PatchHotplugMemory(u HotplugMemoryUpdate) error {
+	return c.Do("PATCH", "/hotplug/memory", u)
+}
 
-func (c *Client) GetEntropy() ([]byte, error)            { return c.Get("/entropy") }
-func (c *Client) PutEntropy(e EntropyDevice) error       { return c.Do("PUT", "/entropy", e) }
-func (c *Client) PutSerial(s SerialConfig) error         { return c.Do("PUT", "/serial", s) }
-func (c *Client) PutMMDSConfig(cfg MmdsConfig) error     { return c.Do("PUT", "/mmds/config", cfg) }
-func (c *Client) PutMMDS(data any) error                 { return c.Do("PUT", "/mmds", data) }
-func (c *Client) PatchMMDS(data any) error               { return c.Do("PATCH", "/mmds", data) }
-func (c *Client) GetMMDS() ([]byte, error)               { return c.Get("/mmds") }
-func (c *Client) PutLogger(l Logger) error               { return c.Do("PUT", "/logger", l) }
-func (c *Client) PutMetrics(m Metrics) error             { return c.Do("PUT", "/metrics", m) }
+func (c *Client) GetEntropy() ([]byte, error)        { return c.Get("/entropy") }
+func (c *Client) PutEntropy(e EntropyDevice) error   { return c.Do("PUT", "/entropy", e) }
+func (c *Client) PutSerial(s SerialConfig) error     { return c.Do("PUT", "/serial", s) }
+func (c *Client) PutMMDSConfig(cfg MmdsConfig) error { return c.Do("PUT", "/mmds/config", cfg) }
+func (c *Client) PutMMDS(data any) error             { return c.Do("PUT", "/mmds", data) }
+func (c *Client) PatchMMDS(data any) error           { return c.Do("PATCH", "/mmds", data) }
+func (c *Client) GetMMDS() ([]byte, error)           { return c.Get("/mmds") }
+func (c *Client) PutLogger(l Logger) error           { return c.Do("PUT", "/logger", l) }
+func (c *Client) PutMetrics(m Metrics) error         { return c.Do("PUT", "/metrics", m) }

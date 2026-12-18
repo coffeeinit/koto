@@ -125,7 +125,7 @@ func TestExtractToRenameSemantics(t *testing.T) {
 	dir := t.TempDir()
 	// Single file to a non-directory destination gets that name.
 	dst := filepath.Join(dir, "myhosts")
-	if err := extractTo(tarOf(t, map[string]string{"hosts": "127.0.0.1\n"}), dst); err != nil {
+	if err := extractTo(bytes.NewReader(tarOf(t, map[string]string{"hosts": "127.0.0.1\n"})), dst); err != nil {
 		t.Fatalf("extractTo rename: %v", err)
 	}
 	data, err := os.ReadFile(dst)
@@ -137,14 +137,14 @@ func TestExtractToRenameSemantics(t *testing.T) {
 	}
 	// Trailing-slash destination is created and keeps guest names.
 	sub := filepath.Join(dir, "newdir") + "/"
-	if err := extractTo(tarOf(t, map[string]string{"a.txt": "a", "b.txt": "b"}), sub); err != nil {
+	if err := extractTo(bytes.NewReader(tarOf(t, map[string]string{"a.txt": "a", "b.txt": "b"})), sub); err != nil {
 		t.Fatalf("extractTo dir: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "newdir", "a.txt")); err != nil {
 		t.Fatalf("dir destination contents: %v", err)
 	}
 	// Multi-entry archive to a file destination is a clear error.
-	if err := extractTo(tarOf(t, map[string]string{"a.txt": "a", "b.txt": "b"}), filepath.Join(dir, "one")); err == nil {
+	if err := extractTo(bytes.NewReader(tarOf(t, map[string]string{"a.txt": "a", "b.txt": "b"})), filepath.Join(dir, "one")); err == nil {
 		t.Fatal("multi-entry archive to file destination must fail")
 	}
 }

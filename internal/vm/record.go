@@ -143,6 +143,15 @@ type KotoVM struct {
 	VsockPath        string                `json:"VsockPath,omitempty"`
 	VsockDmbMiB      int                   `json:"VsockDmbMiB,omitempty"`
 	HealthCheck      string                `json:"HealthCheck,omitempty"`
+	Liveness         string                `json:"Liveness,omitempty"`
+	Readiness        string                `json:"Readiness,omitempty"`
+	StartupProbe     string                `json:"StartupProbe,omitempty"`
+	Autostart        bool                  `json:"Autostart,omitempty"`
+	CPUSet           string                `json:"CPUSet,omitempty"`
+	CPUShares        int                   `json:"CPUShares,omitempty"`
+	DiskSize         string                `json:"DiskSize,omitempty"`
+	LogMaxSize       string                `json:"LogMaxSize,omitempty"`
+	LogKeep          int                   `json:"LogKeep,omitempty"`
 	Protected        bool                  `json:"Protected,omitempty"`
 	Locked           bool                  `json:"Locked,omitempty"`
 	Preset           string                `json:"Preset,omitempty"`
@@ -263,7 +272,7 @@ func Load(name string) (*KotoVM, error) {
 
 // Refresh sets the state to exited when the supervisor process is gone.
 func (v *KotoVM) Refresh() {
-	if (v.State == "running" || v.State == "paused") && !util.PidAlive(v.PID) {
+	if (v.State == "running" || v.State == "paused") && !util.PidMatches(v.PID, "supervisor", v.Name) {
 		v.State = "exited"
 		v.FCPID = 0
 		if v.ExitCode == nil {

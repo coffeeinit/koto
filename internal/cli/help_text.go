@@ -327,7 +327,7 @@ compose.yml or koto-compose.yml in the current directory.
 	"install":         "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]\n\nInstalls this koto binary (and a sibling koto-init when present) into --prefix (default /usr/local/bin), creates the state directories, then runs the koto doctor host checks. Firecracker and a guest kernel are not downloaded; doctor lists what is missing (docs/INSTALL.md).\n",
 	"uninstall":       "usage: koto uninstall [--prefix DIR] [--purge] [--force]\n\nRemoves koto and koto-init from --prefix (default /usr/local/bin). State is preserved unless --purge deletes $KOTO_HOME. Refuses while VMs are running unless --force.\n",
 	"upgrade":         "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]\n\n--check reports the running/installed versions. --from installs a newer local koto binary after a version check (downgrades need --force). Remote download is not built in this beta: no signed release channel is configured, so plain koto upgrade exits 2.\n",
-	"debug":           "usage: koto debug\n\nNot built yet (exit 2): host/VM diagnostics bundle.\n",
+	"debug":           "usage: koto debug NAME [COMMAND...]\n\nToolbox shell in a running VM via the guest agent, without changing its image.\n",
 	"snapshot-editor": "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate> FILE\n\nRequires the Firecracker snapshot-editor companion tool (exit 2 until available).\n",
 	"supervisor":      "usage: koto supervisor <verb>\n\nInternal VM supervisor operations.\n",
 }

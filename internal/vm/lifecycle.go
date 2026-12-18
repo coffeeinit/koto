@@ -17,11 +17,12 @@ import (
 // PSCmd implements koto ps.
 func PSCmd(rest []string) error {
 	var all bool
+	var selector string
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	fs.Bool("a,all", &all)
 	cli.AddListFlags(fs, &lf)
-	fs.Plan("selector", "Label selectors are specified for v1 but not built yet; use --filter label=K=V.")
+	fs.Str("selector", &selector)
 	args, err := fs.Parse(rest, cli.UsageByCmd["ps"])
 	if err != nil {
 		return err
@@ -31,6 +32,9 @@ func PSCmd(rest []string) error {
 	}
 	var rows []map[string]any
 	for _, v := range List() {
+		if selector != "" && !matchSelector(v.Labels, selector) {
+			continue
+		}
 		if !all && v.State != "running" && v.State != "paused" {
 			continue
 		}
@@ -223,4 +227,40 @@ func InspectCmd(rest []string) error {
 	}
 	_ = asJSON // inspect is JSON by default; --json/-o json accepted for UI consistency
 	return cli.InspectObjects(objs, format)
+}
+
+// matchSelector matches k=v,k2=v2 (and bare k = exists) against labels.
+func matchSelector(labels map[string]string, sel string) bool {
+	for _, part := range selectorSplit(sel) {
+		if part == "" {
+			continue
+		}
+		k, val, hasVal := selectorCut(part)
+		got, ok := labels[k]
+		if !ok || (hasVal && got != val) {
+			return false
+		}
+	}
+	return true
+}
+
+func selectorSplit(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+func selectorCut(s string) (string, string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '=' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
 }

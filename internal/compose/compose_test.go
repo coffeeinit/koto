@@ -156,20 +156,23 @@ networks:
 
 func TestLoadComposeRejectsUnsupportedAndInvalid(t *testing.T) {
 	cases := map[string]string{
-		"unknown service key": "services:\n  a:\n    image: x\n    privileged: true\n",
-		"unknown top key":     "bogus: 1\nservices:\n  a:\n    image: x\n",
-		"build dockerfile":    "services:\n  a:\n    build:\n      context: .\n      dockerfile: Dockerfile.alt\n",
-		"two networks":        "services:\n  a:\n    image: x\n    networks: [n1, n2]\n",
-		"undeclared network":  "services:\n  a:\n    image: x\n    networks: [nope]\nnetworks:\n  other:\n",
-		"bad restart":         "services:\n  a:\n    image: x\n    restart: sometimes\n",
-		"bad condition":       "services:\n  a:\n    image: x\n    depends_on:\n      b:\n        condition: service_magic\n  b:\n    image: y\n",
-		"port no published":   "services:\n  a:\n    image: x\n    ports:\n      - target: 80\n",
-		"port guest only":     "services:\n  a:\n    image: x\n    ports: [\"80\"]\n",
-		"volume relative dst": "services:\n  a:\n    image: x\n    volumes: [\"data:relative\"]\n",
-		"replicas":            "services:\n  a:\n    image: x\n    deploy:\n      replicas: 3\n",
-		"healthcheck timing":  "services:\n  a:\n    image: x\n    healthcheck:\n      test: \"true\"\n      interval: 5s\n",
-		"required var":        "services:\n  a:\n    image: \"x:${DEFINITELY_UNSET_VAR:?need it}\"\n",
-		"no services":         "name: empty\n",
+		"unknown service key":      "services:\n  a:\n    image: x\n    privileged: true\n",
+		"unknown top key":          "bogus: 1\nservices:\n  a:\n    image: x\n",
+		"build dockerfile":         "services:\n  a:\n    build:\n      context: .\n      dockerfile: Dockerfile.alt\n",
+		"undeclared network":       "services:\n  a:\n    image: x\n    networks: [nope]\nnetworks:\n  other:\n",
+		"bad restart":              "services:\n  a:\n    image: x\n    restart: sometimes\n",
+		"bad condition":            "services:\n  a:\n    image: x\n    depends_on:\n      b:\n        condition: service_magic\n  b:\n    image: y\n",
+		"port no published":        "services:\n  a:\n    image: x\n    ports:\n      - target: 80\n",
+		"port guest only":          "services:\n  a:\n    image: x\n    ports: [\"80\"]\n",
+		"volume relative dst":      "services:\n  a:\n    image: x\n    volumes: [\"data:relative\"]\n",
+		"replicas":                 "services:\n  a:\n    image: x\n    deploy:\n      replicas: 3\n",
+		"healthcheck bad interval": "services:\n  a:\n    image: x\n    healthcheck:\n      test: \"true\"\n      interval: 0s\n",
+		"healthcheck bad retries":  "services:\n  a:\n    image: x\n    healthcheck:\n      test: \"true\"\n      retries: 0\n",
+		"network ipv4":             "services:\n  a:\n    image: x\n    networks:\n      n1:\n        ipv4_address: 10.0.0.5\n",
+		"network dup":              "services:\n  a:\n    image: x\n    networks: [n1, n1]\n",
+		"alias invalid":            "services:\n  a:\n    image: x\n    networks:\n      n1:\n        aliases: [\"bad_alias!\"]\n",
+		"required var":             "services:\n  a:\n    image: \"x:${DEFINITELY_UNSET_VAR:?need it}\"\n",
+		"no services":              "name: empty\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -156,7 +156,7 @@ func dispatch(argv []string) error {
 	case "metrics":
 		return metricsGroup(rest)
 	case "snapshot-editor":
-		return errs.NotBuilt("koto snapshot-editor", "Requires the Firecracker snapshot-editor companion tool.")
+		return misc.SnapshotEditorCmd(rest)
 
 	// declarative manifests, presets and compose
 	case "apply":
@@ -194,7 +194,20 @@ func dispatch(argv []string) error {
 	case "upgrade":
 		return misc.UpgradeCmd(rest)
 	case "debug":
-		return misc.NotBuiltCmd(cmd)
+		return debugCmd(rest)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", cmd)
+}
+
+// debugCmd implements koto debug NAME [COMMAND...]: toolbox shell in a
+// running VM via the guest agent, without changing its image.
+func debugCmd(rest []string) error {
+	if len(rest) == 0 {
+		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["debug"])
+	}
+	argv := rest[1:]
+	if len(argv) == 0 {
+		argv = []string{"sh", "-c", "command -v bash >/dev/null && exec bash || exec sh"}
+	}
+	return guestagent.CmdExec(append([]string{rest[0]}, argv...))
 }

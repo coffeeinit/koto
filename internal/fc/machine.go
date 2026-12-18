@@ -5,9 +5,9 @@ type MachineConfiguration struct {
 	VcpuCount        int    `json:"vcpu_count"`
 	MemSizeMiB       int    `json:"mem_size_mib"`
 	SMT              bool   `json:"smt,omitempty"`
-	CPUTemplate      string `json:"cpu_template,omitempty"`      // None|C3|T2|T2S|T2CL|T2A|V1N1
-	HugePages        string `json:"huge_pages,omitempty"`        // None|Transparent|2M
-	TrackDirtyPages  bool   `json:"track_dirty_pages,omitempty"` // dirty page tracking for diff snapshots
+	CPUTemplate      string `json:"cpu_template,omitempty"`       // None|C3|T2|T2S|T2CL|T2A|V1N1
+	HugePages        string `json:"huge_pages,omitempty"`         // None|Transparent|2M
+	TrackDirtyPages  bool   `json:"track_dirty_pages,omitempty"`  // dirty page tracking for diff snapshots
 	PCIeHotplugPorts int    `json:"pcie_hotplug_ports,omitempty"` // 0..31 (new in 1.19.0)
 }
 

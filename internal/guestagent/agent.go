@@ -2,6 +2,8 @@ package guestagent
 
 import (
 	"fmt"
+
+	"github.com/coffeeinit/koto/internal/agentproto"
 	"github.com/coffeeinit/koto/internal/cli"
 
 	"github.com/coffeeinit/koto/internal/errs"
@@ -44,7 +46,13 @@ func AgentGroup(rest []string) error {
 		c.Close()
 		util.Outf("/koto-init (already installed and answering)")
 	case "restart":
-		return errs.NotBuilt("koto agent restart", "The agent is guest PID 1 (/koto-init); restart the VM instead: koto vm restart "+v.Name)
+		// Agent is guest PID 1; verify it answers, then direct to VM restart.
+		c, err := Dial(v)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "guest agent unavailable: %v (restart the VM: koto vm restart %s)", err, v.Name)
+		}
+		c.Close()
+		return errs.Fail(errs.ExitFailed, "agent is guest PID 1 (/koto-init) and cannot restart in place; restart the VM: koto vm restart %s", v.Name)
 	case "logs":
 		return vm.LogsCmd([]string{v.Name})
 	default:
@@ -54,3 +62,14 @@ func AgentGroup(rest []string) error {
 }
 
 var _ = fmt.Sprint
+
+// GrowFS asks the guest agent to grow a filesystem (device or mountpoint).
+func GrowFS(v *vm.KotoVM, path string) error {
+	c, err := Dial(v)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.Request(agentproto.Msg{Op: "grow-fs", Path: path})
+	return err
+}

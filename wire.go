@@ -14,6 +14,8 @@ import (
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
+func init() { vm.GrowFSHook = guestagent.GrowFS }
+
 // vmCmds gives the VM package the functions that live in other packages.
 // It is the only place where those packages are joined to the vm package.
 func vmCmds() vm.Cmds {

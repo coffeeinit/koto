@@ -11,6 +11,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/guestagent"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/supervisor"
@@ -114,7 +115,7 @@ func Group(rest []string, c vm.Cmds) error {
 			if v.Labels["com.koto.project"] != project {
 				continue
 			}
-			if len(selected) > 0 && !contains(selected, v.Labels["com.koto.service"]) {
+			if len(selected) > 0 && !util.ContainsString(selected, v.Labels["com.koto.service"]) {
 				continue
 			}
 			out = append(out, v)
@@ -171,7 +172,7 @@ func Group(rest []string, c vm.Cmds) error {
 				if s.BuildContext == "" {
 					continue
 				}
-				if _, err := buildService(s, file, project); err != nil {
+				if _, err := buildService(s, file, project, lf.JSON || lf.Output == "json" || lf.Format == "json"); err != nil {
 					return err
 				}
 				continue
@@ -179,7 +180,11 @@ func Group(rest []string, c vm.Cmds) error {
 			if s.Image == "" {
 				continue
 			}
-			if err := image.PullCmd([]string{s.Image}); err != nil {
+			pullArgs := []string{s.Image}
+			if lf.JSON || lf.Output == "json" || lf.Format == "json" {
+				pullArgs = []string{"--json", s.Image}
+			}
+			if err := image.PullCmd(pullArgs); err != nil {
 				return err
 			}
 		}
@@ -193,6 +198,7 @@ func Group(rest []string, c vm.Cmds) error {
 			if err != nil {
 				continue
 			}
+			detachNetworks(v.Name)
 			vm.CleanupVM(v)
 			util.Outf("%s", v.Name)
 		}
@@ -275,15 +281,6 @@ func Group(rest []string, c vm.Cmds) error {
 	return nil
 }
 
-func contains(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
-
 // vmNameFor is the VM name of a service: container_name wins, else PROJECT-SERVICE.
 func vmNameFor(project string, s service) string {
 	if s.ContainerName != "" {
@@ -318,7 +315,7 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			if s.BuildContext == "" {
 				return errs.Fail(errs.ExitUsage, "service %s needs image or build", s.Name)
 			}
-			s.Image, err = buildService(s, file, project)
+			s.Image, err = buildService(s, file, project, false)
 			if err != nil {
 				return err
 			}
@@ -327,15 +324,22 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			if v.Image != s.Image {
 				util.Outf("%s  exists with image %s (compose file says %s); not recreating — use compose down/up to apply", vmName, v.Image, s.Image)
 			}
-			if s.Healthcheck != "" && v.HealthCheck != s.Healthcheck {
-				v.HealthCheck = s.Healthcheck
-				_ = vm.Save(v)
+			if err := checkAttachable(s, vmName); err != nil {
+				return err
 			}
+			applyServiceRecord(v, s)
+			_ = vm.Save(v)
 			if v.State == "running" || v.State == "paused" {
+				if err := attachNetworks(s, vmName); err != nil {
+					return err
+				}
 				util.Outf("%s  already running", vmName)
 				continue
 			}
 			if err := c.StartVM(v, false); err != nil {
+				return err
+			}
+			if err := attachNetworks(s, vmName); err != nil {
 				return err
 			}
 			util.Outf("%s  started", vmName)
@@ -350,20 +354,18 @@ func up(file, project string, services []service, c vm.Cmds) error {
 				}
 			}
 		}
-		if s.Network != "" {
-			if _, err := network.Load(s.Network); err != nil {
-				return errs.Fail(errs.ExitUsage,
-					"service %s: network %q does not exist; create it with: koto network create %s", s.Name, s.Network, s.Network)
-			}
+		if err := checkAttachable(s, vmName); err != nil {
+			return err
 		}
 		if err := vm.RunCmd(runArgs(project, s), true, c); err != nil {
 			return err
 		}
-		if s.Healthcheck != "" {
-			if v, err := vm.Load(vmName); err == nil {
-				v.HealthCheck = s.Healthcheck
-				_ = vm.Save(v)
-			}
+		if v, err := vm.Load(vmName); err == nil {
+			applyServiceRecord(v, s)
+			_ = vm.Save(v)
+		}
+		if err := attachNetworks(s, vmName); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -381,6 +383,15 @@ func runArgs(project string, s service) []string {
 	sort.Strings(keys)
 	for _, k := range keys {
 		rargs = append(rargs, "--label", k+"="+s.Labels[k])
+	}
+	composeLabels := serviceLabels(s)
+	keys = keys[:0]
+	for k := range composeLabels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		rargs = append(rargs, "--label", k+"="+composeLabels[k])
 	}
 	for _, p := range s.Ports {
 		rargs = append(rargs, "-p", p)
@@ -434,12 +445,170 @@ func runArgs(project string, s service) []string {
 	return rargs
 }
 
+// serviceLabels is the compose state persisted on the VM record as labels:
+// every attached network with its aliases, and the healthcheck timing.
+// (The healthcheck command itself persists in vm.HealthCheck.)
+func serviceLabels(s service) map[string]string {
+	labels := map[string]string{}
+	if len(s.Networks) > 0 {
+		names := make([]string, 0, len(s.Networks))
+		for _, sn := range s.Networks {
+			names = append(names, sn.Name)
+			if len(sn.Aliases) > 0 {
+				labels["com.koto.network."+sn.Name+".aliases"] = strings.Join(sn.Aliases, ",")
+			}
+		}
+		labels["com.koto.networks"] = strings.Join(names, ",")
+	}
+	if s.Healthcheck != "" {
+		labels["com.koto.healthcheck.interval"] = s.HealthInterval.String()
+		labels["com.koto.healthcheck.timeout"] = s.HealthTimeout.String()
+		labels["com.koto.healthcheck.retries"] = strconv.Itoa(s.HealthRetries)
+		labels["com.koto.healthcheck.start_period"] = s.HealthStartPeriod.String()
+	}
+	return labels
+}
+
+// applyServiceRecord persists the healthcheck and compose labels on a VM,
+// dropping stale com.koto.network.*.aliases / healthcheck labels first.
+func applyServiceRecord(v *vm.KotoVM, s service) {
+	if s.Healthcheck != "" {
+		v.HealthCheck = s.Healthcheck
+	}
+	if v.Labels == nil {
+		v.Labels = map[string]string{}
+	}
+	for k := range v.Labels {
+		if strings.HasPrefix(k, "com.koto.healthcheck.") ||
+			strings.HasPrefix(k, "com.koto.network.") && strings.HasSuffix(k, ".aliases") {
+			delete(v.Labels, k)
+		}
+	}
+	delete(v.Labels, "com.koto.networks")
+	for k, val := range serviceLabels(s) {
+		v.Labels[k] = val
+	}
+}
+
+func loadServiceNetwork(name string) (*network.Network, error) {
+	if name == "default" {
+		return network.EnsureDefault()
+	}
+	return network.Load(name)
+}
+
+// checkAttachable verifies every network of s exists and none of its aliases
+// is already claimed by another VM on that network.
+func checkAttachable(s service, vmName string) error {
+	for _, sn := range s.Networks {
+		n, err := loadServiceNetwork(sn.Name)
+		if err != nil {
+			return errs.Fail(errs.ExitUsage,
+				"service %s: network %q does not exist; create it with: koto network create %s", s.Name, sn.Name, sn.Name)
+		}
+		for other, aliases := range n.Aliases {
+			if other == vmName {
+				continue
+			}
+			for _, a := range aliases {
+				if util.ContainsString(sn.Aliases, a) {
+					return errs.Fail(errs.ExitUsage,
+						"service %s: alias %q on network %q is already used by vm %s", s.Name, a, sn.Name, other)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// attachNetworks attaches the VM to every network of s: membership plus
+// aliases are persisted on each network record. The primary network
+// (s.Network) owns the VM's one NIC/IP via `koto run --network`; secondary
+// networks have no guest interface yet (Firecracker VM has a single eth0),
+// so their attachment is the persisted membership/alias record.
+func attachNetworks(s service, vmName string) error {
+	if err := checkAttachable(s, vmName); err != nil {
+		return err
+	}
+	for _, sn := range s.Networks {
+		n, err := loadServiceNetwork(sn.Name)
+		if err != nil {
+			return err
+		}
+		n.Members = util.AppendUnique(n.Members, vmName)
+		if len(sn.Aliases) > 0 {
+			if n.Aliases == nil {
+				n.Aliases = map[string][]string{}
+			}
+			n.Aliases[vmName] = append([]string{}, sn.Aliases...)
+		} else {
+			delete(n.Aliases, vmName)
+		}
+		if err := network.Save(n); err != nil {
+			return errs.Fail(errs.ExitFailed, "attach %s to network %s: %v", vmName, sn.Name, err)
+		}
+	}
+	return nil
+}
+
+// detachNetworks removes a VM's membership and aliases from every network.
+func detachNetworks(vmName string) {
+	for _, n := range network.List() {
+		changed := false
+		if util.ContainsString(n.Members, vmName) {
+			n.Members = util.RemoveString(n.Members, vmName)
+			changed = true
+		}
+		if _, ok := n.Aliases[vmName]; ok {
+			delete(n.Aliases, vmName)
+			changed = true
+		}
+		if changed {
+			_ = network.Save(n)
+		}
+	}
+}
+
+// healthProbe runs one healthcheck command in the guest, bounded by timeout.
+// A var so tests can substitute a fake guest.
+var healthProbe = func(v *vm.KotoVM, command []string, timeout time.Duration) error {
+	type result struct {
+		code int
+		out  string
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		code, out, err := guestagent.ExecCapture(v, command, nil, "")
+		ch <- result{code, out, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return r.err
+		}
+		if r.code != 0 {
+			return errs.Fail(errs.ExitFailed, "exit %d: %s", r.code, strings.TrimSpace(r.out))
+		}
+		return nil
+	case <-time.After(timeout):
+		// The guest exec has no cancellation; its goroutine ends when the
+		// agent eventually answers. The probe itself counts as failed.
+		return errs.Fail(errs.ExitFailed, "healthcheck timed out after %s", timeout)
+	}
+}
+
 // waitDependency polls a dependency VM for a depends_on condition.
-// service_healthy waits for the VM to be running; koto does not yet poll the
-// guest healthcheck here, so a running VM whose healthcheck would fail still
-// unblocks dependents.
+// service_healthy with a healthcheck probes the guest honouring the
+// healthcheck timing: failures inside start_period (from VM start) do not
+// count, probes repeat every interval, each bounded by timeout, and
+// retries consecutive counted failures fail the wait. Without a
+// healthcheck, running is healthy (Docker Compose behaviour).
 func waitDependency(project string, dep service, cond string) error {
 	name := vmNameFor(project, dep)
+	if cond == "service_healthy" && dep.Healthcheck != "" {
+		return waitHealthy(name, dep)
+	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		v, err := vm.Load(name)
@@ -473,8 +642,65 @@ func waitDependency(project string, dep service, cond string) error {
 	}
 }
 
+func waitHealthy(name string, dep service) error {
+	interval, timeout, retries := dep.HealthInterval, dep.HealthTimeout, dep.HealthRetries
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	if retries < 1 {
+		retries = 3
+	}
+	command := strings.Fields(dep.Healthcheck)
+	deadline := time.Now().Add(dep.HealthStartPeriod +
+		time.Duration(retries)*(interval+timeout) + interval)
+	failures := 0
+	var lastErr error
+	probed := false
+	for {
+		v, err := vm.Load(name)
+		if err != nil {
+			return err
+		}
+		if v.State == "exited" {
+			return errs.Fail(errs.ExitFailed, "dependency %s exited before becoming healthy", dep.Name)
+		}
+		probed = v.State == "running"
+		if probed {
+			if err := healthProbe(v, command, timeout); err == nil {
+				return nil
+			} else {
+				lastErr = err
+				// Failures during start_period (measured from VM start)
+				// do not count toward retries.
+				inStart := false
+				if started, perr := time.Parse(time.RFC3339, v.StartedAt); perr == nil {
+					inStart = time.Now().Before(started.Add(dep.HealthStartPeriod))
+				}
+				if !inStart {
+					failures++
+					if failures >= retries {
+						return errs.Fail(errs.ExitFailed,
+							"dependency %s is unhealthy after %d healthcheck failure(s): %v", dep.Name, failures, lastErr)
+					}
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return errs.Fail(errs.ExitFailed, "timed out waiting for dependency %s to become healthy: %v", dep.Name, lastErr)
+		}
+		if probed {
+			time.Sleep(interval)
+		} else {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+}
+
 // buildService builds the image of a service and returns its name.
-func buildService(s service, file, project string) (string, error) {
+func buildService(s service, file, project string, jsonProgress bool) (string, error) {
 	if s.BuildContext == "" {
 		return s.Image, nil
 	}
@@ -487,6 +713,9 @@ func buildService(s service, file, project string) (string, error) {
 		img = project + "/" + s.Name + ":latest"
 	}
 	args := []string{"-t", img, context}
+	if jsonProgress {
+		args = []string{"--json", "-t", img, context}
+	}
 	if err := image.Build(args); err != nil {
 		return "", err
 	}

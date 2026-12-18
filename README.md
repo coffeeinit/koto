@@ -23,7 +23,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0` (v1 verification in progress — not yet GA) |
+| **CLI version** | `v1.0.0-beta` (KVM e2e verification pending — not yet GA) |
 | **Firecracker** | `v1.19.0` |
 | **Footprint** | `koto` on the host + `/koto-init` as guest PID 1, both static Go binaries |
 | **Control plane** | Pure Firecracker Unix sockets, no external daemon |

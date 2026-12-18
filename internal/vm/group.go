@@ -593,7 +593,17 @@ func DiskCmd(rest []string) error {
 		return err
 	}
 	if verb == "grow-fs" {
-		return errs.NotBuilt("koto vm disk grow-fs", "Guest-side filesystem growth requires a guest agent operation that is not in this agent protocol.")
+		if v.State != "running" {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s; grow-fs needs a running VM", v.Name, v.State)
+		}
+		if GrowFSHook == nil {
+			return errs.Fail(errs.ExitFailed, "guest agent unavailable")
+		}
+		if err := GrowFSHook(v, drive); err != nil {
+			return err
+		}
+		util.Outf("%s %s filesystem grown", v.Name, drive)
+		return nil
 	}
 	if verb != "resize" {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmDisk)

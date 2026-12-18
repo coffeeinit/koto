@@ -252,4 +252,3 @@ services:
 		t.Fatalf("defaults inheritance failed: %+v", ws)
 	}
 }
-

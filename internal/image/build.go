@@ -49,7 +49,7 @@ func BuildGroup(rest []string) error {
 func Build(rest []string) error {
 	var ymlFile, tag, fsFormat string
 	var labels, stripPaths []string
-	var noCache bool
+	var noCache, jsonProgress bool
 	fs := cli.NewFlags()
 	fs.Str("f,file", &ymlFile)
 	fs.Str("t,tag", &tag)
@@ -57,10 +57,20 @@ func Build(rest []string) error {
 	fs.Slice("label,l", &labels)
 	fs.Slice("strip", &stripPaths)
 	fs.Bool("no-cache", &noCache)
+	fs.Bool("json", &jsonProgress)
 	args, err := fs.Parse(rest, cli.UsageByCmd["build"])
 	if err != nil {
 		return err
 	}
+	rep := newProgressReporter("build", jsonProgress)
+	if err := buildCmd(args, ymlFile, tag, fsFormat, labels, stripPaths, rep); err != nil {
+		rep.failed("build", err)
+		return err
+	}
+	return nil
+}
+
+func buildCmd(args []string, ymlFile, tag, fsFormat string, labels, stripPaths []string, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -75,7 +85,7 @@ func Build(rest []string) error {
 		contextSpec = args[0]
 	}
 
-	contextDir, repoDefaultName, gitCleanup, isGit, err := ResolveGitContext(contextSpec)
+	contextDir, repoDefaultName, gitCleanup, isGit, err := resolveGitContext(contextSpec, rep)
 	if err != nil {
 		return err
 	}
@@ -121,7 +131,7 @@ func Build(rest []string) error {
 	for _, s := range y.Unused {
 		util.Logf("warning: koto.yml section %q is not used during image build; ignoring it", s)
 	}
-	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths)
+	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths, rep)
 }
 
 func resolveYMLKernelRef(y *KotoYML, kName string) string {
@@ -150,7 +160,7 @@ func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
 	return YMLImage{}, false
 }
 
-func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string) error {
+func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string, rep *progressReporter) error {
 	defaultFS := fsFormatCLI
 	if defaultFS == "" {
 		defaultFS = "squashfs"
@@ -170,7 +180,8 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 				return err
 			}
 			steps := StepsFromLegacyYML(y)
-			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{})
+			rep.image = ref.String()
+			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{Progress: rep})
 		}
 		return errs.Fail(errs.ExitUsage, "%s defines no images: section (or top-level from:) to build", ymlPath)
 	}
@@ -199,7 +210,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		var perImgCleanup func()
 		if yi.Context != "" {
 			if IsGitContext(yi.Context) {
-				resolved, _, cleanupFn, _, gerr := ResolveGitContext(yi.Context)
+				resolved, _, cleanupFn, _, gerr := resolveGitContext(yi.Context, rep)
 				if gerr != nil {
 					return gerr
 				}
@@ -231,10 +242,12 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		if len(steps) == 0 {
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no build steps (set from/packages/copy/symlinks/run/steps)", yi.Name, ymlPath)
 		}
-		util.Outf("building microVM image %s (%s) from %s (koto.yml)", ref.String(), imgFS, ymlPath)
+		rep.image = ref.String()
+		rep.stage("build", "started", "building microVM image "+ref.String()+" ("+imgFS+") from "+ymlPath+" (koto.yml)")
 		err = buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
 			SizeMiB:      sizeMiB,
 			SquashfsComp: yi.SquashfsComp,
+			Progress:     rep,
 		})
 		if perImgCleanup != nil {
 			perImgCleanup()

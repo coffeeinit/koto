@@ -88,6 +88,11 @@ func liveNetwork(v *KotoVM) (*network.Network, error) {
 }
 
 func portPublish(args []string) error {
+	lock, err := lockPorts()
+	if err != nil {
+		return err
+	}
+	defer unlockPorts(lock)
 	if len(args) != 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
 	}
@@ -124,6 +129,11 @@ func portPublish(args []string) error {
 }
 
 func portUpdate(args []string) error {
+	lock, err := lockPorts()
+	if err != nil {
+		return err
+	}
+	defer unlockPorts(lock)
 	if len(args) != 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
 	}

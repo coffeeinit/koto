@@ -195,16 +195,6 @@ compdef _koto koto
 	return nil
 }
 
-// NotBuiltCmd is for commands that are specified but not built (debug).
-// install/uninstall/upgrade live in install.go.
-func NotBuiltCmd(name string) error {
-	switch name {
-	case "debug":
-		return errs.NotBuilt("koto debug", "Toolbox shell without changing the image. koto exec works today.")
-	}
-	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", name)
-}
-
 // LoginCmd implements koto login [REGISTRY]. With no name it uses the configured registry.
 func LoginCmd(rest []string) error {
 	registry := ""

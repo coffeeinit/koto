@@ -24,3 +24,12 @@ func stateJoin(parts ...string) string { return state.StatePath(parts...) }
 
 // guestCID is the vsock context id of the guest.
 const guestCID = 3
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}

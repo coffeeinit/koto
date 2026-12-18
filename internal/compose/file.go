@@ -39,16 +39,29 @@ type service struct {
 	NamedVolumes  []string // volume names referenced by Volumes (auto-created on up)
 	Tmpfs         []string
 	DNS           []string
-	Network       string
+	Network       string // primary network (first non-default); the VM's one NIC
+	Networks      []serviceNetwork
 	CPUs          int
 	Memory        string
 	Restart       string
 	StopSignal    string
 	StopTimeout   int // seconds, from stop_grace_period
 	Healthcheck   string
-	Labels        map[string]string
-	DependsOn     []string
-	DependsCond   map[string]string // service -> condition
+	// Healthcheck timing (Docker defaults applied when a test is set:
+	// interval/timeout 30s, retries 3, start_period 0).
+	HealthInterval    time.Duration
+	HealthTimeout     time.Duration
+	HealthRetries     int
+	HealthStartPeriod time.Duration
+	Labels            map[string]string
+	DependsOn         []string
+	DependsCond       map[string]string // service -> condition
+}
+
+// serviceNetwork is one networks: attachment of a service.
+type serviceNetwork struct {
+	Name    string
+	Aliases []string
 }
 
 // composeFile is a parsed compose document.
@@ -588,34 +601,78 @@ func parseDependsOn(where string, v any, s *service) error {
 }
 
 func parseNetworks(where string, v any, cf *composeFile, s *service) error {
-	var names []string
+	var nets []serviceNetwork
 	switch t := v.(type) {
 	case nil:
 		return nil
 	case []any:
-		names = yamlx.StrList(t)
-	case map[string]any:
-		for name, raw := range t {
-			if m := yamlx.Map(raw); len(m) > 0 {
-				return unsupported(where+" networks."+name, strings.Join(sortedKeys(m), ", "))
-			}
-			names = append(names, name)
+		for _, name := range yamlx.StrList(t) {
+			nets = append(nets, serviceNetwork{Name: name})
 		}
-		sort.Strings(names)
+	case map[string]any:
+		for _, name := range sortedKeys(t) {
+			sn := serviceNetwork{Name: name}
+			if m := yamlx.Map(t[name]); len(m) > 0 {
+				if err := checkKeys(where+" networks."+name, m, map[string]bool{"aliases": true}); err != nil {
+					return err
+				}
+				sn.Aliases = yamlx.StrList(m["aliases"])
+			}
+			nets = append(nets, sn)
+		}
 	default:
 		return errs.Fail(errs.ExitUsage, "%s: networks must be a list or a map", where)
 	}
-	if len(names) > 1 {
-		return errs.Fail(errs.ExitUsage,
-			"%s: %d networks given (%s); a koto VM has one network interface, keep one", where, len(names), strings.Join(names, ", "))
-	}
-	if len(names) == 1 && names[0] != "default" {
-		if len(cf.Networks) > 0 && !cf.Networks[names[0]] {
-			return errs.Fail(errs.ExitUsage, "%s: network %q is not declared under top-level networks:", where, names[0])
+	seen := map[string]bool{}
+	for i := range nets {
+		name := nets[i].Name
+		if err := util.ValidName("network", name); err != nil {
+			return errs.Fail(errs.ExitUsage, "%s: %v", where, err)
 		}
-		s.Network = names[0]
+		if seen[name] {
+			return errs.Fail(errs.ExitUsage, "%s: network %q listed twice", where, name)
+		}
+		seen[name] = true
+		if name != "default" && len(cf.Networks) > 0 && !cf.Networks[name] {
+			return errs.Fail(errs.ExitUsage, "%s: network %q is not declared under top-level networks:", where, name)
+		}
+		aliasSeen := map[string]bool{}
+		for _, a := range nets[i].Aliases {
+			if !validAlias(a) {
+				return errs.Fail(errs.ExitUsage, "%s: invalid alias %q on network %q (want a DNS label)", where, a, name)
+			}
+			if aliasSeen[a] {
+				return errs.Fail(errs.ExitUsage, "%s: alias %q listed twice on network %q", where, a, name)
+			}
+			aliasSeen[a] = true
+		}
+		sort.Strings(nets[i].Aliases)
+		// The first non-default network is primary: it owns the VM's one
+		// NIC/IP. The rest are attached as persisted memberships+aliases
+		// (see attachNetworks).
+		if s.Network == "" && name != "default" {
+			s.Network = name
+		}
 	}
+	s.Networks = nets
 	return nil
+}
+
+// validAlias reports whether a is a single DNS label usable as a network alias.
+func validAlias(a string) bool {
+	if a == "" || len(a) > 63 {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+		if (i == 0 || i == len(a)-1) && c == '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseHealthcheck(where string, v any, s *service) error {
@@ -623,7 +680,10 @@ func parseHealthcheck(where string, v any, s *service) error {
 		return nil
 	}
 	hc := yamlx.Map(v)
-	if err := checkKeys(where+" healthcheck", hc, map[string]bool{"test": true, "disable": true}); err != nil {
+	if err := checkKeys(where+" healthcheck", hc, map[string]bool{
+		"test": true, "disable": true, "interval": true, "timeout": true,
+		"retries": true, "start_period": true,
+	}); err != nil {
 		return err
 	}
 	if yamlx.Bool(hc["disable"]) {
@@ -633,6 +693,9 @@ func parseHealthcheck(where string, v any, s *service) error {
 	if err != nil {
 		return errs.Fail(errs.ExitUsage, "%s: healthcheck.test %v", where, err)
 	}
+	if len(test) == 1 && test[0] == "NONE" {
+		return nil // Docker Compose: test: ["NONE"] disables the healthcheck.
+	}
 	if len(test) > 0 && (test[0] == "CMD" || test[0] == "CMD-SHELL") {
 		test = test[1:]
 	}
@@ -640,7 +703,48 @@ func parseHealthcheck(where string, v any, s *service) error {
 		return errs.Fail(errs.ExitUsage, "%s: healthcheck needs a test command", where)
 	}
 	s.Healthcheck = strings.Join(test, " ")
+	// Docker defaults; explicit timing overrides each one.
+	s.HealthInterval, s.HealthTimeout, s.HealthRetries = 30*time.Second, 30*time.Second, 3
+	for _, f := range []struct {
+		key string
+		dst *time.Duration
+		min time.Duration // exclusive lower bound, except start_period allows 0
+	}{
+		{"interval", &s.HealthInterval, 0},
+		{"timeout", &s.HealthTimeout, 0},
+		{"start_period", &s.HealthStartPeriod, -1},
+	} {
+		raw := yamlx.Str(hc[f.key])
+		if raw == "" {
+			continue
+		}
+		d, err := parseComposeDuration(raw)
+		if err != nil || d <= f.min {
+			want := "a positive duration like 5s or 1m30s"
+			if f.key == "start_period" {
+				want = "a non-negative duration like 10s or 1m30s"
+			}
+			return errs.Fail(errs.ExitUsage, "%s: invalid healthcheck.%s %q (want %s)", where, f.key, raw, want)
+		}
+		*f.dst = d
+	}
+	if raw := yamlx.Str(hc["retries"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return errs.Fail(errs.ExitUsage, "%s: invalid healthcheck.retries %q (want an integer >= 1)", where, raw)
+		}
+		s.HealthRetries = n
+	}
 	return nil
+}
+
+// parseComposeDuration parses a compose duration: a Go duration ("5s",
+// "1m30s") or a bare number of seconds ("5").
+func parseComposeDuration(raw string) (time.Duration, error) {
+	if secs, err := strconv.ParseFloat(raw, 64); err == nil {
+		return time.Duration(secs * float64(time.Second)), nil
+	}
+	return time.ParseDuration(raw)
 }
 
 func sortedKeys(m map[string]any) []string {

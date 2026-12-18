@@ -14,14 +14,41 @@ import (
 
 // Exec runs a command in the guest and streams its output to this process.
 // It returns the exit code of the command.
+// ExecOptions controls interactive exec.
+type ExecOptions struct {
+	Stdin bool
+	TTY   bool
+	User  string
+}
+
+// Exec runs a command in the guest and streams its output to this process.
 func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
+	return ExecOpts(v, argv, env, dir, ExecOptions{})
+}
+
+func ExecOpts(v *vm.KotoVM, argv, env []string, dir string, opts ExecOptions) (int, error) {
 	c, err := Dial(v)
 	if err != nil {
 		return 1, err
 	}
 	defer c.Close()
-	if err := c.Send(agentproto.Msg{Op: "exec", Argv: argv, Env: env, Dir: dir}); err != nil {
+	if err := c.Send(agentproto.Msg{Op: "exec", Argv: argv, Env: env, Dir: dir, Stdin: opts.Stdin, TTY: opts.TTY, User: opts.User}); err != nil {
 		return 1, errs.Fail(errs.ExitFailed, "agent: %v", err)
+	}
+	if opts.Stdin || opts.TTY {
+		go func() {
+			buf := make([]byte, 32*1024)
+			for {
+				n, err := os.Stdin.Read(buf)
+				if n > 0 {
+					_ = c.Send(agentproto.Msg{Type: "stdin", Data: base64.StdEncoding.EncodeToString(buf[:n])})
+				}
+				if err != nil {
+					_ = c.Send(agentproto.Msg{Type: "stdin-eof"})
+					return
+				}
+			}
+		}()
 	}
 	for {
 		m, err := c.Recv()
@@ -84,12 +111,15 @@ func ExecCapture(v *vm.KotoVM, argv, env []string, dir string) (int, string, err
 
 // CmdExec implements koto exec [-w DIR] [-e K=V] NAME COMMAND...
 func CmdExec(rest []string) error {
-	var workdir string
+	var workdir, user string
 	var envs []string
+	var interactive, tty bool
 	fs := cli.NewFlags()
 	fs.Str("w,workdir", &workdir)
 	fs.Slice("e,env", &envs)
-	fs.Plan("i,t,interactive,tty,u,user", "Interactive exec (-it) and --user are specified for v1 but not built yet; koto exec NAME COMMAND works.")
+	fs.Bool("i,interactive", &interactive)
+	fs.Bool("t,tty", &tty)
+	fs.Str("u,user", &user)
 	fs.StopAtPositional()
 	args, err := fs.Parse(rest, cli.UsageByCmd["exec"])
 	if err != nil {
@@ -117,7 +147,13 @@ func CmdExec(rest []string) error {
 	if len(command) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageExec)
 	}
-	code, err := Exec(v, command, envs, workdir)
+	if tty {
+		if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+			return errs.Fail(errs.ExitUsage, "exec -t requires a terminal on stdin")
+		}
+		interactive = true
+	}
+	code, err := ExecOpts(v, command, envs, workdir, ExecOptions{Stdin: interactive, TTY: tty, User: user})
 	if err != nil {
 		return err
 	}

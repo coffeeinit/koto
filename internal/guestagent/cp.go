@@ -1,9 +1,9 @@
 package guestagent
 
 import (
-	"bytes"
 	"encoding/base64"
 	"github.com/coffeeinit/koto/internal/cli"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +64,12 @@ func copyOut(name, guestPath, hostPath string) error {
 	if err := c.Send(agentproto.Msg{Op: "cp-out", Path: guestPath}); err != nil {
 		return errs.Fail(errs.ExitFailed, "cp: %v", err)
 	}
-	var buf bytes.Buffer
+	tmp, err := os.CreateTemp("", "koto-cp-out-*.tar")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
 	for {
 		m, err := c.Recv()
 		if err != nil {
@@ -76,9 +81,14 @@ func copyOut(name, guestPath, hostPath string) error {
 			if err != nil {
 				return errs.Fail(errs.ExitFailed, "cp: invalid agent data: %v", err)
 			}
-			buf.Write(data)
+			if _, err := tmp.Write(data); err != nil {
+				return err
+			}
 		case "eof":
-			return extractTo(buf.Bytes(), hostPath)
+			if _, err := tmp.Seek(0, 0); err != nil {
+				return err
+			}
+			return extractTo(tmp, hostPath)
 		case "error":
 			return errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
 		default:
@@ -93,10 +103,12 @@ func copyIn(name, guestPath, hostPath string) error {
 	if err != nil {
 		return err
 	}
-	buf, err := tarSource(hostPath)
+	tmp, err := tarSourceFile(hostPath)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
 	c, err := Dial(v)
 	if err != nil {
 		return err
@@ -105,16 +117,17 @@ func copyIn(name, guestPath, hostPath string) error {
 	if err := c.Send(agentproto.Msg{Op: "cp-in", Path: guestPath}); err != nil {
 		return errs.Fail(errs.ExitFailed, "cp: %v", err)
 	}
-	data := buf.Bytes()
-	for len(data) > 0 {
-		n := 256 * 1024
-		if n > len(data) {
-			n = len(data)
+	chunk := make([]byte, 256*1024)
+	for {
+		n, rerr := tmp.Read(chunk)
+		if n > 0 {
+			if err := c.Send(agentproto.Msg{Type: "data", Data: base64.StdEncoding.EncodeToString(chunk[:n])}); err != nil {
+				return errs.Fail(errs.ExitFailed, "cp: %v", err)
+			}
 		}
-		if err := c.Send(agentproto.Msg{Type: "data", Data: base64.StdEncoding.EncodeToString(data[:n])}); err != nil {
-			return errs.Fail(errs.ExitFailed, "cp: %v", err)
+		if rerr != nil {
+			break
 		}
-		data = data[n:]
 	}
 	if err := c.Send(agentproto.Msg{Type: "eof"}); err != nil {
 		return errs.Fail(errs.ExitFailed, "cp: %v", err)
@@ -132,37 +145,43 @@ func copyIn(name, guestPath, hostPath string) error {
 	return nil
 }
 
-// tarSource packs a host file or folder into a tar stream.
-func tarSource(src string) (*bytes.Buffer, error) {
+// tarSourceFile packs a host file/folder into a temp tar file (streamed,
+// never fully buffered in memory).
+func tarSourceFile(src string) (*os.File, error) {
 	st, err := os.Stat(src)
 	if err != nil {
 		return nil, errs.Fail(errs.ExitUsage, "cp: %v", err)
 	}
-	buf := &bytes.Buffer{}
+	tmp, err := os.CreateTemp("", "koto-cp-in-*.tar")
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*os.File, error) {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return nil, err
+	}
 	if st.IsDir() {
-		if err := util.TarDir(buf, src); err != nil {
-			return nil, errs.Fail(errs.ExitFailed, "cp: %v", err)
+		if err := util.TarDir(tmp, src); err != nil {
+			return fail(errs.Fail(errs.ExitFailed, "cp: %v", err))
 		}
-		return buf, nil
+	} else {
+		dir, err := os.MkdirTemp("", "koto-cp-")
+		if err != nil {
+			return fail(err)
+		}
+		defer os.RemoveAll(dir)
+		if err := util.CopyFile(src, filepath.Join(dir, filepath.Base(src)), st.Mode().Perm()); err != nil {
+			return fail(errs.Fail(errs.ExitFailed, "cp: %v", err))
+		}
+		if err := util.TarDir(tmp, dir); err != nil {
+			return fail(errs.Fail(errs.ExitFailed, "cp: %v", err))
+		}
 	}
-	// A single file is packed under its base name.
-	f, err := os.Open(src)
-	if err != nil {
-		return nil, errs.Fail(errs.ExitUsage, "cp: %v", err)
+	if _, err := tmp.Seek(0, 0); err != nil {
+		return fail(err)
 	}
-	defer f.Close()
-	tmp, err := os.MkdirTemp("", "koto-cp-")
-	if err != nil {
-		return nil, errs.Fail(errs.ExitFailed, "cp: %v", err)
-	}
-	defer os.RemoveAll(tmp)
-	if err := util.CopyFile(src, filepath.Join(tmp, filepath.Base(src)), st.Mode().Perm()); err != nil {
-		return nil, errs.Fail(errs.ExitFailed, "cp: %v", err)
-	}
-	if err := util.TarDir(buf, tmp); err != nil {
-		return nil, errs.Fail(errs.ExitFailed, "cp: %v", err)
-	}
-	return buf, nil
+	return tmp, nil
 }
 
 // extractTo unpacks cp-out data. A directory destination (existing, or
@@ -170,12 +189,12 @@ func tarSource(src string) (*bytes.Buffer, error) {
 // names. Any other destination is the new name of the single copied file
 // or folder, so `koto cp vm:/etc/hosts ./myhosts` creates ./myhosts, not
 // ./hosts. A multi-entry archive needs a directory destination.
-func extractTo(data []byte, dst string) error {
+func extractTo(data io.ReadSeeker, dst string) error {
 	if st, err := os.Stat(dst); (err == nil && st.IsDir()) || strings.HasSuffix(dst, "/") {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return errs.Fail(errs.ExitFailed, "cp: %v", err)
 		}
-		return util.ExtractTar(bytes.NewReader(data), dst)
+		return util.ExtractTar(data, dst)
 	}
 	parent := filepath.Dir(dst)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -186,7 +205,10 @@ func extractTo(data []byte, dst string) error {
 		return errs.Fail(errs.ExitFailed, "cp: %v", err)
 	}
 	defer os.RemoveAll(tmp)
-	if err := util.ExtractTar(bytes.NewReader(data), tmp); err != nil {
+	if _, err := data.Seek(0, 0); err != nil {
+		return err
+	}
+	if err := util.ExtractTar(data, tmp); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(tmp)

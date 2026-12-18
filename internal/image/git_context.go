@@ -106,6 +106,10 @@ func ParseGitContextSpec(spec string) (GitContextSpec, bool) {
 // ResolveGitContext shallow-clones a Git/GitHub repository context into KOTO_HOME/tmp
 // and returns the resolved context directory, derived default image name, and a cleanup function.
 func ResolveGitContext(spec string) (localDir string, defaultName string, cleanup func(), isGit bool, err error) {
+	return resolveGitContext(spec, humanReporter("build"))
+}
+
+func resolveGitContext(spec string, rep *progressReporter) (localDir string, defaultName string, cleanup func(), isGit bool, err error) {
 	parsed, ok := ParseGitContextSpec(spec)
 	if !ok {
 		return spec, "", func() {}, false, nil
@@ -123,7 +127,7 @@ func ResolveGitContext(spec string) (localDir string, defaultName string, cleanu
 	cloneDir := state.StatePath("tmp", "gitctx-"+util.RandSuffix(8))
 	cleanupFn := func() { _ = os.RemoveAll(cloneDir) }
 
-	util.Outf("fetching git context %s ...", parsed.RepoURL)
+	rep.stage("git-context", "progress", "fetching git context "+parsed.RepoURL+" ...")
 	args := []string{"clone", "--depth", "1"}
 	if parsed.Ref != "" {
 		args = append(args, "--branch", parsed.Ref)

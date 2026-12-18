@@ -8,7 +8,7 @@
     content="Koto runs Firecracker microVMs on one Linux host with Docker-style commands. One binary, no daemon.">
   <title>Koto — microVMs, simply</title>
   <meta name="claude:search"
-    content="Project site for Koto, a single static binary CLI that runs Firecracker microVMs on one Linux host with Docker-style commands. Has a quick start, feature overview, command table, how-it-works diagram, requirements and roadmap for the 0.1.0 preview. Clean developer-tool look with green and blue accents, similar to Docker or Fly.io docs.">
+    content="Project site for Koto, a single static binary CLI that runs Firecracker microVMs on one Linux host with Docker-style commands. Has a quick start, feature overview, command table, how-it-works diagram, requirements and v1.0.0-beta status, Docker mapping and roadmap. Clean developer-tool look with green and blue accents, similar to Docker or Fly.io docs.">
   <style>
 :root{--ink:#111;--m:#55534f;--bg:#fffdf9;--s:#f4f2ed;--l:#d6d3cc;--b:#465cff;color-scheme:light}
 *{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:90px}
@@ -69,12 +69,12 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
   <main>
     <div class="wrap hero">
       <div>
-        <span class="pill">0.1.0 preview · Linux · Firecracker</span>
+        <span class="pill">v1.0.0-beta · Linux · Firecracker 1.19.0</span>
         <h1>MicroVMs,<br><span>minus the noise.</span></h1>
         <p class="lede">Docker-style commands for Firecracker microVMs. One static binary on one Linux host. No daemon,
           no cluster, no orchestration stack.</p>
         <div class="row"><a class="btn primary" href="#quickstart">Get started</a><a class="btn"
-            href="https://github.com/coffeeinit/koto/releases/latest">Download v0.1.0</a></div>
+            href="https://github.com/coffeeinit/koto/releases/latest">Download beta</a></div>
       </div>
       <div class="term" aria-label="Koto example">
         <div class="bar"><i></i><i></i><i></i></div>
@@ -95,7 +95,7 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
       <div class="wrap">
         <div class="eyebrow">Quick start</div>
         <h2>Running in four steps.</h2>
-        <p class="sub">You need Linux with KVM, Firecracker v1.18.0 and a <code>vmlinux</code> kernel.</p>
+        <p class="sub">You need Linux with KVM, Firecracker v1.19.0 (stable) and a <code>vmlinux</code> kernel.</p>
         <div class="steps">
           <div class="step">
             <div>
@@ -243,9 +243,14 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
               <td class="ok">Works</td>
             </tr>
             <tr>
+              <td>Beta additions</td>
+              <td><code>vm diff/commit</code>, <code>debug</code>, <code>snapshot-editor</code>, <code>exec -it --user</code>, <code>vm disk grow-fs</code>, <code>doctor --json</code>, <code>-o json</code> everywhere</td>
+              <td class="ok">Works</td>
+            </tr>
+            <tr>
               <td>Snapshots, compose</td>
               <td><code>snapshot create/ls/restore/rm</code>, <code>compose up/down/ps/logs</code></td>
-              <td class="wip">Works, untested</td>
+              <td class="wip">Beta — KVM verification pending</td>
             </tr>
           </table>
         </div>
@@ -253,7 +258,7 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
           <div class="card"><b>Requirements</b>
             <ul class="list">
               <li>Linux with <code>/dev/kvm</code>, x86_64</li>
-              <li>Firecracker v1.18.0</li>
+              <li>Firecracker v1.19.0 stable + jailer</li>
               <li>Uncompressed <code>vmlinux</code> kernel</li>
               <li>iproute2, nftables, e2fsprogs</li>
               <li>skopeo, umoci, squashfs-tools</li>
@@ -266,7 +271,7 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
               <li>replica, deploy, rollout</li>
               <li>service, route, secret, config</li>
               <li>job, cron, health probes</li>
-              <li>ssh, attach, tunnel, metrics, commit</li>
+              <li>Remote upgrade download (needs signed release channel)</li><li>Live KVM e2e proof pending — beta, not GA</li>
               <li>Build from a GitHub URL</li>
             </ul>
           </div>
@@ -277,8 +282,8 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
     <section id="roadmap">
       <div class="wrap">
         <div class="eyebrow">Roadmap</div>
-        <h2>From preview to 1.0.</h2>
-        <p class="sub">One host first. Multi-machine comes later.</p>
+        <h2>Beta now. 1.0 after KVM proof.</h2>
+        <p class="sub">v1 is single-host Docker-style CLI. Web UI (koto-central) and node/cluster come in v1.1, after v1 is stable and public.</p>
         <div class="tbl">
           <table>
             <tr>
@@ -286,28 +291,18 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
               <th>Scope</th>
             </tr>
             <tr>
-              <td><b>0.2.0</b></td>
-              <td>Build from a GitHub URL, <code>koto.yml</code>, up, down, convert</td>
+              <td><b>v1.0.0-beta</b></td><td>Complete v1 Docker-style CLI on Firecracker 1.19.0 stable; help in one file, JSON contract for UI, CI verification. Beta gate: live KVM e2e on a real host.</td>
             </tr>
             <tr>
-              <td><b>0.3.0</b></td>
-              <td>Replicas, scale, rolling update, rollback, self-heal</td>
+              <td><b>v1.0.0</b></td><td>§30 acceptance checklist green on KVM; signed release channel for remote upgrade.</td>
             </tr>
             <tr>
-              <td><b>0.4.0</b></td>
-              <td>Probes, restart on exit, system start</td>
+              <td><b>v1.1</b></td><td>Web UI (koto-central, backend on host, api.sock stays local) + node/cluster with secure join via Central.</td>
             </tr>
+            
+            
             <tr>
-              <td><b>0.5.0</b></td>
-              <td>Services, hostname routes, secrets, configs</td>
-            </tr>
-            <tr>
-              <td><b>0.6.0</b></td>
-              <td>Jobs, cron, autoscale</td>
-            </tr>
-            <tr>
-              <td><b>1.0.0</b></td>
-              <td>Every command in the reference works, tests, code split into packages</td>
+              <td><b>Later</b></td><td>Incremental features on the stable v1 base; no cluster features leak into v1.</td>
             </tr>
           </table>
         </div>
@@ -318,10 +313,9 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
       <div class="cta">
         <div>
           <h2>Small host. Real microVMs.</h2>
-          <p>Linux, KVM and Firecracker v1.18.0 are all you need.</p>
+          <p>Linux, KVM and Firecracker v1.19.0 are all you need.</p>
         </div>
-        <div class="row"><a class="btn primary" href="https://github.com/coffeeinit/koto/releases/latest">Get Koto
-            v0.1.0</a><a class="btn" href="https://github.com/coffeeinit/koto">View source</a></div>
+        <div class="row"><a class="btn primary" href="https://github.com/coffeeinit/koto/releases/latest">Get Koto beta</a><a class="btn" href="https://github.com/coffeeinit/koto">View source</a></div>
       </div>
     </div>
   </main>

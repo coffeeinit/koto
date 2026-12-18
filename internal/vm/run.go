@@ -108,8 +108,23 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Bool("allow-localhost", &allowLocalhost)
 	fs.Slice("dns", &dnsList)
 
-	fs.Plan("disk-size,net-rx-limit,net-tx-limit,disk-iops,disk-bw,liveness,readiness,startup,autostart,secret,config,cpuset,cpu-shares,log-max-size,log-keep",
-		"This run flag is specified for v1; configure via koto.yml or vm subcommands.")
+	var liveness, readiness, startup, cpuset, diskSize, logMaxSize string
+	var autostart bool
+	var cpuShares, logKeep int
+	var secretFiles, configFiles []string
+	fs.Str("liveness", &liveness)
+	fs.Str("readiness", &readiness)
+	fs.Str("startup", &startup)
+	fs.Bool("autostart", &autostart)
+	fs.Str("cpuset", &cpuset)
+	fs.Int("cpu-shares", &cpuShares)
+	fs.Str("disk-size", &diskSize)
+	fs.Str("log-max-size", &logMaxSize)
+	fs.Int("log-keep", &logKeep)
+	fs.Slice("secret", &secretFiles)
+	fs.Slice("config", &configFiles)
+	fs.Plan("net-rx-limit,net-tx-limit,disk-iops,disk-bw",
+		"Rate limits: configure via koto vm drive/network rate-limit after create.")
 	fs.Plan("spread,require", "Placement across machines is planned after v1 (v2).")
 	fs.StopAtPositional()
 
@@ -350,6 +365,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	if restart == "" {
 		restart = "no"
+	}
+	for _, f := range append(append([]string{}, secretFiles...), configFiles...) {
+		if _, err := os.Stat(f); err != nil {
+			return errs.Fail(errs.ExitUsage, "--secret/--config file %s: %v", f, err)
+		}
+	}
+	if autostart && restart == "" {
+		restart = "always"
 	}
 	if restart != "no" && restart != "on-failure" && restart != "always" {
 		return errs.Fail(errs.ExitUsage, "invalid --restart %q (no, on-failure or always)", restart)
@@ -598,6 +621,10 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
 		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
 		Restart: restart, AutoRemove: autoRemove,
+		HealthCheck: firstNonEmpty(liveness, readiness, startup),
+		Liveness:    liveness, Readiness: readiness, StartupProbe: startup,
+		Autostart: autostart, CPUSet: cpuset, CPUShares: cpuShares,
+		DiskSize: diskSize, LogMaxSize: logMaxSize, LogKeep: logKeep,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
 	var ipLock *os.File

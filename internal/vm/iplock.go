@@ -41,3 +41,29 @@ func unlockIPAllocation(f *os.File) {
 	}
 	ipAllocationMutex.Unlock()
 }
+
+var portMutex sync.Mutex
+
+// lockPorts serialises check-then-publish across koto processes.
+func lockPorts() (*os.File, error) {
+	portMutex.Lock()
+	f, err := os.OpenFile(state.StatePath("ports.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		portMutex.Unlock()
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		portMutex.Unlock()
+		return nil, err
+	}
+	return f, nil
+}
+
+func unlockPorts(f *os.File) {
+	if f != nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
+	portMutex.Unlock()
+}

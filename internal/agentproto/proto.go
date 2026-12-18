@@ -4,7 +4,7 @@ package agentproto
 
 // Msg is one message on the vsock stream. Field names are part of the protocol.
 type Msg struct {
-	Op      string `json:"Op,omitempty"`
+	Op      string   `json:"Op,omitempty"`
 	Argv    []string `json:"Argv,omitempty"`
 	Env     []string `json:"Env,omitempty"`
 	Dir     string   `json:"Dir,omitempty"`
@@ -15,6 +15,11 @@ type Msg struct {
 	Code    int      `json:"Code,omitempty"`
 	Message string   `json:"Message,omitempty"`
 	Stats   *Stats   `json:"Stats,omitempty"`
+	Stdin   bool     `json:"Stdin,omitempty"`
+	TTY     bool     `json:"TTY,omitempty"`
+	User    string   `json:"User,omitempty"`
+	Rows    int      `json:"Rows,omitempty"`
+	Cols    int      `json:"Cols,omitempty"`
 	Procs   []Proc   `json:"Procs,omitempty"`
 }
 

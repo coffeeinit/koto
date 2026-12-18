@@ -92,9 +92,10 @@ func ResolvePullRef(s string) (ImageRef, error) {
 
 // PullCmd implements `koto pull [REGISTRY/]REPO[:TAG]` using Koto's pure-Go OCI Distribution v2 client.
 func PullCmd(rest []string) error {
-	var native bool
+	var native, jsonProgress bool
 	fs := newFlagsFor()
 	fs.Bool("native", &native)
+	fs.Bool("json", &jsonProgress)
 	args, err := fs.Parse(rest, cli.UsagePullD412)
 	if err != nil {
 		return err
@@ -106,6 +107,16 @@ func PullCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
+	rep := newProgressReporter("pull", jsonProgress)
+	rep.image = ref.String()
+	if err := pullWithProgress(ref, rep); err != nil {
+		rep.failed("pull", err)
+		return err
+	}
+	return nil
+}
+
+func pullWithProgress(ref ImageRef, rep *progressReporter) error {
 	if err := state.EnsureHome(); err != nil {
 		return err
 	}
@@ -116,19 +127,19 @@ func PullCmd(rest []string) error {
 	defer os.RemoveAll(tmp)
 
 	bundle := filepath.Join(tmp, "bundle")
-	util.Outf("%s: Pulling from %s", ref.Tag, ref.String())
-	util.Outf("[1/4] Fetching OCI manifest & blobs via HTTP v2 (%s)", ref.Registry)
-	if err := PullOCINative(ref, bundle); err != nil {
+	rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
+	rep.step("fetch", 1, 4, "[1/4] Fetching OCI manifest & blobs via HTTP v2 ("+ref.Registry+")")
+	if err := pullOCINative(ref, bundle, rep); err != nil {
 		return err
 	}
-	util.Outf("[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
-	util.Outf("[3/4] Preparing /koto-init & microVM rootfs")
+	rep.step("unpack", 2, 4, "[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
+	rep.step("prepare", 3, 4, "[3/4] Preparing /koto-init & microVM rootfs")
 	img, err := imageFromBundle(ref, bundle)
 	if err != nil {
 		return err
 	}
 
-	util.Outf("[4/4] Verifying rootfs SHA256 digest")
+	rep.step("verify", 4, 4, "[4/4] Verifying rootfs SHA256 digest")
 	digest, err := util.SHA256File(img.Rootfs())
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "verify: %v", err)
@@ -149,7 +160,8 @@ func PullCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "pull", "digest "+util.ShortDigest(digest))
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(img.Size))
+	rep.emit(progressEvent{Stage: "pull", Status: "completed", Digest: digest, Size: img.Size,
+		Message: img.Ref().String() + "  " + util.ShortDigest(digest) + "…  " + util.HumanSize(img.Size)})
 	return nil
 }
 
@@ -246,6 +258,7 @@ type convertOptions struct {
 	SourceFormat string
 	Strip        []string
 	Labels       []string
+	progress     *progressReporter // set when nested under build --json
 }
 
 // ConvertCmd implements `koto convert` for exclusive OCI images (oci-layout, oci-archive, oci://),
@@ -416,7 +429,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no from: source to convert", yi.Name, ymlPath)
 		}
 		if len(yi.Packages) > 0 || len(yi.Copy) > 0 || len(yi.Symlinks) > 0 || len(yi.Run) > 0 || len(yi.Steps) > 0 {
-			util.Outf("converting + applying koto.yml build layers for %s from %s...", yi.Name, ymlPath)
+			perOpts.progress.stage("convert", "progress", "converting + applying koto.yml build layers for "+yi.Name+" from "+ymlPath+"...")
 			ctxDir := filepath.Dir(ymlPath)
 			if yi.Context != "" {
 				if filepath.IsAbs(yi.Context) {
@@ -460,6 +473,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			if err := buildLocal(ref, ymlPath, ctxDir, imgFS, kRef, StepsFromYMLImage(yi), perOpts.Labels, append(append([]string{}, perOpts.Strip...), yi.Strip...), yi.Keep, y, BuildOptions{
 				SizeMiB:      sizeMiB,
 				SquashfsComp: comp,
+				Progress:     perOpts.progress,
 			}); err != nil {
 				return err
 			}
@@ -517,7 +531,7 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	defer os.RemoveAll(tmp)
 
 	bundle := filepath.Join(tmp, "bundle")
-	inferredTag, detectedType, err := unpackConvertSource(src, opts.SourceFormat, bundle)
+	inferredTag, detectedType, err := unpackConvertSource(src, opts.SourceFormat, bundle, opts.progress)
 	if err != nil {
 		return err
 	}
@@ -569,7 +583,7 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	}
 	applyConvertYMLMetadata(&ic, yi, y, opts.Labels)
 
-	util.Outf("converting [%s] %s -> %s (%s)", detectedType, src, ref.String(), fsFormat)
+	opts.progress.stage("convert", "progress", "converting ["+detectedType+"] "+src+" -> "+ref.String()+" ("+fsFormat+")")
 	img := &Image{
 		Name:         ref.Repo,
 		Registry:     ref.Registry,
@@ -601,7 +615,8 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "convert", fsFormat)
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))
+	opts.progress.emit(progressEvent{Stage: "convert", Status: "completed", Digest: digest, Size: size,
+		Message: img.Ref().String() + "  " + util.ShortDigest(digest) + "…  " + util.HumanSize(size)})
 	return nil
 }
 

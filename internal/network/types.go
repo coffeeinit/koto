@@ -7,27 +7,28 @@ import "fmt"
 
 // Network is one network record.
 type Network struct {
-	Name             string            `json:"Name"`
-	Driver           string            `json:"Driver,omitempty"` // isolated|nat|bridged (default nat)
-	Subnet           string            `json:"Subnet"`
-	Gateway          string            `json:"Gateway"`
-	Mode             string            `json:"Mode"` // bridge
-	Bridge           string            `json:"Bridge"`
-	MTU              int               `json:"MTU,omitempty"`
-	DNS              []string          `json:"DNS,omitempty"`
-	Members          []string          `json:"Members,omitempty"`
-	IPReservations   []string          `json:"IPReservations,omitempty"`
-	NATDisabled      bool              `json:"NATDisabled,omitempty"`
-	IsolateLocalhost bool              `json:"IsolateLocalhost,omitempty"` // block VM -> host 127.0.0.0/8 & local host IPs
-	Outbound         string            `json:"Outbound,omitempty"`         // nat|none|restricted
-	OutboundAllow    []string          `json:"OutboundAllow,omitempty"`    // CIDR[:PORT[/proto]]
-	OutboundDeny     []string          `json:"OutboundDeny,omitempty"`     // CIDR[:PORT[/proto]]
-	InboundDefault   string            `json:"InboundDefault,omitempty"`   // deny|allow (default deny)
-	InboundAllow     []string          `json:"InboundAllow,omitempty"`     // CIDR[:PORT[/proto]]
-	Policy           string            `json:"Policy,omitempty"`
-	FirewallRules    []FirewallRule    `json:"FirewallRules,omitempty"`
-	Labels           map[string]string `json:"Labels,omitempty"`
-	Created          string            `json:"Created"`
+	Name             string              `json:"Name"`
+	Driver           string              `json:"Driver,omitempty"` // isolated|nat|bridged (default nat)
+	Subnet           string              `json:"Subnet"`
+	Gateway          string              `json:"Gateway"`
+	Mode             string              `json:"Mode"` // bridge
+	Bridge           string              `json:"Bridge"`
+	MTU              int                 `json:"MTU,omitempty"`
+	DNS              []string            `json:"DNS,omitempty"`
+	Members          []string            `json:"Members,omitempty"`
+	Aliases          map[string][]string `json:"Aliases,omitempty"` // vm name -> DNS aliases on this network (compose)
+	IPReservations   []string            `json:"IPReservations,omitempty"`
+	NATDisabled      bool                `json:"NATDisabled,omitempty"`
+	IsolateLocalhost bool                `json:"IsolateLocalhost,omitempty"` // block VM -> host 127.0.0.0/8 & local host IPs
+	Outbound         string              `json:"Outbound,omitempty"`         // nat|none|restricted
+	OutboundAllow    []string            `json:"OutboundAllow,omitempty"`    // CIDR[:PORT[/proto]]
+	OutboundDeny     []string            `json:"OutboundDeny,omitempty"`     // CIDR[:PORT[/proto]]
+	InboundDefault   string              `json:"InboundDefault,omitempty"`   // deny|allow (default deny)
+	InboundAllow     []string            `json:"InboundAllow,omitempty"`     // CIDR[:PORT[/proto]]
+	Policy           string              `json:"Policy,omitempty"`
+	FirewallRules    []FirewallRule      `json:"FirewallRules,omitempty"`
+	Labels           map[string]string   `json:"Labels,omitempty"`
+	Created          string              `json:"Created"`
 }
 
 // EffectiveIsolateLocalhost returns true unless explicitly opted out via NAT/legacy bridged config.

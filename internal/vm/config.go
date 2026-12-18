@@ -13,7 +13,6 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
@@ -38,31 +37,6 @@ func InstanceInfoCmd(rest []string) error {
 		VmmVersion: fc.TargetVersion,
 		AppName:    "koto",
 	}}, "")
-}
-
-// DiffCmd implements koto vm diff NAME. It is not built: the rootfs is read-only.
-func DiffCmd(rest []string) error {
-	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmDiff)
-	}
-	if _, err := Load(rest[0]); err != nil {
-		return err
-	}
-	return errs.NotBuilt("koto vm diff", "The rootfs is read-only and the runtime does not retain a writable-root overlay to compare.")
-}
-
-// CommitCmd implements koto vm commit NAME IMAGE. It is not built for the same reason as diff.
-func CommitCmd(rest []string) error {
-	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmCommit)
-	}
-	if _, err := Load(rest[0]); err != nil {
-		return err
-	}
-	if _, err := image.ParseImageRef(rest[1]); err != nil {
-		return err
-	}
-	return errs.NotBuilt("koto vm commit", "The rootfs is read-only and the runtime does not retain a writable-root overlay to commit.")
 }
 
 // ResizeCmd implements koto vm resize NAME --cpus N --memory MiB (also koto vm update).

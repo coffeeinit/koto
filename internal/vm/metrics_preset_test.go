@@ -179,7 +179,7 @@ func TestPresetApplyAllFields(t *testing.T) {
 	// Running VMs refuse preset apply. (PID 0/alive check: use our own
 	// pid so Refresh keeps the running state.)
 	v, _ = Load("web")
-	v.State, v.PID = "running", os.Getpid()
+	v.State, v.PID = "running", fakeSupervisor(t, "web")
 	if err := Save(v); err != nil {
 		t.Fatal(err)
 	}

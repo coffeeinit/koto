@@ -2,6 +2,7 @@ package vm
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestRmForceStillRunningRefuses(t *testing.T) {
 	old := rmKillWait
 	rmKillWait = 150 * time.Millisecond
 	defer func() { rmKillWait = old }()
-	writeRecord(t, &KotoVM{Name: "web", State: "running", Network: "none", PID: os.Getpid()})
+	writeRecord(t, &KotoVM{Name: "web", State: "running", Network: "none", PID: fakeSupervisor(t, "web")})
 
 	killed := false
 	err := RmCmd([]string{"-f", "web"}, Cmds{ForceKill: func(v *KotoVM) { killed = true }})
@@ -96,7 +97,7 @@ func TestRmForceStillRunningRefuses(t *testing.T) {
 
 func TestRmRunningWithoutForce(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
-	writeRecord(t, &KotoVM{Name: "web", State: "running", Network: "none", PID: os.Getpid()})
+	writeRecord(t, &KotoVM{Name: "web", State: "running", Network: "none", PID: fakeSupervisor(t, "web")})
 	if err := RmCmd([]string{"web"}, Cmds{}); err == nil {
 		t.Fatal("running vm without -f must be refused")
 	}
@@ -268,4 +269,16 @@ func TestCreateEmptyDistinctIPs(t *testing.T) {
 	if !strings.Contains(members, "one") || !strings.Contains(members, "two") {
 		t.Fatalf("network members = %v", n.Members)
 	}
+}
+
+// fakeSupervisor starts a process whose cmdline matches a koto supervisor,
+// so PID-reuse guard in Refresh keeps the VM running.
+func fakeSupervisor(t *testing.T, name string) int {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", "exec -a 'koto supervisor "+name+"' sleep 30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	return cmd.Process.Pid
 }
