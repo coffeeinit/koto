@@ -10,7 +10,7 @@
 #         KOTO_TEST_FLASK=1 build github.com/render-examples/flask-hello-world
 #           (ext4-inside, squashfs-overlay, squashfs+ext4-volume,
 #            ext4+ext4-volume; write, restart, rm+recreate verify)
-# Output: koto-test-report.txt + PASS/FAIL/SKIP summary table at end.
+# Output: koto-test-report.txt (per-test output capped, KOTO_TEST_OUTPUT_LINES=60 default, 0=all) + summary.
 # Strict: core workflow failures show FAIL. Continues on failure.
 set -u
 KOTO="${1:-$(command -v koto || echo ./bin/koto)}"
@@ -43,11 +43,22 @@ run() {
   log ""; log "=== TEST $name (timeout ${t}s): $*"
   # timeout(1) cannot exec bash functions (wait_running/exec_retry):
   # run those in-process; they have their own internal deadlines.
-  local rc
+  local rc out="$WORK/.test-out"
   if declare -F "$1" >/dev/null; then
-    "$@" >>"$REPORT" 2>&1; rc=$?
+    "$@" >"$out" 2>&1; rc=$?
   else
-    timeout "$t" "$@" >>"$REPORT" 2>&1; rc=$?
+    timeout "$t" "$@" >"$out" 2>&1; rc=$?
+  fi
+  # Cap per-test output: head+tail, omitted count (logs/events/JSON huge).
+  local cap="${KOTO_TEST_OUTPUT_LINES:-60}" lines
+  lines=$(wc -l <"$out")
+  if [ "$cap" -gt 0 ] && [ "$lines" -gt "$cap" ]; then
+    local half=$((cap/2))
+    head -n "$half" "$out" >>"$REPORT"
+    log "... [$((lines-cap)) lines omitted, KOTO_TEST_OUTPUT_LINES=0 for full] ..."
+    tail -n "$half" "$out" >>"$REPORT"
+  else
+    cat "$out" >>"$REPORT"
   fi
   log "--- exit=$rc (expect $expect)"
   if { [ "$expect" = ok ] && [ $rc -eq 0 ]; } || { [ "$expect" = fail ] && [ $rc -ne 0 ]; }; then
@@ -66,7 +77,7 @@ wait_running() {
     sleep 1
   done
   log "vm $name NOT running after 60s"; "$KOTO" inspect "$name" >>"$REPORT" 2>&1 || true
-  "$KOTO" logs "$name" >>"$REPORT" 2>&1 || true
+  "$KOTO" logs --tail 50 "$name" >>"$REPORT" 2>&1 || true
   return 1
 }
 exec_retry() {
@@ -233,7 +244,7 @@ db_ready() { # db vm - 3 consecutive pings (postgres temp init server race)
     else ok=0; fi
     sleep 2
   done
-  log "db $1 NOT ready on $2"; "$KOTO" logs "$2" >>"$REPORT" 2>&1 || true; return 1
+  log "db $1 NOT ready on $2"; "$KOTO" logs --tail 50 "$2" >>"$REPORT" 2>&1 || true; return 1
 }
 db_expect() { # db vm token present|absent label
   local out

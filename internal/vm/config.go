@@ -157,30 +157,53 @@ func MachineConfigCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
 	case "show", "get":
-		// --json accepted; output is JSON either way (Firecracker shape).
+		jsonOut := false
 		for _, a := range rest[2:] {
-			if a != "--json" && a != "-o" && a != "json" {
+			if a == "--json" || a == "json" {
+				jsonOut = true
+			} else if a != "-o" {
 				return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfig, verb)
 			}
+		}
+		// Full swagger MachineConfiguration with defaults explicit.
+		cfg := map[string]any{
+			"vcpu_count": v.CPUs, "mem_size_mib": v.MemoryMiB, "smt": v.SMT,
+			"cpu_template":       orDefault(v.CPUTemplate, "None"),
+			"huge_pages":         orDefault(v.HugePages, "None"),
+			"track_dirty_pages":  v.TrackDirtyPages,
+			"pcie_hotplug_ports": v.PCIeHotplugPorts,
+			"mem_backend":        memBackendOf(v),
 		}
 		if v.State == "running" || v.State == "paused" {
 			data, err := client.Get("/machine-config")
 			if err != nil {
 				return err
 			}
-			fmt.Print(string(data))
+			var live map[string]any
+			if json.Unmarshal(data, &live) == nil {
+				for k, val := range live {
+					cfg[k] = val
+				}
+			}
+		}
+		if jsonOut {
+			data, _ := json.MarshalIndent(cfg, "", "  ")
+			fmt.Println(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{fc.MachineConfiguration{
-			VcpuCount:        v.CPUs,
-			MemSizeMiB:       v.MemoryMiB,
-			SMT:              v.SMT,
-			CPUTemplate:      v.CPUTemplate,
-			HugePages:        v.HugePages,
-			TrackDirtyPages:  v.TrackDirtyPages,
-			PCIeHotplugPorts: v.PCIeHotplugPorts,
-			MemBackend:       memBackendOf(v),
-		}}, "")
+		mb := "null"
+		if b := memBackendOf(v); b != nil {
+			mb = b.BackendType + ":" + b.BackendPath
+		}
+		util.Outf("vcpu_count          %v", cfg["vcpu_count"])
+		util.Outf("mem_size_mib        %v", cfg["mem_size_mib"])
+		util.Outf("smt                 %v", cfg["smt"])
+		util.Outf("cpu_template        %v", cfg["cpu_template"])
+		util.Outf("huge_pages          %v", cfg["huge_pages"])
+		util.Outf("track_dirty_pages   %v", cfg["track_dirty_pages"])
+		util.Outf("pcie_hotplug_ports  %v", cfg["pcie_hotplug_ports"])
+		util.Outf("mem_backend         %s", mb)
+		return nil
 	case "set":
 		var cpus, memMiB, pciePorts int
 		var smt, trackDirty bool
@@ -286,13 +309,84 @@ func MachineConfigCmd(rest []string) error {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		var body fc.MachineConfigPatch
-		if err := json.Unmarshal(data, &body); err != nil {
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid machine config: %v", err)
 		}
-		return client.PatchMachineConfig(body)
+		// Validate merged config, persist to record (applied pre-boot on
+		// next start via supervisor), live API via recordBeforeAPI rollback.
+		// PATCH /machine-config is pre-boot only: live VM API rejects and
+		// record rolls back, never claims a change the VM refused.
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if body.VcpuCount != nil {
+			v.CPUs = *body.VcpuCount
+		}
+		if body.MemSizeMiB != nil {
+			v.MemoryMiB = *body.MemSizeMiB
+		}
+		if body.SMT != nil {
+			v.SMT = *body.SMT
+		}
+		if body.CPUTemplate != nil {
+			v.CPUTemplate = *body.CPUTemplate
+		}
+		if body.HugePages != nil {
+			v.HugePages = *body.HugePages
+		}
+		if body.TrackDirtyPages != nil {
+			v.TrackDirtyPages = *body.TrackDirtyPages
+		}
+		if body.PCIeHotplugPorts != nil {
+			v.PCIeHotplugPorts = *body.PCIeHotplugPorts
+		}
+		if body.MemBackend != nil {
+			if body.MemBackend.BackendType != "SharedMemfd" || body.MemBackend.BackendPath == "" {
+				return errs.Fail(errs.ExitUsage, "invalid mem_backend: machine-config accepts SharedMemfd with backend_path only")
+			}
+			v.MemBackendType, v.MemBackendPath = body.MemBackend.BackendType, body.MemBackend.BackendPath
+		}
+		if v.CPUs < 1 || v.CPUs > 64 {
+			return errs.Fail(errs.ExitUsage, "invalid vcpu_count %d (1..64)", v.CPUs)
+		}
+		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		}
+		if v.MemoryMiB < 16 {
+			return errs.Fail(errs.ExitUsage, "invalid mem_size_mib %d (min 16)", v.MemoryMiB)
+		}
+		if v.CPUTemplate != "" && !fc.IsValidCPUTemplate(v.CPUTemplate) {
+			return errs.Fail(errs.ExitUsage, "invalid cpu_template %q", v.CPUTemplate)
+		}
+		if v.HugePages != "" && !fc.IsValidHugePages(v.HugePages) {
+			return errs.Fail(errs.ExitUsage, "invalid huge_pages %q", v.HugePages)
+		}
+		if v.HugePages == "2M" && v.MemoryMiB%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "huge_pages 2M requires even mem_size_mib")
+		}
+		if v.PCIeHotplugPorts < 0 || v.PCIeHotplugPorts > 31 {
+			return errs.Fail(errs.ExitUsage, "invalid pcie_hotplug_ports %d (0..31)", v.PCIeHotplugPorts)
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PatchMachineConfig(body)
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown vm machine-config command %q", verb)
 	}
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
 }
 
 func memBackendOf(v *KotoVM) *fc.MemBackend {
@@ -1421,11 +1515,18 @@ func ConfigCmd(rest []string) error {
 		if v.State != "running" && v.State != "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is %s; full config needs a running VM (use vm config show for the stored record)", v.Name, v.State)
 		}
-		cfg, err := fc.NewClient(APIPath(v.Name)).GetVmConfig()
+		data, err := fc.NewClient(APIPath(v.Name)).Get("/vm/config")
 		if err != nil {
 			return err
 		}
-		return cli.InspectObjects([]any{cfg}, "")
+		var raw any
+		if json.Unmarshal(data, &raw) != nil {
+			fmt.Print(string(data))
+			return nil
+		}
+		out, _ := json.MarshalIndent(raw, "", "  ")
+		fmt.Println(string(out))
+		return nil
 	case "show":
 		data, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {

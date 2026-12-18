@@ -310,3 +310,23 @@ func TestConfigCommandsRollBackOnAPIError(t *testing.T) {
 		})
 	}
 }
+
+func TestMachineConfigPatchPersists(t *testing.T) {
+	rollbackFixture(t)
+	f := filepath.Join(t.TempDir(), "mc.json")
+	os.WriteFile(f, []byte(`{"vcpu_count":4,"mem_size_mib":1024,"smt":true,"cpu_template":"T2","huge_pages":"Transparent","track_dirty_pages":true,"pcie_hotplug_ports":2}`), 0o600)
+	if err := MachineConfigCmd([]string{"patch", "web", "-f", f}); err != nil {
+		t.Fatal(err)
+	}
+	v := readRecord(t, "web")
+	if v.CPUs != 4 || v.MemoryMiB != 1024 || !v.SMT || v.CPUTemplate != "T2" || v.HugePages != "Transparent" || !v.TrackDirtyPages || v.PCIeHotplugPorts != 2 {
+		t.Fatalf("patch not persisted: %+v", v)
+	}
+	os.WriteFile(f, []byte(`{"vcpu_count":99}`), 0o600)
+	if err := MachineConfigCmd([]string{"patch", "web", "-f", f}); err == nil {
+		t.Fatal("invalid vcpu accepted")
+	}
+	if readRecord(t, "web").CPUs != 4 {
+		t.Fatal("invalid patch mutated record")
+	}
+}

@@ -50,7 +50,7 @@ func LogsCmd(rest []string) error {
 	if _, err := Load(name); err != nil {
 		return err
 	}
-	tailN := -1
+	tailN := 200 // sane default; --tail all for full log
 	if tail != "" && tail != "all" {
 		tailN, err = atoiTail(tail)
 		if err != nil || tailN < 0 {
