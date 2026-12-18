@@ -29,15 +29,16 @@ func AgentGroup(rest []string) error {
 		c.Close()
 		util.Outf("running")
 	case "install":
-		if v.State != "running" {
-			return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
+		// The agent is /koto-init, baked into the rootfs at build time.
+		// Install = verify it answers; there is nothing to copy in.
+		c, err := Dial(v)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "guest agent unavailable in vm %s (rebuild the image so /koto-init is included): %v", v.Name, err)
 		}
-		util.Outf("/koto-init")
+		c.Close()
+		util.Outf("/koto-init (already installed and answering)")
 	case "restart":
-		if v.State != "running" {
-			return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
-		}
-		util.Outf("%s", v.Name)
+		return errs.NotBuilt("koto agent restart", "The agent is guest PID 1 (/koto-init); restart the VM instead: koto vm restart "+v.Name)
 	case "logs":
 		return vm.LogsCmd([]string{v.Name})
 	default:

@@ -15,14 +15,14 @@ type RateLimiter struct {
 	Ops       *TokenBucket `json:"ops,omitempty"`
 }
 
-// DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0-dev.
+// DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0.
 type DriveTopology struct {
 	LogicalBlockSize  int `json:"logical_block_size,omitempty"`
 	PhysicalBlockSize int `json:"physical_block_size,omitempty"`
 	OptIOSize         int `json:"opt_io_size,omitempty"`
 }
 
-// Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0-dev).
+// Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0).
 type Drive struct {
 	DriveID     string         `json:"drive_id"`
 	PathOnHost  string         `json:"path_on_host"`
@@ -55,7 +55,7 @@ func (c *Client) PatchDrive(p DrivePatch) error {
 	return c.Do("PATCH", "/drives/"+url.PathEscape(p.DriveID), p)
 }
 
-// DeleteDrive hot-unplugs a drive in Firecracker 1.19.0-dev (requires PCIe hotplug ports).
+// DeleteDrive hot-unplugs a drive in Firecracker 1.19.0 (requires PCIe hotplug ports).
 func (c *Client) DeleteDrive(driveID string, force bool) error {
 	path := "/drives/" + url.PathEscape(driveID)
 	if force {

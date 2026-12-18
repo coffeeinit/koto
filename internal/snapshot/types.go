@@ -1,4 +1,4 @@
-// Package snapshot holds the Firecracker v1.19.0-dev snapshots: create, list, inspect,
+// Package snapshot holds the Firecracker v1.19.0 snapshots: create, list, inspect,
 // restore, export, import, prune and remove. It does not import the vm package.
 // The VM data and the network start come in through Hooks.
 package snapshot
@@ -19,7 +19,14 @@ type Meta struct {
 	CPUs      int    `json:"CPUs"`
 	MemoryMiB int    `json:"MemoryMiB"`
 	Size      int64  `json:"Size"`
+	// FirecrackerVersion is the pinned runtime the snapshot was taken with;
+	// SnapshotVersion is its snapshot format (13.0.0 for Firecracker 1.19).
+	FirecrackerVersion string `json:"FirecrackerVersion,omitempty"`
+	SnapshotVersion    string `json:"SnapshotVersion,omitempty"`
 }
+
+// SnapshotFormatVersion is the Firecracker 1.19 snapshot format version.
+const SnapshotFormatVersion = "13.0.0"
 
 // VMInfo is the view of one VM that snapshot commands need.
 type VMInfo struct {

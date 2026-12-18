@@ -106,7 +106,7 @@ func create(args []string, h Hooks) error {
 	if resumeErr != nil {
 		return resumeErr
 	}
-	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap)}
+	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
 	if err := util.WriteJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -186,8 +186,13 @@ func restore(args []string, h Hooks) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && label == "" {
+		if vmName, snapLabel, ok := strings.Cut(args[0], "/"); ok && vmName != "" && snapLabel != "" {
+			args[0], label = vmName, snapLabel
+		}
+	}
 	if len(args) != 1 || label == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot restore NAME --label L")
+		return errs.Fail(errs.ExitUsage, "usage: koto snapshot restore <NAME --label L|VM/LABEL>")
 	}
 	if memBackend == "" {
 		memBackend = "File"
@@ -207,6 +212,10 @@ func restore(args []string, h Hooks) error {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before restoring a snapshot", v.Name)
 	}
 	snap := snapDir(v.Name, label)
+	var meta Meta
+	if readMeta(filepath.Join(snap, "snapshot.json"), &meta) == nil && meta.SnapshotVersion != "" && meta.SnapshotVersion != SnapshotFormatVersion {
+		return errs.Fail(errs.ExitFailed, "snapshot %s/%s format %s is incompatible with Firecracker %s (snapshot format %s)", v.Name, label, meta.SnapshotVersion, fc.TargetVersion, SnapshotFormatVersion)
+	}
 	if !util.FileExists(filepath.Join(snap, "vmstate")) {
 		return errs.NotFound("snapshot", v.Name+"/"+label)
 	}

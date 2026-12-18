@@ -702,7 +702,7 @@ func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
 	return YMLService{}, false
 }
 
-// ValidateKotoYML validates koto.yml constraints (Simple mode & koto: 1 Firecracker v1.19.0-dev).
+// ValidateKotoYML validates koto.yml constraints (Simple mode & koto: 1 Firecracker v1.19.0).
 func ValidateKotoYML(y *KotoYML) []string {
 	var issues []string
 	if y.UsesDockerfile {

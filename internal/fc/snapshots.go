@@ -1,11 +1,11 @@
 package fc
 
-// SnapshotCreateParams maps PUT /snapshot/create (v1.19.0-dev).
+// SnapshotCreateParams maps PUT /snapshot/create (v1.19.0).
 type SnapshotCreateParams struct {
 	SnapshotType      string `json:"snapshot_type,omitempty"` // Full|Diff
 	SnapshotPath      string `json:"snapshot_path"`
 	MemFilePath       string `json:"mem_file_path"`
-	SyncSnapshotFiles bool   `json:"sync_snapshot_files,omitempty"` // new in 1.19.0-dev
+	SyncSnapshotFiles bool   `json:"sync_snapshot_files,omitempty"` // new in 1.19.0
 }
 
 // MemBackend maps the memory backend in /snapshot/load.
@@ -26,18 +26,18 @@ type DriveOverride struct {
 	PathOnHost string `json:"path_on_host"`
 }
 
-// PmemOverride remaps a pmem backing file on snapshot restore (v1.19.0-dev).
+// PmemOverride remaps a pmem backing file on snapshot restore (v1.19.0).
 type PmemOverride struct {
 	ID         string `json:"id"`
 	PathOnHost string `json:"path_on_host"`
 }
 
-// VsockOverride remaps the vsock UDS socket on snapshot restore (v1.19.0-dev).
+// VsockOverride remaps the vsock UDS socket on snapshot restore (v1.19.0).
 type VsockOverride struct {
 	UDSPath string `json:"uds_path"`
 }
 
-// SnapshotLoadParams maps PUT /snapshot/load (v1.19.0-dev).
+// SnapshotLoadParams maps PUT /snapshot/load (v1.19.0).
 type SnapshotLoadParams struct {
 	SnapshotPath        string            `json:"snapshot_path"`
 	MemBackend          *MemBackend       `json:"mem_backend,omitempty"`

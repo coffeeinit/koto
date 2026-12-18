@@ -119,8 +119,8 @@ func ResizeCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before resizing it", v.Name)
 	}
 	if cpus > 0 {
-		if cpus > 32 {
-			return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..32)", cpus)
+		if cpus > 64 {
+			return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
 		}
 		v.CPUs = cpus
 	}
@@ -195,7 +195,7 @@ func BootSourceCmd(rest []string) error {
 	}
 }
 
-// MachineConfigCmd implements koto vm machine-config show|set|patch (Firecracker v1.19.0-dev).
+// MachineConfigCmd implements koto vm machine-config show|set|patch (Firecracker v1.19.0).
 func MachineConfigCmd(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm machine-config <show|set|patch>")
@@ -326,7 +326,7 @@ func MachineConfigCmd(rest []string) error {
 	}
 }
 
-// CPUConfigCmd implements koto vm cpu-config show|set (Firecracker v1.19.0-dev).
+// CPUConfigCmd implements koto vm cpu-config show|set (Firecracker v1.19.0).
 func CPUConfigCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm cpu-config <show|set> VM [-f FILE | TEMPLATE]")
@@ -398,7 +398,7 @@ func CPUConfigCmd(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "usage: koto vm cpu-config <show|set> VM")
 }
 
-// BalloonCmd implements koto vm balloon show|set|statistics|hinting|reporting (Firecracker v1.19.0-dev).
+// BalloonCmd implements koto vm balloon show|set|statistics|hinting|reporting (Firecracker v1.19.0).
 func BalloonCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm balloon <show|set|statistics|hinting|reporting> VM")
@@ -547,7 +547,7 @@ func BalloonCmd(rest []string) error {
 	}
 }
 
-// EntropyCmd implements koto vm entropy show|set VM (Firecracker v1.19.0-dev).
+// EntropyCmd implements koto vm entropy show|set VM (Firecracker v1.19.0).
 func EntropyCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm entropy <show|set> VM")
@@ -623,7 +623,7 @@ func EntropyCmd(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "usage: koto vm entropy <show|set> VM")
 }
 
-// SerialCmd implements koto vm serial show|set VM (Firecracker v1.19.0-dev).
+// SerialCmd implements koto vm serial show|set VM (Firecracker v1.19.0).
 func SerialCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm serial <show|set> VM")
@@ -673,7 +673,7 @@ func SerialCmd(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "usage: koto vm serial <show|set> VM")
 }
 
-// HotplugCmd implements koto vm hotplug-memory show|set|resize (Firecracker v1.19.0-dev).
+// HotplugCmd implements koto vm hotplug-memory show|set|resize (Firecracker v1.19.0).
 func HotplugCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory <show|set|resize> VM")
@@ -738,7 +738,7 @@ func HotplugCmd(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory <show|set|resize> VM")
 }
 
-// EnclaveCmd implements koto vm enclave show|set (Firecracker v1.19.0-dev).
+// EnclaveCmd implements koto vm enclave show|set (Firecracker v1.19.0).
 func EnclaveCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm enclave <show|set> VM [--enabled] [-f FILE]")
@@ -797,7 +797,7 @@ func EnclaveCmd(rest []string) error {
 	}
 }
 
-// PmemCmd implements koto vm pmem ls|add|inspect|rm|rate-limit (Firecracker v1.19.0-dev).
+// PmemCmd implements koto vm pmem ls|add|inspect|rm|rate-limit (Firecracker v1.19.0).
 func PmemCmd(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm pmem <ls|add|inspect|rm|rate-limit> VM")
@@ -919,7 +919,7 @@ func PmemCmd(rest []string) error {
 	}
 }
 
-// DevicePassthroughCmd implements koto vm device-passthrough ls|add|inspect|rm (Firecracker v1.19.0-dev).
+// DevicePassthroughCmd implements koto vm device-passthrough ls|add|inspect|rm (Firecracker v1.19.0).
 func DevicePassthroughCmd(rest []string) error {
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough <ls|add|inspect|rm> VM")
@@ -1037,8 +1037,17 @@ func LoggerCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && level == "" {
+		level = args[0]
+		args = nil
+	}
 	if len(args) != 0 || level == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm logger set VM --level LEVEL")
+		return errs.Fail(errs.ExitUsage, "usage: koto vm logger set VM <LEVEL|--level LEVEL>")
+	}
+	switch level {
+	case "Error", "Warning", "Info", "Debug", "Trace", "Off":
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid logger level %q (Error, Warning, Info, Debug, Trace or Off)", level)
 	}
 	if logPath == "" {
 		logPath = SupLogPath(v.Name)
@@ -1046,7 +1055,7 @@ func LoggerCmd(rest []string) error {
 	return fc.NewClient(APIPath(v.Name)).PutLogger(fc.Logger{LogPath: logPath, Level: level})
 }
 
-// MMDSCmd implements koto vm mmds show|inspect|enable|disable|version|set|patch|get|config (Firecracker v1.19.0-dev).
+// MMDSCmd implements koto vm mmds show|inspect|enable|disable|version|set|patch|get|config (Firecracker v1.19.0).
 func MMDSCmd(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm mmds <show|inspect|enable|disable|version|set|patch|get|config>")
@@ -1124,6 +1133,10 @@ func MMDSCmd(rest []string) error {
 		if len(rest) != 4 || rest[1] != "set" {
 			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds version set VM <V1|V2>")
 		}
+		version := strings.ToUpper(rest[3])
+		if version != "V1" && version != "V2" {
+			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds version set VM <V1|V2>")
+		}
 		v, err := Load(rest[2])
 		if err != nil {
 			return err
@@ -1131,7 +1144,7 @@ func MMDSCmd(rest []string) error {
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{Enabled: true}
 		}
-		v.MMDS.Version = strings.ToUpper(rest[3])
+		v.MMDS.Version = version
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -1185,7 +1198,24 @@ func MMDSCmd(rest []string) error {
 		util.Outf("%s", v.Name)
 		return nil
 	case "disable":
-		return errs.NotBuilt("koto vm mmds disable", "Firecracker MMDS cannot be turned off on a running VM once configured.")
+		if v.MMDS == nil {
+			v.MMDS = &MMDSConfig{}
+		}
+		v.MMDS.Enabled = false
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		if v.State == "running" || v.State == "paused" {
+			// Firecracker has no MMDS off switch: clear the data now,
+			// persisted Enabled=false stops re-apply on next boot.
+			if err := client.PutMMDS(map[string]any{}); err != nil {
+				return err
+			}
+			util.Outf("%s (mmds data cleared; fully off after restart)", v.Name)
+			return nil
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	case "set", "patch":
 		var file string
 		fs := cli.NewFlags()
@@ -1361,7 +1391,7 @@ func ConfigCmd(rest []string) error {
 	return nil
 }
 
-// NetworkInterfaceCmd implements koto vm network-interface ls|add|rm|mac|rate-limit (Firecracker v1.19.0-dev).
+// NetworkInterfaceCmd implements koto vm network-interface ls|add|rm|mac|rate-limit (Firecracker v1.19.0).
 func NetworkInterfaceCmd(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface <ls|add|rm|mac|rate-limit>")
@@ -1372,6 +1402,18 @@ func NetworkInterfaceCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID")
 		}
 		return networkRateLimit(rest[1:])
+	}
+	if verb == "mac" && len(rest) == 5 && rest[1] == "set" {
+		v, err := Load(rest[2])
+		if err != nil {
+			return err
+		}
+		v.MAC = rest[4]
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		util.Outf("%s %s", rest[3], v.MAC)
+		return nil
 	}
 	if len(rest) < 2 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface %s VM", verb)

@@ -1,6 +1,6 @@
 package fc
 
-// Vsock maps Firecracker PUT /vsock (v1.19.0-dev).
+// Vsock maps Firecracker PUT /vsock (v1.19.0).
 type Vsock struct {
 	VsockID    string `json:"vsock_id,omitempty"`
 	GuestCID   int    `json:"guest_cid"`

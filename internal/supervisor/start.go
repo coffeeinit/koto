@@ -476,7 +476,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
 	return client.LoadSnapshot(params)
 }
 
-// bootFresh configures a new Firecracker v1.19.0-dev VM and starts it.
+// bootFresh configures a new Firecracker v1.19.0 VM and starts it.
 func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootcfg.FCDrive, chrootMap map[string]string) error {
 	mapPath := func(hostPath string) string {
 		if chrootMap == nil || hostPath == "" {

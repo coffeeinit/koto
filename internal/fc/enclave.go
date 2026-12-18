@@ -2,7 +2,7 @@ package fc
 
 import "net/url"
 
-// Enclave maps Firecracker /enclave (v1.19.0-dev).
+// Enclave maps Firecracker /enclave (v1.19.0).
 type Enclave struct {
 	Enabled bool           `json:"enabled"`
 	Config  map[string]any `json:"config,omitempty"`
@@ -21,7 +21,7 @@ func (c *Client) PutEnclave(e Enclave) error {
 	return c.Do("PUT", "/enclave", e)
 }
 
-// Pmem maps Firecracker PUT /pmem/{id} (v1.19.0-dev).
+// Pmem maps Firecracker PUT /pmem/{id} (v1.19.0).
 type Pmem struct {
 	ID          string       `json:"id"`
 	PathOnHost  string       `json:"path_on_host"`
@@ -52,7 +52,7 @@ func (c *Client) DeletePmem(id string, force bool) error {
 	return c.Do("DELETE", path, nil)
 }
 
-// DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0-dev).
+// DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0).
 type DevicePassthrough struct {
 	ID         string         `json:"id"`
 	Type       string         `json:"type,omitempty"`

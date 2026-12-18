@@ -61,6 +61,15 @@ func VMGroup(rest []string, c Cmds) error {
 	case "stats":
 		return c.Stats(args)
 	case "metrics":
+		if len(args) > 0 && args[0] == "export" {
+			return MetricsCmd(args[1:], true)
+		}
+		if len(args) > 0 && args[0] == "flush" {
+			if len(args) != 2 {
+				return errs.Fail(errs.ExitUsage, "usage: koto vm metrics flush NAME")
+			}
+			return ActionCmd([]string{args[1], "FlushMetrics"})
+		}
 		if len(args) > 0 && args[len(args)-1] == "export" {
 			return MetricsCmd(args[:len(args)-1], true)
 		}
@@ -111,6 +120,12 @@ func VMGroup(rest []string, c Cmds) error {
 	case "rootfs":
 		return RootfsCmd(args)
 	case "snapshot":
+		if len(args) >= 3 && args[0] == "restore" && !strings.HasPrefix(args[2], "-") {
+			return c.Snapshot(append([]string{"restore", args[1], "--label", args[2]}, args[3:]...))
+		}
+		if len(args) == 3 && args[0] == "rm" {
+			return c.Snapshot([]string{"rm", args[1], "--label", args[2]})
+		}
 		return c.Snapshot(args)
 	case "preset":
 		return PresetCmd(args)
@@ -551,8 +566,11 @@ func VolumeRouteCmd(rest []string) error {
 	}
 }
 
-// DriveCmd implements koto vm drive ls|inspect|attach|detach|update|rate-limit|rate-limit-rm (Firecracker v1.19.0-dev).
+// DriveCmd implements koto vm drive ls|inspect|attach|detach|update|rate-limit|rate-limit-rm (Firecracker v1.19.0).
 func DriveCmd(rest []string) error {
+	if len(rest) > 0 && (rest[0] == "resize" || rest[0] == "grow-fs") {
+		return DiskCmd(rest)
+	}
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, "usage: koto vm drive <ls|inspect|attach|detach|update|rate-limit|rate-limit-rm>")
 	}

@@ -2,7 +2,7 @@ package fc
 
 import "net/url"
 
-// NetworkInterface maps Firecracker PUT /network-interfaces/{iface_id} (v1.19.0-dev).
+// NetworkInterface maps Firecracker PUT /network-interfaces/{iface_id} (v1.19.0).
 type NetworkInterface struct {
 	IfaceID       string       `json:"iface_id"`
 	HostDevName   string       `json:"host_dev_name"`
@@ -29,7 +29,7 @@ func (c *Client) PatchNetworkInterface(patch NetworkInterfacePatch) error {
 	return c.Do("PATCH", "/network-interfaces/"+url.PathEscape(patch.IfaceID), patch)
 }
 
-// DeleteNetworkInterface hot-unplugs a network interface in Firecracker 1.19.0-dev.
+// DeleteNetworkInterface hot-unplugs a network interface in Firecracker 1.19.0.
 func (c *Client) DeleteNetworkInterface(ifaceID string, force bool) error {
 	path := "/network-interfaces/" + url.PathEscape(ifaceID)
 	if force {

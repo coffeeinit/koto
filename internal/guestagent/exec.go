@@ -115,7 +115,7 @@ func CmdExec(rest []string) error {
 // CmdHealth implements koto vm health NAME and koto vm wait-healthy NAME.
 func CmdHealth(rest []string) error {
 	wait := len(rest) > 0 && rest[0] == "wait-healthy"
-	if wait {
+	if len(rest) > 0 && (rest[0] == "health" || rest[0] == "wait-healthy") {
 		rest = rest[1:]
 	}
 	if len(rest) != 1 {

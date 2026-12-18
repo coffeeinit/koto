@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +58,32 @@ func installFakeSquashfsTools(t *testing.T, binDir string) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// requireHostNet skips host-network tests where CAP_NET_ADMIN is absent
+// (containers, hosted CI). Set KOTO_E2E_HOST=1 on a KVM host to force them.
+func requireHostNet(t *testing.T) {
+	t.Helper()
+	if os.Getenv("KOTO_E2E_HOST") == "1" {
+		return
+	}
+	data, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Skipf("host-network test skipped: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "CapEff:") {
+			var capEff uint64
+			if _, err := fmt.Sscanf(strings.TrimSpace(line[7:]), "%x", &capEff); err == nil {
+				const capNetAdmin = 12
+				if capEff&(1<<capNetAdmin) == 0 {
+					t.Skip("host-network test skipped: no CAP_NET_ADMIN (set KOTO_E2E_HOST=1 on a KVM host to run)")
+				}
+			}
+		}
+	}
+}
+
 func TestEndToEndWorkflow(t *testing.T) {
+	requireHostNet(t)
 	home := filepath.Join(t.TempDir(), "koto-home")
 	work := t.TempDir()
 	binDir := t.TempDir()
@@ -74,8 +100,8 @@ func TestEndToEndWorkflow(t *testing.T) {
 
 	// 1. Mock OCI v2 registry serving alpine:3.20
 	layerTar := e2eGzipTar(t, map[string]string{
-		"bin/sh":     "#!/bin/sh\necho ok\n",
-		"sbin/tini":  "#!/bin/sh\nexec \"$@\"\n",
+		"bin/sh":    "#!/bin/sh\necho ok\n",
+		"sbin/tini": "#!/bin/sh\nexec \"$@\"\n",
 	})
 	layerDigest := e2eDigest(layerTar)
 	cfgBytes, _ := json.Marshal(map[string]any{
@@ -218,7 +244,7 @@ services:
 		t.Fatalf("koto create auto-pull: %v", err)
 	}
 
-	// 5. Mock Firecracker v1.19.0-dev Unix socket (api.sock) + koto vm config commands
+	// 5. Mock Firecracker v1.19.0 Unix socket (api.sock) + koto vm config commands
 	if err := dispatch([]string{"create", "--name", "e2e-vm", "--cpus", "2", "--memory", "512M", "--cpu-template", "C3", "--pcie-hotplug-ports", "2", "agent-sandbox-base:latest"}); err != nil {
 		t.Fatalf("koto create: %v", err)
 	}
@@ -239,7 +265,7 @@ services:
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if r.URL.Path == "/" && r.Method == http.MethodGet {
-				_, _ = w.Write([]byte(`{"id":"e2e-vm","state":"Running","vmm_version":"1.19.0-dev","app_name":"Firecracker"}`))
+				_, _ = w.Write([]byte(`{"id":"e2e-vm","state":"Running","vmm_version":"1.19.0","app_name":"Firecracker"}`))
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)

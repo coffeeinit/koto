@@ -1,4 +1,4 @@
-// Package fc is the typed client for the Firecracker v1.19.0-dev API over a unix socket.
+// Package fc is the typed client for the Firecracker v1.19.0 API over a unix socket.
 package fc
 
 import (
@@ -17,7 +17,7 @@ import (
 )
 
 // TargetVersion is the Firecracker Swagger/API version targeted by this package.
-const TargetVersion = "1.19.0-dev"
+const TargetVersion = "1.19.0"
 
 // Client talks to one Firecracker API socket.
 type Client struct {

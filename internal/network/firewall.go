@@ -11,11 +11,12 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// ParseFirewallRule reads "allow|deny tcp|udp PORT [from SOURCE-CIDR]" inside a network subnet.
+// ParseFirewallRule reads "allow|deny tcp|udp PORT [to DESTINATION-CIDR|from SOURCE-CIDR]".
+// Spec form is egress "to"; "from" is kept for records written before v1 verification.
 func ParseFirewallRule(raw, networkCIDR string) (FirewallRule, error) {
 	fields := strings.Fields(raw)
 	if len(fields) != 3 && len(fields) != 5 {
-		return FirewallRule{}, errs.Fail(errs.ExitUsage, "rule syntax: allow|deny tcp|udp PORT [from SOURCE-CIDR]")
+		return FirewallRule{}, errs.Fail(errs.ExitUsage, "rule syntax: allow|deny tcp|udp PORT [to DESTINATION-CIDR|from SOURCE-CIDR]")
 	}
 	rule := FirewallRule{Action: fields[0], Protocol: fields[1]}
 	if rule.Action != "allow" && rule.Action != "deny" {
@@ -30,8 +31,8 @@ func ParseFirewallRule(raw, networkCIDR string) (FirewallRule, error) {
 	}
 	rule.Port = port
 	if len(fields) == 5 {
-		if fields[3] != "from" {
-			return FirewallRule{}, errs.Fail(errs.ExitUsage, "rule syntax: allow|deny tcp|udp PORT [from SOURCE-CIDR]")
+		if fields[3] != "from" && fields[3] != "to" {
+			return FirewallRule{}, errs.Fail(errs.ExitUsage, "rule syntax: allow|deny tcp|udp PORT [to DESTINATION-CIDR|from SOURCE-CIDR]")
 		}
 		source, sourceNet, err := net.ParseCIDR(fields[4])
 		if err != nil || source.To4() == nil {
@@ -52,7 +53,11 @@ func ParseFirewallRule(raw, networkCIDR string) (FirewallRule, error) {
 		if !network.Contains(last) {
 			return FirewallRule{}, errs.Fail(errs.ExitUsage, "source CIDR %s is not fully within network subnet %s", sourceNet, network)
 		}
-		rule.Source = sourceNet.String()
+		if fields[3] == "to" {
+			rule.Destination = sourceNet.String()
+		} else {
+			rule.Source = sourceNet.String()
+		}
 	}
 	return rule, nil
 }
@@ -79,6 +84,21 @@ func effectiveFirewall(n *Network) ([]FirewallRule, string, error) {
 	return rules, defaultAction, nil
 }
 
+// firewallNftRule renders one egress rule: destination rules match ip daddr,
+// legacy source rules match ip saddr, bare rules match the whole subnet.
+func firewallNftRule(chain string, n *Network, rule FirewallRule, verdict string) string {
+	if rule.Destination != "" {
+		return fmt.Sprintf("add rule inet koto %s ip daddr %s %s dport %d %s comment \"koto-rule-%s\"",
+			chain, rule.Destination, rule.Protocol, rule.Port, verdict, rule.ID)
+	}
+	source := rule.Source
+	if source == "" {
+		source = n.Subnet
+	}
+	return fmt.Sprintf("add rule inet koto %s ip saddr %s %s dport %d %s comment \"koto-rule-%s\"",
+		chain, source, rule.Protocol, rule.Port, verdict, rule.ID)
+}
+
 // ApplyFirewall builds the firewall chain of a network from its rules and policy.
 func ApplyFirewall(n *Network) error {
 	rules, defaultAction, err := effectiveFirewall(n)
@@ -90,7 +110,9 @@ func ApplyFirewall(n *Network) error {
 	}
 	for _, rule := range rules {
 		spec := fmt.Sprintf("%s %s %d", rule.Action, rule.Protocol, rule.Port)
-		if rule.Source != "" {
+		if rule.Destination != "" {
+			spec += " to " + rule.Destination
+		} else if rule.Source != "" {
 			spec += " from " + rule.Source
 		}
 		if _, err := ParseFirewallRule(spec, n.Subnet); err != nil {
@@ -133,26 +155,14 @@ func ApplyFirewall(n *Network) error {
 			hasAllow = true
 			continue
 		}
-		source := rule.Source
-		if source == "" {
-			source = n.Subnet
-		}
-		commands = append(commands, fmt.Sprintf(
-			"add rule inet koto %s ip saddr %s %s dport %d drop comment \"koto-rule-%s\"",
-			chain, source, rule.Protocol, rule.Port, rule.ID))
+		commands = append(commands, firewallNftRule(chain, n, rule, "drop"))
 	}
 	commands = append(commands, "add rule inet koto "+chain+" ct state established,related accept")
 	for _, rule := range rules {
 		if rule.Action != "allow" {
 			continue
 		}
-		source := rule.Source
-		if source == "" {
-			source = n.Subnet
-		}
-		commands = append(commands, fmt.Sprintf(
-			"add rule inet koto %s ip saddr %s %s dport %d accept comment \"koto-rule-%s\"",
-			chain, source, rule.Protocol, rule.Port, rule.ID))
+		commands = append(commands, firewallNftRule(chain, n, rule, "accept"))
 	}
 	if defaultAction == "deny" || (defaultAction == "" && hasAllow) {
 		commands = append(commands, "add rule inet koto "+chain+" drop")
@@ -244,7 +254,7 @@ func FirewallCmd(rest []string, h Hooks) error {
 		}
 		for _, existing := range n.FirewallRules {
 			if existing.Action == rule.Action && existing.Protocol == rule.Protocol &&
-				existing.Port == rule.Port && existing.Source == rule.Source {
+				existing.Port == rule.Port && existing.Source == rule.Source && existing.Destination == rule.Destination {
 				return errs.Fail(errs.ExitFailed, "equivalent firewall rule already exists as %s", existing.ID)
 			}
 		}

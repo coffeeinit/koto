@@ -1,4 +1,4 @@
-// Command koto is the Docker-style CLI for Firecracker v1.19.0-dev microVMs.
+// Command koto is the Docker-style CLI for Firecracker v1.19.0 microVMs.
 // When invoked as /koto-init (or as guest PID 1 inside the microVM), it boots
 // the embedded vsock guest agent and workload reaper directly.
 package main

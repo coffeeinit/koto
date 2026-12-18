@@ -19,12 +19,12 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ---
 
-`koto` brings the workflow you already know (`pull`, `build`, `run`, `ps`, `exec`, `logs`, `cp`, `volume`, `network`, `snapshot`, `apply`) to **Firecracker `v1.19.0-dev` microVMs**. Every workload gets its own kernel and a KVM hardware boundary instead of sharing the host kernel like a container.
+`koto` brings the workflow you already know (`pull`, `build`, `run`, `ps`, `exec`, `logs`, `cp`, `volume`, `network`, `snapshot`, `apply`) to **Firecracker `v1.19.0` microVMs**. Every workload gets its own kernel and a KVM hardware boundary instead of sharing the host kernel like a container.
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0` (GA) |
-| **Firecracker** | `v1.19.0-dev` |
+| **CLI version** | `v1.0.0` (v1 verification in progress — not yet GA) |
+| **Firecracker** | `v1.19.0` |
 | **Footprint** | `koto` on the host + `/koto-init` as guest PID 1, both static Go binaries |
 | **Control plane** | Pure Firecracker Unix sockets, no external daemon |
 | **Recipes** | YAML only (`koto.yml`), never a `Dockerfile` |
@@ -60,7 +60,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ```bash
 git clone https://github.com/coffeeinit/koto.git
-cd koto/koto-src
+cd koto
 
 # Builds the host CLI and the static guest init binary
 make koto-full
@@ -239,8 +239,11 @@ The companion `koto-registry` (see [`../koto-registry/`](../koto-registry/) and 
 ## Development
 
 ```bash
-cd koto-src && go test -v ./...
-cd koto-registry && go test -v ./...
+go vet ./...
+go test ./...            # host-network e2e auto-skips without CAP_NET_ADMIN
+bash scripts/v1-smoke.sh bin/koto
+# On a KVM host with Firecracker 1.19:
+KOTO_E2E_HOST=1 go test -run 'TestEndToEndWorkflow|TestLocalhostIsolation' -v ./...
 ```
 
 ## Contributing
@@ -249,8 +252,4 @@ Issues and pull requests are welcome. Please run the tests above and `koto docto
 
 ## License
 
-<<<<<<< HEAD
 See [`LICENSE`](LICENSE).
-=======
-See [`LICENSE`](LICENSE).
->>>>>>> 1c3eebebd0ae5d82e63abe4c73ba6561769c1aa0

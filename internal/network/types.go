@@ -66,11 +66,12 @@ func EffectiveInboundDefault(n *Network) string {
 
 // FirewallRule is one allow or deny rule.
 type FirewallRule struct {
-	ID       string `json:"ID"`
-	Action   string `json:"Action"`
-	Protocol string `json:"Protocol"`
-	Port     int    `json:"Port"`
-	Source   string `json:"Source,omitempty"`
+	ID          string `json:"ID"`
+	Action      string `json:"Action"`
+	Protocol    string `json:"Protocol"`
+	Port        int    `json:"Port"`
+	Source      string `json:"Source,omitempty"`
+	Destination string `json:"Destination,omitempty"`
 }
 
 // Policy is a named set of firewall rules that networks can attach.

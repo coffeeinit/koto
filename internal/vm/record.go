@@ -46,7 +46,7 @@ type TmpfsMount struct {
 	Mode      string `json:"Mode,omitempty"`
 }
 
-// VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0-dev).
+// VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0).
 type VMPmemConfig struct {
 	ID         string `json:"ID"`
 	PathOnHost string `json:"PathOnHost"`
@@ -54,7 +54,7 @@ type VMPmemConfig struct {
 	ReadOnly   bool   `json:"ReadOnly,omitempty"`
 }
 
-// VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0-dev).
+// VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0).
 type VMPassthroughConfig struct {
 	ID         string `json:"ID"`
 	Type       string `json:"Type,omitempty"`
@@ -103,7 +103,7 @@ type MMDSConfig struct {
 	DisableHostGet bool     `json:"DisableHostGet,omitempty"`
 }
 
-// EnclaveConfig stores Firecracker enclave configuration (v1.19.0-dev).
+// EnclaveConfig stores Firecracker enclave configuration (v1.19.0).
 type EnclaveConfig struct {
 	Enabled bool           `json:"Enabled"`
 	Config  map[string]any `json:"Config,omitempty"`

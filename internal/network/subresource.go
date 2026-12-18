@@ -38,7 +38,7 @@ func subresource(verb string, rest []string, h Hooks) error {
 		}
 		return h.RateLimit(rest)
 	case "route":
-		return errs.NotBuilt("koto network route", "Static route management is not implemented.")
+		return routeCmd(rest)
 	}
 	return errs.Fail(errs.ExitUsage, "usage: koto network %s", verb)
 }
@@ -207,4 +207,37 @@ func ipCmd(rest []string, h Hooks) error {
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "usage: koto network ip <ls|alloc|release>")
+}
+
+// routeCmd implements koto network route ls|add|rm. ls reads the host table;
+// add/rm apply host routes directly (root required by the kernel).
+func routeCmd(rest []string) error {
+	if len(rest) == 0 {
+		return errs.Fail(errs.ExitUsage, "usage: koto network route <ls|add|rm> [CIDR] [via GATEWAY] [dev DEVICE]")
+	}
+	switch rest[0] {
+	case "ls", "list":
+		out, err := util.RunToolOut("ip", "route", "show")
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", strings.TrimSpace(out))
+		return nil
+	case "add", "rm", "del":
+		if len(rest) < 2 {
+			return errs.Fail(errs.ExitUsage, "usage: koto network route %s CIDR [via GATEWAY] [dev DEVICE]", rest[0])
+		}
+		if _, _, err := net.ParseCIDR(rest[1]); err != nil && rest[1] != "default" {
+			return errs.Fail(errs.ExitUsage, "invalid route destination %q (want CIDR or default)", rest[1])
+		}
+		if err := util.RequireRoot("network route " + rest[0]); err != nil {
+			return err
+		}
+		verb := rest[0]
+		if verb == "rm" {
+			verb = "del"
+		}
+		return util.RunTool("ip", append([]string{"route", verb}, rest[1:]...)...)
+	}
+	return errs.Fail(errs.ExitUsage, "usage: koto network route <ls|add|rm>")
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// FCDrive is a drive entry for the Firecracker v1.19.0-dev API.
+// FCDrive is a drive entry for the Firecracker v1.19.0 API.
 type FCDrive struct {
 	ID          string            `json:"drive_id"`
 	Path        string            `json:"path_on_host"`
@@ -84,7 +84,7 @@ type ConfigInput struct {
 	Tmpfs           []TmpfsInput
 }
 
-// BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0-dev.
+// BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0.
 type BootArgsOptions struct {
 	Extra      string
 	IPArg      string
@@ -192,7 +192,7 @@ func BootArgs(extra, ipArg string) string {
 	return BuildBootArgs(BootArgsOptions{Extra: extra, IPArg: ipArg})
 }
 
-// BuildBootArgs constructs kernel boot args respecting Firecracker 1.19.0-dev PCIe hotplug and init options.
+// BuildBootArgs constructs kernel boot args respecting Firecracker 1.19.0 PCIe hotplug and init options.
 func BuildBootArgs(opts BootArgsOptions) string {
 	parts := []string{"console=ttyS0", "reboot=k", "panic=1"}
 	if !opts.PCIEnabled {

@@ -8,7 +8,7 @@ import (
 )
 
 // RootHelp is the text for koto help with no command.
-const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0-dev microVMs. One binary, one machine.
+const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0 microVMs. One binary, one machine.
 
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
@@ -68,7 +68,7 @@ var UsageByCmd = map[string]string{
 
 Checks if IMAGE exists locally; if missing, automatically builds it from koto.yml
 (if declared) or pulls it via Koto's pure-Go OCI v2 client, then boots a Firecracker
-v1.19.0-dev microVM. When -f koto.yml (or cwd koto.yml) is referenced, unset VM/
+v1.19.0 microVM. When -f koto.yml (or cwd koto.yml) is referenced, unset VM/
 network/security parameters are inherited from koto.yml; CLI flags always override.
 
   -d                          Run in the background
@@ -182,7 +182,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   --strip PATH                     Exclude path/glob from converted rootfs (repeatable)
   --label K=V                      Add image label (repeatable)
 `,
-	"images":  "usage: koto images [--json] [--digests] [-q] [--filter K=V] [--format TEMPLATE]\n",
+	"images": "usage: koto images [--json] [--digests] [-q] [--filter K=V] [--format TEMPLATE]\n",
 	"image": `usage: koto image <verb>
 
   build [-f koto.yml] [-t TAG] [--fs]         Build microVM image from koto.yml or GitHub URL
@@ -296,10 +296,13 @@ compose.yml or koto-compose.yml in the current directory.
   prune [-f]          Clean exited VMs, unused images and temporary data
   df                  Show disk usage
 `,
-	"info":    "usage: koto info [--json]\n",
-	"doctor":  "usage: koto doctor\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
-	"version": "usage: koto version [--json]\n",
-	"init":    "usage: koto init [--simple|--full|--compose]\n\nWrites a starter koto.yml (Simple Docker-like YAML by default, or Full koto: 1 with --full).\n",
+	"info":     "usage: koto info [--json]\n",
+	"doctor":   "usage: koto doctor\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
+	"version":  "usage: koto version [--json]\n",
+	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",
+	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",
+	"port":     "usage: koto port <publish|ls|inspect|update|rm> [VM] [HOST:GUEST[/tcp|udp]]\n\nNo host ports are published unless you ask.\n",
+	"init":     "usage: koto init [--simple|--full|--compose]\n\nWrites a starter koto.yml (Simple Docker-like YAML by default, or Full koto: 1 with --full).\n",
 }
 
 // CmdHelp prints the root help, or the help for one command.

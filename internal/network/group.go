@@ -39,7 +39,7 @@ func Group(rest []string, h Hooks) error {
 	case "policy":
 		return PolicyCmd(args)
 	case "dns":
-		return errs.NotBuilt("koto network dns", "Name resolution (name.koto) on a network.")
+		return dnsCmd(args, h)
 	case "-h", "--help", "help":
 		return nil
 	}
@@ -398,4 +398,35 @@ func joinErr(a, b error) error {
 		return a
 	}
 	return errs.Fail(errs.ExitFailed, "%v; %v", a, b)
+}
+
+// dnsCmd implements koto network dns [NETWORK]: the name.koto records and
+// upstream resolvers guests on the network receive.
+func dnsCmd(args []string, h Hooks) error {
+	if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto network dns [NETWORK]")
+	}
+	var nets []*Network
+	if len(args) == 1 {
+		n, err := Load(args[0])
+		if err != nil {
+			return err
+		}
+		nets = []*Network{n}
+	} else {
+		nets = List()
+	}
+	var vms []VMStatus
+	if h.VMs != nil {
+		vms = h.VMs()
+	}
+	for _, n := range nets {
+		util.Outf("network %s subnet=%s gateway=%s dns=%s", n.Name, n.Subnet, n.Gateway, strings.Join(n.DNS, ","))
+		for _, v := range vms {
+			if v.Network == n.Name && v.IP != "" {
+				util.Outf("%s.koto\t%s\t%s", v.Name, v.IP, v.State)
+			}
+		}
+	}
+	return nil
 }

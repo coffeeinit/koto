@@ -1,6 +1,6 @@
 package fc
 
-// Balloon maps Firecracker PUT /balloon (v1.19.0-dev).
+// Balloon maps Firecracker PUT /balloon (v1.19.0).
 type Balloon struct {
 	AmountMiB             int  `json:"amount_mib"`
 	DeflateOnOOM          bool `json:"deflate_on_oom"`
@@ -24,7 +24,7 @@ type BalloonHintingStart struct {
 	AcknowledgeCount int `json:"acknowledge_count,omitempty"`
 }
 
-// HotplugMemory maps PUT /hotplug/memory (v1.19.0-dev).
+// HotplugMemory maps PUT /hotplug/memory (v1.19.0).
 type HotplugMemory struct {
 	TotalSizeMiB int `json:"total_size_mib"`
 	SlotSizeMiB  int `json:"slot_size_mib,omitempty"`
@@ -47,13 +47,13 @@ type SerialConfig struct {
 	RateLimiter   *RateLimiter `json:"rate_limiter,omitempty"`
 }
 
-// MmdsConfig maps PUT /mmds/config (v1.19.0-dev).
+// MmdsConfig maps PUT /mmds/config (v1.19.0).
 type MmdsConfig struct {
 	Version           string   `json:"version,omitempty"` // V1|V2
 	IPv4Address       string   `json:"ipv4_address,omitempty"`
 	NetworkInterfaces []string `json:"network_interfaces"`
 	ImdsCompat        bool     `json:"imds_compat,omitempty"`
-	DisableHostGet    bool     `json:"disable_host_get,omitempty"` // new in 1.19.0-dev
+	DisableHostGet    bool     `json:"disable_host_get,omitempty"` // new in 1.19.0
 }
 
 // Logger maps PUT /logger.

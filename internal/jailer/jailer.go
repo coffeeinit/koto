@@ -209,8 +209,7 @@ func Group(rest []string, h Hooks) error {
 		}
 		jb, jerr := exec.LookPath("jailer")
 		if jerr != nil {
-			util.Outf("firecracker=%s jailer=missing (install Firecracker jailer binary for chroot isolation)", fcBin)
-			return nil
+			return errs.Fail(errs.ExitHost, "jailer not found (firecracker=%s); install the Firecracker jailer binary for chroot isolation", fcBin)
 		}
 		util.Outf("firecracker=%s jailer=%s", fcBin, jb)
 		return nil
@@ -247,7 +246,12 @@ func Group(rest []string, h Hooks) error {
 		if err := ensureVMExists(h, args[0]); err != nil {
 			return err
 		}
-		util.Outf("%s", filepath.Join(jailPath(args[0]), "jailer.log"))
+		logPath := filepath.Join(jailPath(args[0]), "jailer.log")
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			return errs.NotFound("jailer log", logPath)
+		}
+		fmt.Print(string(data))
 		return nil
 	case "cleanup":
 		if len(args) != 1 {

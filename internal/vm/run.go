@@ -74,7 +74,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("restart", &restart)
 	fs.Slice("label,l", &labels)
 
-	// OCI & Firecracker v1.19.0-dev flags
+	// OCI & Firecracker v1.19.0 flags
 	fs.Str("u,user", &user)
 	fs.Str("w,workdir", &workdir)
 	fs.Str("entrypoint", &entrypointStr)
@@ -431,8 +431,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			return err
 		}
 	}
-	if cpus < 1 || cpus > 32 {
-		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..32)", cpus)
+	if cpus < 1 || cpus > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
 	}
 	labelMap := map[string]string{}
 	for _, l := range labels {

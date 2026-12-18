@@ -1,6 +1,6 @@
 # Koto Architecture (`v1.0.0`)
 
-Koto is a minimalist, single-binary microVM orchestrator written in pure Go with zero external runtime dependencies beyond standard Linux kernel facilities (`KVM`, `tap`/`bridge`, `nftables`, `cgroups v2`) and Firecracker `v1.19.0-dev`.
+Koto is a minimalist, single-binary microVM orchestrator written in pure Go with zero external runtime dependencies beyond standard Linux kernel facilities (`KVM`, `tap`/`bridge`, `nftables`, `cgroups v2`) and Firecracker `v1.19.0`.
 
 ## Design Principles
 
@@ -23,7 +23,7 @@ Koto is a minimalist, single-binary microVM orchestrator written in pure Go with
 
 - `main.go`, `dispatch.go`, `wire.go`, `extra.go` — Entrypoint (`koto` CLI + `/koto-init` PID 1 dispatch) and command router
 - `guest/`, `internal/guestinit/` — Pure-stdlib guest PID 1 init, signal reaper, stats collector, and vsock agent
-- `internal/fc/` — Typed Firecracker `v1.19.0-dev` HTTP-over-Unix-socket client
+- `internal/fc/` — Typed Firecracker `v1.19.0` HTTP-over-Unix-socket client
 - `internal/supervisor/` — VM supervision, jailer chroot staging, seccomp wiring, and restart policy loop
 - `internal/network/` — Bridge/TAP lifecycle, IPAM, `nftables` localhost isolation, port DNAT, and ingress/egress rules
 - `internal/jailer/`, `internal/security/` — Jailer config/cgroups/rlimits and seccomp filter validation/profiles

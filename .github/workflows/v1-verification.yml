@@ -1,0 +1,61 @@
+name: V1 verification
+
+# 24/7 test loop for the Docker-style CLI v1 (docs/koto-cli-docker-v1-release.md).
+# Hosted job: vet, build CLI+guest, unit tests, CLI smoke. No KVM needed.
+# Host job: manual/self-hosted only, for Firecracker 1.19 + /dev/kvm e2e.
+
+on:
+  push:
+    branches: ["feat/**", "fix/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_kvm_e2e:
+        description: "Run KVM/Firecracker e2e on a self-hosted runner"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Build CLI and guest init
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o bin/koto .
+          CGO_ENABLED=0 go build -trimpath -o bin/koto-init ./guest
+      - name: Unit tests (host-network e2e auto-skips without CAP_NET_ADMIN)
+        run: go test ./...
+      - name: CLI smoke (help, version, doctor, aliases, error paths)
+        run: bash scripts/v1-smoke.sh bin/koto
+
+  kvm-e2e:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_kvm_e2e
+    runs-on: [self-hosted, linux, kvm]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check KVM and Firecracker 1.19
+        run: |
+          test -e /dev/kvm
+          firecracker --version
+          jailer --version || true
+      - name: Host e2e (bridge/nft/Firecracker paths)
+        env:
+          KOTO_E2E_HOST: "1"
+        run: go test -run 'TestEndToEndWorkflow|TestLocalhostIsolation' -v ./...

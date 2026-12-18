@@ -49,6 +49,9 @@ type Filter struct {
 	VMM  ThreadFilter `json:"vmm"`
 	API  ThreadFilter `json:"api"`
 	VCPU ThreadFilter `json:"vcpu"`
+	// BlkWorker is the Firecracker 1.19 seccomp category for multi-queue
+	// virtio-blk worker threads (drive num_queues > 1).
+	BlkWorker *ThreadFilter `json:"blk_worker,omitempty"`
 }
 
 // ThreadFilter matches Firecracker seccompiler JSON per-thread action/filter arrays.
@@ -63,7 +66,7 @@ type Rule struct {
 	Syscall string `json:"syscall"`
 }
 
-// BuiltinProfiles returns Koto's Firecracker v1.19.0-dev seccomp filter profiles.
+// BuiltinProfiles returns Koto's Firecracker v1.19.0 seccomp filter profiles.
 func BuiltinProfiles() map[string]SeccompProfile {
 	vmmBasic := []Rule{
 		{Syscall: "read"}, {Syscall: "write"}, {Syscall: "close"}, {Syscall: "openat"},
@@ -72,6 +75,8 @@ func BuiltinProfiles() map[string]SeccompProfile {
 		{Syscall: "epoll_create1"}, {Syscall: "eventfd2"}, {Syscall: "timerfd_create"},
 		{Syscall: "timerfd_settime"}, {Syscall: "rt_sigreturn"}, {Syscall: "exit_group"},
 	}
+	blkWorker := &ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic}
+	blkWorkerStrict := &ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic}
 	return map[string]SeccompProfile{
 		"off": {
 			Name:        "off",
@@ -83,19 +88,21 @@ func BuiltinProfiles() map[string]SeccompProfile {
 			Description: "Firecracker level 1 seccomp filter (Trap default with core VMM/API/vCPU syscalls).",
 			Level:       1,
 			Filter: &Filter{
-				VMM:  ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
-				API:  ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
-				VCPU: ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				BlkWorker: blkWorker,
+				VMM:       ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				API:       ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				VCPU:      ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
 			},
 		},
 		"advanced": {
 			Name:        "advanced",
-			Description: "Firecracker v1.19.0-dev strict level 2 seccomp filter (KillProcess on unexpected syscalls).",
+			Description: "Firecracker v1.19.0 strict level 2 seccomp filter (KillProcess on unexpected syscalls).",
 			Level:       2,
 			Filter: &Filter{
-				VMM:  ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
-				API:  ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
-				VCPU: ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				BlkWorker: blkWorkerStrict,
+				VMM:       ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				API:       ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				VCPU:      ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
 			},
 		},
 	}

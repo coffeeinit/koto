@@ -28,5 +28,4 @@ func TestSnapshotStoreAndRestoreOptsRoundtrip(t *testing.T) {
 		t.Fatalf("listFor mismatch: %+v", list)
 	}
 
-
 }
