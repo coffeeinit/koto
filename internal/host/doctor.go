@@ -98,7 +98,11 @@ func DoctorCmd(rest []string) error {
 	} else if !versionMatches(fcVer, fc.TargetVersion) {
 		check(false, "firecracker "+fc.TargetVersion, " — found "+fcVer+": koto v1 targets Firecracker v"+fc.TargetVersion+" exactly; replace the binary (docs/INSTALL.md)")
 	} else {
-		check(true, "firecracker "+fc.TargetVersion, " "+fcVer)
+		note := " " + fcVer
+		if strings.Contains(fcVer, "-dev") {
+			note += " (-dev build of " + fc.TargetVersion + ", accepted)"
+		}
+		check(true, "firecracker "+fc.TargetVersion, note)
 	}
 	jailerPath, jailerErr := exec.LookPath("jailer")
 	if jailerErr != nil {

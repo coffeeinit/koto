@@ -28,13 +28,27 @@ func Group(rest []string, c vm.Cmds) error {
 		fmt.Print(cli.UsageByCmd["compose"])
 		return nil
 	}
+	// Docker form: koto compose -f FILE [-p PROJECT] <verb> ...
+	var preFile, preProject string
+	for len(rest) >= 2 && (rest[0] == "-f" || rest[0] == "--file" || rest[0] == "-p" || rest[0] == "--project-name" || rest[0] == "--project") {
+		if rest[0] == "-f" || rest[0] == "--file" {
+			preFile = rest[1]
+		} else {
+			preProject = rest[1]
+		}
+		rest = rest[2:]
+	}
+	if len(rest) == 0 {
+		fmt.Print(cli.UsageByCmd["compose"])
+		return nil
+	}
 	verb := rest[0]
 	switch verb {
 	case "up", "down", "ps", "logs", "config", "build", "pull", "restart", "stop", "start", "exec", "rm", "top":
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
-	var file, project string
+	file, project := preFile, preProject
 	var tail int
 	var lf cli.ListFlags
 	fs := cli.NewFlags()

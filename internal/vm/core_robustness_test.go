@@ -164,8 +164,15 @@ func TestPortPublishBindIPConflicts(t *testing.T) {
 	if v, _ := Load("b"); len(v.Ports) != 0 {
 		t.Fatalf("b ports after rm: %+v", v.Ports)
 	}
-	if err := PortGroup([]string{"ls", "extra"}); err == nil {
-		t.Fatal("port ls with arguments must be a usage error")
+	// Spec form: `koto port NAME` / `port ls NAME` list one VM's ports.
+	if err := PortGroup([]string{"b"}); err != nil {
+		t.Fatalf("bare port NAME: %v", err)
+	}
+	if err := PortGroup([]string{"ls", "b"}); err != nil {
+		t.Fatalf("port ls NAME: %v", err)
+	}
+	if err := PortGroup([]string{"ls", "a", "b"}); err == nil {
+		t.Fatal("port ls with two arguments must be a usage error")
 	}
 }
 

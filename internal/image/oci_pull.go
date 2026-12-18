@@ -607,7 +607,14 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(rel, os.FileMode(hdr.Mode)&0o7777); err != nil {
+			// os.Root.MkdirAll rejects setuid/setgid/sticky bits
+			// ("unsupported file mode", e.g. tmp/ 0o1777 in alpine);
+			// applyTarMeta's chmod restores them afterwards.
+			dirMode := os.FileMode(hdr.Mode) & 0o777
+			if dirMode == 0 {
+				dirMode = 0o755
+			}
+			if err := root.MkdirAll(rel, dirMode); err != nil {
 				return fmt.Errorf("create OCI directory %s: %w", rel, err)
 			}
 			applyTarMeta(root, rel, hdr)

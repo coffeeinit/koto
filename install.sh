@@ -78,8 +78,8 @@ fetch() { # url dest
 
 # --- Firecracker + jailer ------------------------------------------------
 if command -v firecracker >/dev/null && firecracker --version 2>/dev/null | grep -q "1\.19\.0" \
-   && command -v jailer >/dev/null; then
-  say "ok  firecracker 1.19.0 + jailer already installed"
+   && command -v jailer >/dev/null && jailer --version 2>/dev/null | grep -q "1\.19\.0"; then
+  say "ok  firecracker 1.19.0 + jailer 1.19.0 already installed"
 else
   eval "fc_sha=\$FC_SHA256_$ARCH"
   tgz="firecracker-$FC_VERSION-$ARCH.tgz"

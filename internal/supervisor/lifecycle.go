@@ -109,7 +109,7 @@ func CmdStart(rest []string) error {
 		if err := StartVM(v, false); err != nil {
 			return err
 		}
-		if err := WaitVMState(name, "running", 10*time.Second); err != nil {
+		if err := WaitVMState(name, "running", 30*time.Second); err != nil {
 			return err
 		}
 		util.Outf("%s", name)
@@ -178,6 +178,11 @@ func CmdRestart(rest []string) error {
 			return err
 		}
 		if err := StartVM(v, false); err != nil {
+			return err
+		}
+		// StartVM only spawns the supervisor; restart must not report
+		// success until the VM is actually running (or has exited).
+		if err := WaitVMState(name, "running", 30*time.Second); err != nil {
 			return err
 		}
 		state.EmitEvent("vm", name, "restart", "")

@@ -95,3 +95,33 @@ func allocatedBytes(t *testing.T, path string) int64 {
 	t.Helper()
 	return util.AllocatedBytes(path)
 }
+
+// Regression (user KVM report 2026-12-18): alpine tmp/ is 0o1777 and
+// os.Root.MkdirAll rejected the sticky bit, breaking every pull.
+func TestExtractOCITarStickyDir(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, h := range []*tar.Header{
+		{Name: "tmp/", Typeflag: tar.TypeDir, Mode: 0o1777},
+		{Name: "usr/bin/su", Typeflag: tar.TypeReg, Mode: 0o4755, Size: 2},
+	} {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			tw.Write([]byte("hi"))
+		}
+	}
+	tw.Close()
+	root := t.TempDir()
+	if err := extractOCITar(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "tmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSticky == 0 {
+		t.Fatalf("tmp sticky bit lost: %v", info.Mode())
+	}
+}

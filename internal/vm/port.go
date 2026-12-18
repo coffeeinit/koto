@@ -15,10 +15,13 @@ func PortGroup(rest []string) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls":
-		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "port ls takes no arguments")
+		if len(args) > 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsagePortLs)
 		}
 		for _, v := range List() {
+			if len(args) == 1 && v.Name != args[0] {
+				continue
+			}
 			for _, p := range v.Ports {
 				util.Outf("%s:%s", v.Name, p.String())
 			}
@@ -43,6 +46,12 @@ func PortGroup(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsagePortRm)
 		}
 		return portRemove(args[0])
+	}
+	// Spec/Docker form: bare `koto port NAME` lists that VM's ports.
+	if len(args) == 0 {
+		if _, err := Load(verb); err == nil {
+			return PortGroup([]string{"ls", verb})
+		}
 	}
 	return errs.Fail(errs.ExitUsage, "unknown port command %q", verb)
 }

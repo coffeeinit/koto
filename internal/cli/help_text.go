@@ -287,7 +287,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   init [-o cpu-config.json]      Generate a custom Firecracker /cpu-config template JSON
   validate FILE                  Validate a custom /cpu-config JSON file
 `,
-	"compose": `usage: koto compose <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top> [-f FILE] [-p PROJECT]
+	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top>
 
 Multi-service file (block-style YAML). Default file: compose.yaml,
 compose.yml or koto-compose.yml in the current directory.
@@ -485,6 +485,7 @@ to clear it.
 	UsageOsLs                           = "usage: koto os ls\n"
 	UsageOsPull                         = "usage: koto os pull IMAGE (e.g. alpine:3.20)\n"
 	UsageOsPull6488                     = "usage: koto os pull IMAGE"
+	UsagePortLs                         = "usage: koto port [ls] [VM]"
 	UsagePortForward                    = "usage: koto port-forward VM HOST:GUEST"
 	UsagePortInspect                    = "usage: koto port inspect ID (HOST or HOST/PROTO)"
 	UsagePortPublish                    = "usage: koto port publish VM HOST:GUEST"
