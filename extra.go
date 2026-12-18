@@ -155,7 +155,15 @@ func firecrackerGroup(rest []string) error {
 		if !util.FileExists(args[0]) {
 			return errs.NotFound("snapshot file", args[0])
 		}
-		util.Outf("%s", args[0])
+		bin, err := exec.LookPath("firecracker")
+		if err != nil {
+			return errs.Fail(errs.ExitHost, "firecracker binary not found on PATH (needed for --describe-snapshot); install Firecracker v"+fc.TargetVersion)
+		}
+		cmd := exec.Command(bin, "--describe-snapshot", args[0])
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return errs.Fail(errs.ExitFailed, "firecracker --describe-snapshot %s: %v", args[0], err)
+		}
 		return nil
 	case "seccomp":
 		if len(args) != 2 || args[0] != "inspect" {
@@ -244,15 +252,44 @@ func cpuTemplateGroup(rest []string) error {
 			return errs.NotFound("CPU template", rest[1])
 		}
 		var cfg fc.CpuConfig
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid CPU template json: %v", err)
+		}
+		for _, m := range cfg.CpuidModifiers {
+			for _, r := range m.Modifiers {
+				switch r.Register {
+				case "eax", "ebx", "ecx", "edx":
+				default:
+					return errs.Fail(errs.ExitUsage, "invalid cpuid register %q (eax|ebx|ecx|edx)", r.Register)
+				}
+				if err := validBitmap(r.Bitmap, 32); err != nil {
+					return err
+				}
+			}
+		}
+		for _, m := range cfg.MsrModifiers {
+			if err := validBitmap(m.Bitmap, 64); err != nil {
+				return err
+			}
+		}
+		for _, m := range cfg.RegModifiers {
+			if err := validBitmap(m.Bitmap, 128); err != nil {
+				return err
+			}
+		}
+		for _, f := range cfg.VcpuFeatures {
+			if err := validBitmap(f.Bitmap, 32); err != nil {
+				return err
+			}
 		}
 		util.Outf("valid")
 		return nil
 	case "helper":
 		p, err := exec.LookPath("cpu-template-helper")
 		if err != nil {
-			return errs.Fail(errs.ExitHost, "cpu-template-helper not found")
+			return errs.Fail(errs.ExitHost, "cpu-template-helper not found on PATH; it ships with the Firecracker v"+fc.TargetVersion+" release (install it next to firecracker/jailer)")
 		}
 		cmd := exec.Command(p, rest[1:]...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -320,4 +357,17 @@ func metricsGroup(rest []string) error {
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "unknown metrics command %q", rest[0])
+}
+
+// validBitmap checks a cpu-config bitmap string: "0b" + up to n chars of 0/1/x.
+func validBitmap(b string, n int) error {
+	if !strings.HasPrefix(b, "0b") || len(b) <= 2 || len(b)-2 > n {
+		return errs.Fail(errs.ExitUsage, "invalid bitmap %q (want 0b + up to %d chars of 0/1/x)", b, n)
+	}
+	for _, c := range b[2:] {
+		if c != '0' && c != '1' && c != 'x' && c != '_' {
+			return errs.Fail(errs.ExitUsage, "invalid bitmap %q (chars must be 0/1/x)", b)
+		}
+	}
+	return nil
 }

@@ -27,9 +27,9 @@ endpoint depends on it.
 | PUT /cpu-config | `koto vm cpu-config set VM -f file` | PutCpuConfig |
 | GET /enclave | `koto vm enclave show VM` | GetEnclave |
 | PUT /enclave | `koto vm enclave set VM -f file` | PutEnclave |
-| PUT /drives/{id} | `koto vm drive add VM …` / start path | PutDrive |
-| PATCH /drives/{id} | `koto vm drive update/rate-limit VM …` | PatchDrive |
-| DELETE /drives/{id} | `koto vm drive rm VM ID [--force]` | DeleteDrive |
+| PUT /drives/{id} | `koto vm drive attach VM …` / start path | PutDrive |
+| PATCH /drives/{id} | `koto vm drive update VM …` / `koto vm drive rate-limit set VM …` | PatchDrive |
+| DELETE /drives/{id} | `koto vm drive detach VM ID [--force]` | DeleteDrive |
 | PUT /device-passthrough/{id} | `koto vm device-passthrough add VM --id ID --sbdf SBDF` | PutDevicePassthrough |
 | DELETE /device-passthrough/{id} | `koto vm device-passthrough rm VM ID` | DeleteDevicePassthrough |
 | PUT /pmem/{id} | `koto vm pmem add VM …` | PutPmem |
@@ -43,14 +43,14 @@ endpoint depends on it.
 | PUT /mmds | `koto vm mmds set VM …` | PutMMDS |
 | PATCH /mmds | `koto vm mmds patch VM …` | PatchMMDS |
 | GET /mmds | `koto vm mmds show VM` | GetMMDS |
-| PUT /mmds/config | `koto vm mmds config VM …` / start path | PutMMDSConfig |
+| PUT /mmds/config | `koto vm mmds config show|set VM …` / start path | PutMMDSConfig |
 | PUT /entropy | `koto vm entropy set VM …` | PutEntropy |
 | PUT /serial | `koto vm serial set VM …` | PutSerial |
 | PUT /hotplug/memory | `koto vm hotplug-memory set VM …` | PutHotplugMemory |
 | PATCH /hotplug/memory | `koto vm hotplug-memory resize VM …` | PatchHotplugMemory |
 | GET /hotplug/memory | `koto vm hotplug-memory show VM` | GetHotplugMemory |
 | PUT /network-interfaces/{id} | `koto vm network-interface add VM …` / start path | PutNetworkInterface |
-| PATCH /network-interfaces/{id} | `koto vm network-interface rate-limit VM …` | PatchNetworkInterface |
+| PATCH /network-interfaces/{id} | `koto vm network-interface rate-limit set VM …` | PatchNetworkInterface |
 | DELETE /network-interfaces/{id} | `koto vm network-interface rm VM ID` | DeleteNetworkInterface |
 | PUT /snapshot/create | `koto snapshot create VM …` | CreateSnapshot |
 | PUT /snapshot/load | `koto snapshot restore VM …` | LoadSnapshot |

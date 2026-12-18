@@ -127,6 +127,18 @@ func DoctorCmd(rest []string) error {
 	warn(os.Geteuid() == 0, "running as root (needed to start VMs)", "")
 	_, bridgeErr := util.RunToolOut("ip", "link", "show", errs.DefaultBridge)
 	warn(bridgeErr == nil, "bridge "+errs.DefaultBridge+" (created on first run)", "")
+	if meminfo, err := os.ReadFile("/proc/meminfo"); err == nil {
+		total, free := "", ""
+		for _, line := range strings.Split(string(meminfo), "\n") {
+			if strings.HasPrefix(line, "HugePages_Total:") {
+				total = strings.TrimSpace(strings.TrimPrefix(line, "HugePages_Total:"))
+			}
+			if strings.HasPrefix(line, "HugePages_Free:") {
+				free = strings.TrimSpace(strings.TrimPrefix(line, "HugePages_Free:"))
+			}
+		}
+		warn(total != "" && total != "0", "hugetlb pool (for --huge-pages 2M)", " total="+total+" free="+free+" (size via /proc/sys/vm/nr_hugepages; not needed for None/Transparent)")
+	}
 	fwd, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	warn(strings.TrimSpace(string(fwd)) == "1", "ip_forward enabled", "")
 	var st syscall.Statfs_t

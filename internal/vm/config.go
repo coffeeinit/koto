@@ -237,14 +237,8 @@ func BootSourceCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if isLive(v) {
-			data, err := client.Get("/boot-source")
-			if err != nil {
-				return err
-			}
-			fmt.Print(string(data))
-			return nil
-		}
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
 		return printJSON(map[string]any{
 			"kernel_image_path": KernelPathFor(v),
 			"boot_args":         v.BootArgs,
@@ -594,14 +588,8 @@ func CPUConfigCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
-			data, err := client.Get("/cpu-config")
-			if err != nil {
-				return err
-			}
-			fmt.Print(string(data))
-			return nil
-		}
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
 		return printJSON(cpuConfigShape(v))
 	case "set":
 		var file string
@@ -759,6 +747,42 @@ func BalloonCmd(rest []string) error {
 		return printJSON(balloonShape(v))
 	}
 	switch verb {
+	case "resize":
+		var target int
+		fs := cli.NewFlags()
+		fs.Int("target", &target)
+		fs.Int("amount-mib", &target)
+		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonResize)
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 && !fs.Seen("target,amount-mib") {
+			n, err := strconv.Atoi(args[0])
+			if err != nil {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+			}
+			target = n
+		} else if len(args) != 0 || !fs.Seen("target,amount-mib") {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+		}
+		if target < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if v.Balloon == nil {
+			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+		}
+		v.Balloon.TargetMiB = target
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	case "set":
 		var target, statsPolling int
 		var deflateOnOOM, reporting, hinting bool
@@ -864,14 +888,8 @@ func EntropyCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if isLive(v) {
-			data, err := client.GetEntropy()
-			if err != nil {
-				return err
-			}
-			fmt.Print(string(data))
-			return nil
-		}
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
 		var rl *fc.RateLimiter
 		if v.Entropy != nil && v.Entropy.Enabled {
 			rl = v.Entropy.RateLimiter

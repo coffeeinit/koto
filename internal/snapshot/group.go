@@ -71,6 +71,9 @@ func create(args []string, h Hooks) error {
 	if v.State != "running" {
 		return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
 	}
+	if v.Passthrough > 0 {
+		return errs.Fail(errs.ExitFailed, "vm %s has %d device-passthrough device(s) attached; Firecracker cannot snapshot it — detach first (koto vm device-passthrough rm)", v.Name, v.Passthrough)
+	}
 	if label == "" {
 		label = "snap-" + time.Now().UTC().Format("20060102-150405")
 	}

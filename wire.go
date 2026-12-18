@@ -58,7 +58,7 @@ func snapshotHooks() snapshot.Hooks {
 			}
 			return &snapshot.VMInfo{
 				Name: v.Name, State: v.State, Image: v.Image,
-				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP,
+				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP, Passthrough: len(v.Passthrough),
 			}, nil
 		},
 		Names: func() []string {

@@ -400,7 +400,7 @@ registration is v1.1; role is standalone.
 	"uninstall":       "usage: koto uninstall [--prefix DIR] [--purge] [--force]\n\nRemoves koto and koto-init from --prefix (default /usr/local/bin). State is preserved unless --purge deletes $KOTO_HOME. Refuses while VMs are running unless --force.\n",
 	"upgrade":         "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]\n\n--check reports the running/installed versions. --from installs a newer local koto binary after a version check (downgrades need --force). Remote download is not built in this beta: no signed release channel is configured, so plain koto upgrade exits 2.\n",
 	"debug":           "usage: koto debug NAME [COMMAND...]\n\nToolbox shell in a running VM via the guest agent, without changing its image.\n",
-	"snapshot-editor": "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate> FILE\n\nRequires the Firecracker snapshot-editor companion tool (exit 2 until available).\n",
+	"snapshot-editor": "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate> FILE\n\nRequires the Firecracker snapshot-editor companion tool (exit 4 when the companion binary is missing).\n",
 	"supervisor":      "usage: koto supervisor <verb>\n\nInternal VM supervisor operations.\n",
 }
 
@@ -625,10 +625,11 @@ to clear it.
 	UsageVm4Bc2                         = "usage: koto vm %s NAME [KEY=VALUE]"
 	UsageVmAction                       = "usage: koto vm action VM <FlushMetrics|InstanceStart|SendCtrlAltDel>"
 	UsageVmApiRaw                       = "usage: koto vm api raw VM METHOD PATH [--allow-write] [-f FILE]"
-	UsageVmBalloon                      = "usage: koto vm balloon <show|set|statistics|hinting|reporting> VM"
-	UsageVmBalloonHinting               = "usage: koto vm balloon hinting <status|start|stop> VM [--ack-count N]"
+	UsageVmBalloon                      = "usage: koto vm balloon <show|set|resize|statistics|hinting|reporting> VM"
+	UsageVmBalloonResize                = "usage: koto vm balloon resize VM <MiB|--target MiB>"
+	UsageVmBalloonHinting               = "usage: koto vm balloon hinting <status|start|stop> VM [--acknowledge-on-stop]"
 	UsageVmBalloonHintingF61D           = "usage: koto vm balloon hinting <status|start|stop> VM"
-	UsageVmBalloonHintingStart          = "usage: koto vm balloon hinting start VM [--ack-count N]"
+	UsageVmBalloonHintingStart          = "usage: koto vm balloon hinting start VM [--acknowledge-on-stop]"
 	UsageVmBalloonReporting             = "usage: koto vm balloon reporting <enable|disable> VM"
 	UsageVmBalloonStatistics            = "usage: koto vm balloon statistics VM [--interval S]"
 	UsageVmBalloonSet                   = "usage: koto vm balloon set VM [--target MiB] [--deflate-on-oom[=false]] [--stats-polling S] [--free-page-reporting[=false]] [--free-page-hinting[=false]]"

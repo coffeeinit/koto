@@ -44,6 +44,29 @@ func dispatch(argv []string) error {
 			return nil
 		}
 	}
+	// Group subcommands answer --help/-h too (koto vm balloon show
+	// --help), instead of treating it as a VM name. Only for noun
+	// groups, so workload args (run/exec IMAGE --help) are untouched.
+	switch cmd {
+	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
+		"volume", "image", "registry", "compose", "jailer", "system",
+		"kernel", "agent", "port", "cpu-template", "manifest", "node",
+		"preset", "profile", "security", "os":
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if a == "--help" || a == "-h" {
+				if u, ok := cli.UsageByCmd[cmd]; ok {
+					fmt.Print(u)
+					if len(u) == 0 || u[len(u)-1] != '\n' {
+						fmt.Println()
+					}
+					return nil
+				}
+			}
+		}
+	}
 	c := vmCmds()
 	switch cmd {
 	// help and version

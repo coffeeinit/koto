@@ -9,7 +9,7 @@ import (
 
 // CmdHelp prints the root help, or the help for one command.
 func CmdHelp(rest []string) error {
-	if len(rest) == 0 {
+	if len(rest) == 0 || rest[0] == "--help" || rest[0] == "-h" {
 		fmt.Print(RootHelp)
 		return nil
 	}

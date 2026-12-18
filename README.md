@@ -242,6 +242,10 @@ The companion `koto-registry` is a pure-Go OCI Distribution v2 server with plugg
 | `KOTO_BUILDER_ROOTFS` | Override packer builder rootfs directory |
 | `KOTO_BUILDER_VM` | Packer builder isolation: unset/`auto` = microVM on KVM hosts, labelled chroot fallback without KVM; `0` = opt out to chroot; `1` = require microVM |
 | `KOTO_BUILDER_CPUS` / `KOTO_BUILDER_MEMORY_MIB` / `KOTO_BUILDER_TIMEOUT` | Builder VM size (default 2 / 2048) and step timeout (default `30m`, `0` disables) |
+| `KOTO_TOKEN_HOST` | Registry host `KOTO_TOKEN` is scoped to |
+| `KOTO_NO_ELEVATE` | Set to `1` to skip sudo re-exec |
+| `KOTO_SNAPSHOT_EDITOR` / `KOTO_INIT_BIN` / `KOTO_GIT_BIN` | Companion binary path overrides |
+| `KOTO_FC_URL` / `KOTO_KERNEL_URL` / `KOTO_DOWNLOAD_CACHE` | install.sh download mirrors/cache |
 
 | Code | Meaning |
 | :-: | :-- |
@@ -268,7 +272,7 @@ make koto-full && sudo ./install.sh
 ./scripts/koto-test-all.sh ./bin/koto
 ```
 
-CI runs the hosted test tier on every push; KVM end-to-end tests are gated to self-hosted/manual runs. Re-pulling an already-current image is cheap: `koto pull <image>` checks only the manifest digest and prints `already up to date (cached)` when nothing changed; after upgrading koto it re-packs automatically so guests get the current `/koto-init` (unchanged layers come from the blob cache). `koto pull --force <image>` re-pulls/repacks anyway.
+CI runs the hosted test tier on pushes to `main`/`feat/**`/`fix/**` and PRs to `main`; KVM end-to-end tests are gated to self-hosted/manual runs. Re-pulling an already-current image is cheap: `koto pull <image>` checks only the manifest digest and prints `already up to date (cached)` when nothing changed; after upgrading koto it re-packs automatically so guests get the current `/koto-init` (unchanged layers come from the blob cache). `koto pull --force <image>` re-pulls/repacks anyway.
 
 ## Contributing
 

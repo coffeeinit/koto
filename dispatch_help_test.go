@@ -23,6 +23,28 @@ func TestAllCommandsHelp(t *testing.T) {
 			}
 		}
 	}
+	// Group subcommands (the 45 swagger CLI forms) answer --help too,
+	// instead of treating it as a VM name.
+	for _, argv := range [][]string{
+		{"help", "--help"},
+		{"vm", "instance-info", "--help"},
+		{"vm", "balloon", "show", "--help"},
+		{"vm", "balloon", "hinting", "start", "--help"},
+		{"vm", "drive", "attach", "--help"},
+		{"vm", "drive", "detach", "--help"},
+		{"vm", "machine-config", "show", "--help"},
+		{"vm", "mmds", "config", "--help"},
+		{"vm", "network-interface", "rate-limit", "set", "--help"},
+		{"vm", "config", "full", "--help"},
+		{"vm", "api", "raw", "--help"},
+		{"metrics", "firecracker", "--help"},
+		{"snapshot", "create", "--help"},
+		{"firecracker", "version", "--help"},
+	} {
+		if err := dispatch(argv); err != nil {
+			t.Errorf("dispatch %v: %v", argv, err)
+		}
+	}
 	// Unknown flags must not be silently accepted as positionals by
 	// the commands that take at most one plain argument.
 	for _, cmd := range []string{"logout", "doctor", "version", "ps", "images"} {

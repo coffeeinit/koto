@@ -45,3 +45,21 @@ against code/help/tests; binary built, node metrics run. One false
 claim found and fixed: network-interface `--queues` was parsed but
 silently unused (non-swagger) — flag/help/doc removed, now errors
 as unknown flag. All other claims verified present.
+
+## Exhaustive one-by-one re-verification (2026-12-18, final)
+
+Checked: 45/45 swagger operations (mock api.sock, populated request
+bodies + realistic response decoding, `TestSwagger119ExhaustiveBodiesAndResponses`),
+80/80 top-level commands `--help`, 47/47 swagger CLI forms `--help`,
+207 atomic Firecracker-docs claims, 26/31 packages with tests
+(guest/agentproto/events/osbase/system have none), 0 TODO/FIXME/stub,
+vet/gofmt clean. Misses found and fixed in this pass: group
+subcommand `--help` treated as VM name; `vm drive add/rm` docs vs
+`attach/detach` verbs; balloon resize PATCH CLI missing;
+describe-snapshot stub → real `--describe-snapshot` passthrough;
+cpu-template validate strict; doctor hugetlb pool check; snapshot
+create refuses passthrough-attached VMs; live boot-source/cpu-config/
+entropy show used non-swagger GETs → stored shape; sudo env preserve
+builder/companion vars; audit-table corrections (clone, seccomp,
+vsock connect, jailer default qualification, log caps, SendCtrlAltDel).
+Remaining: owner KVM test-all proof only.

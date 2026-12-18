@@ -37,6 +37,9 @@ type VMInfo struct {
 	MemoryMiB int
 	Network   string
 	IP        string
+	// Passthrough is the count of attached device-passthrough devices;
+	// Firecracker cannot snapshot a VM with one attached.
+	Passthrough int
 }
 
 // Hooks gives snapshot commands the VM data and the VM actions they need.
