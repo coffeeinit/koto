@@ -49,13 +49,32 @@ func Group(rest []string, c vm.Cmds) error {
 		return errs.Fail(errs.ExitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
 	file, project := preFile, preProject
-	var tail int
+	var tail string
+	var detach, downVolumes, psAll, follow, timestamps, rmForce bool
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
-	fs.Str("f,file", &file)
-	fs.Str("p,project-name,project", &project)
 	if verb == "logs" {
-		fs.Int("tail", &tail)
+		// Docker form: -f FILE goes before the verb (compose -f f logs -f);
+		// after logs, -f is --follow. --file still works here.
+		fs.Str("file", &file)
+		fs.Bool("f,follow", &follow)
+		fs.Bool("t,timestamps", &timestamps)
+		fs.Str("tail", &tail)
+	} else {
+		fs.Str("f,file", &file)
+	}
+	fs.Str("p,project-name,project", &project)
+	switch verb {
+	case "up":
+		// VMs always start detached; -d/--detach is accepted for
+		// Docker Compose compatibility (test script: compose up -d).
+		fs.Bool("d,detach", &detach)
+	case "down":
+		fs.Bool("v,volumes", &downVolumes)
+	case "ps":
+		fs.Bool("a,all", &psAll)
+	case "rm":
+		fs.Bool("f,force", &rmForce)
 	}
 	cli.AddListFlags(fs, &lf)
 	if verb == "exec" {
@@ -64,6 +83,15 @@ func Group(rest []string, c vm.Cmds) error {
 	args, err := fs.Parse(rest[1:], cli.UsageByCmd["compose"])
 	if err != nil {
 		return err
+	}
+	_ = detach  // up is always detached; flag accepted for Docker parity
+	tailN := -1 // --tail all (Docker default)
+	if tail != "" && tail != "all" {
+		n, terr := strconv.Atoi(tail)
+		if terr != nil || n < 0 {
+			return errs.Fail(errs.ExitUsage, "invalid --tail %q (a non-negative number or all)", tail)
+		}
+		tailN = n
 	}
 	// Positional arguments are service names, as in Docker Compose.
 	var selected []string
@@ -216,6 +244,29 @@ func Group(rest []string, c vm.Cmds) error {
 			vm.CleanupVM(v)
 			util.Outf("%s", v.Name)
 		}
+		if downVolumes {
+			// Docker: down -v also removes the named volumes declared
+			// in the compose file. Bind mounts are never touched.
+			if cf == nil {
+				return errs.Fail(errs.ExitUsage, "compose down -v needs the compose file to know its named volumes; use -f FILE")
+			}
+			seen := map[string]bool{}
+			for _, s := range cf.Services {
+				for _, vol := range s.NamedVolumes {
+					if seen[vol] {
+						continue
+					}
+					seen[vol] = true
+					if _, err := volume.Load(vol); err != nil {
+						continue // already gone
+					}
+					if err := volume.Remove(vol); err != nil {
+						return errs.Fail(errs.ExitFailed, "remove volume %s: %v", vol, err)
+					}
+					util.Outf("volume %s removed", vol)
+				}
+			}
+		}
 		return nil
 	case "start", "stop", "restart":
 		var names []string
@@ -249,7 +300,12 @@ func Group(rest []string, c vm.Cmds) error {
 	case "rm":
 		for _, v := range projectVMs() {
 			if v.State == "running" || v.State == "paused" {
-				return errs.Fail(errs.ExitFailed, "stop vm %s before removing it", v.Name)
+				if !rmForce {
+					return errs.Fail(errs.ExitFailed, "stop vm %s before removing it (or compose rm -f)", v.Name)
+				}
+				if err := supervisor.StopOne(v, 10); err != nil {
+					return err
+				}
 			}
 			if err := vm.RmCmd([]string{v.Name}, c); err != nil {
 				return err
@@ -266,6 +322,10 @@ func Group(rest []string, c vm.Cmds) error {
 	case "ps":
 		var rows []map[string]any
 		for _, v := range projectVMs() {
+			// Docker: ps shows running only; -a/--all shows exited too.
+			if !psAll && v.State != "running" && v.State != "paused" {
+				continue
+			}
 			rows = append(rows, map[string]any{
 				"Name": v.Name, "Service": v.Labels["com.koto.service"], "Image": v.Image,
 				"State": v.State, "Ports": v.PortsString(), "IP": v.IP,
@@ -274,23 +334,77 @@ func Group(rest []string, c vm.Cmds) error {
 		cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "Service", Header: "SERVICE"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"}, {Key: "Ports", Header: "PORTS"}, {Key: "IP", Header: "IP"}}
 		return cli.RenderRows(rows, cols, lf, "Name")
 	case "logs":
-		for _, v := range projectVMs() {
+		vms := projectVMs()
+		offsets := map[string]int64{}
+		partials := map[string]string{}
+		for _, v := range vms {
 			util.Outf("== %s ==", v.Name)
 			data, err := os.ReadFile(vm.ConsolePath(v.Name))
 			if err != nil && !os.IsNotExist(err) {
 				return errs.Fail(errs.ExitFailed, "read logs for %s: %v", v.Name, err)
 			}
+			offsets[v.Name] = int64(len(data))
 			lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-			if tail > 0 && len(lines) > tail {
-				lines = lines[len(lines)-tail:]
+			if tailN >= 0 && len(lines) > tailN {
+				lines = lines[len(lines)-tailN:]
 			}
 			for _, line := range lines {
 				if line != "" {
-					vm.PrintConsoleLine(line, false)
+					vm.PrintConsoleLine(line, timestamps)
 				}
 			}
 		}
-		return nil
+		if !follow {
+			return nil
+		}
+		// -f/--follow: stream new console lines until every service VM
+		// has exited (Ctrl-C also stops, as in Docker).
+		for {
+			alive := false
+			for _, v := range vms {
+				if cur, err := vm.Load(v.Name); err == nil &&
+					(cur.State == "running" || cur.State == "paused") {
+					alive = true
+				}
+				f, err := os.Open(vm.ConsolePath(v.Name))
+				if err != nil {
+					continue
+				}
+				if st, serr := f.Stat(); serr == nil && st.Size() < offsets[v.Name] {
+					offsets[v.Name] = 0 // rotated/truncated
+					partials[v.Name] = ""
+				}
+				_, _ = f.Seek(offsets[v.Name], 0)
+				chunk := make([]byte, 32*1024)
+				n, _ := f.Read(chunk)
+				f.Close()
+				if n <= 0 {
+					continue
+				}
+				offsets[v.Name] += int64(n)
+				buf := partials[v.Name] + string(chunk[:n])
+				for {
+					i := strings.IndexByte(buf, '\n')
+					if i < 0 {
+						break
+					}
+					if buf[:i] != "" {
+						vm.PrintConsoleLine(buf[:i], timestamps)
+					}
+					buf = buf[i+1:]
+				}
+				partials[v.Name] = buf
+			}
+			if !alive {
+				for _, v := range vms {
+					if partials[v.Name] != "" {
+						vm.PrintConsoleLine(partials[v.Name], timestamps)
+					}
+				}
+				return nil
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
 	}
 	return nil
 }

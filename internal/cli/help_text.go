@@ -287,10 +287,18 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   init [-o cpu-config.json]      Generate a custom Firecracker /cpu-config template JSON
   validate FILE                  Validate a custom /cpu-config JSON file
 `,
-	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top>
+	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top> [flags] [SERVICE...]
 
 Multi-service file (block-style YAML). Default file: compose.yaml,
 compose.yml or koto-compose.yml in the current directory.
+
+Docker-style flags:
+  up [-d|--detach] [SERVICE...]     start services (always detached)
+  down [-v|--volumes]               stop+remove VMs; -v also removes named volumes
+  ps [-a|--all]                     running only; -a also shows exited
+  logs [-f|--follow] [--tail N|all] [-t|--timestamps] [SERVICE...]
+  rm [-f|--force] [SERVICE...]      -f stops running VMs first
+Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
 `,
 	"system": `usage: koto system <info|status|start|stop|restart|logs|prune|df>
 
@@ -324,8 +332,8 @@ compose.yml or koto-compose.yml in the current directory.
 	"logout":          "usage: koto logout [REGISTRY]\n",
 	"completion":      "usage: koto completion bash|zsh|fish\n\nPrint shell completion script.\n",
 	"host":            "usage: koto host top\n\nHost overview (koto info) or host process top.\n",
-	"up":              "usage: koto up [-f FILE] [-p PROJECT]\n\nAlias of koto compose up.\n",
-	"down":            "usage: koto down [-f FILE] [-p PROJECT]\n\nAlias of koto compose down.\n",
+	"up":              "usage: koto up [-f FILE] [-p PROJECT] [-d|--detach]\n\nAlias of koto compose up.\n",
+	"down":            "usage: koto down [-f FILE] [-p PROJECT] [-v|--volumes]\n\nAlias of koto compose down.\n",
 	"port-forward":    "usage: koto port-forward VM HOST:GUEST[/tcp|udp]\n\nAlias of koto port publish. No ports are published unless you ask.\n",
 	"update":          "usage: koto update NAME [--cpus N] [--memory MiB]\n\nUpdate VM resources (docker update equivalent).\n",
 	"install":         "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]\n\nInstalls this koto binary (and a sibling koto-init when present) into --prefix (default /usr/local/bin), creates the state directories, then runs the koto doctor host checks. Firecracker and a guest kernel are not downloaded; doctor lists what is missing (docs/INSTALL.md).\n",
