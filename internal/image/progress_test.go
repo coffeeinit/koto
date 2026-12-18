@@ -80,7 +80,7 @@ func kotoNativeRegistry(t *testing.T) string {
 	t.Helper()
 	layer := makeGzipTar(t, map[string]string{
 		"bin/sh":          "#!/bin/sh\n",
-		"image.json":      `{"Name":"base","Tag":"latest"}`,
+		"image.json":      `{"Name":"base","Tag":"latest","GuestInitDigest":"` + guestInitDigest() + `"}`,
 		"rootfs.squashfs": "fake-squashfs-bytes",
 	})
 	layerDigest := shaHex(layer)
@@ -135,8 +135,9 @@ func TestPullJSONProgress(t *testing.T) {
 		t.Fatalf("completed event: %+v", last)
 	}
 
-	// Human output is unchanged.
-	out, err = captureStdout(t, func() error { return PullCmd([]string{ref}) })
+	// Human output is unchanged (--force: a plain re-pull now skips
+	// as already up to date, covered by TestPullAlreadyUpToDateCached).
+	out, err = captureStdout(t, func() error { return PullCmd([]string{"--force", ref}) })
 	if err != nil {
 		t.Fatalf("pull: %v\n%s", err, out)
 	}

@@ -237,7 +237,7 @@ func TestRegistryPushPullSearchMockKotoRegistry(t *testing.T) {
 		t.Fatalf("push: %v", err)
 	}
 	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := pullOCINative(ref, bundle, humanReporter("pull")); err != nil {
+	if _, err := pullOCINative(ref, bundle, humanReporter("pull")); err != nil {
 		t.Fatalf("pull: %v", err)
 	}
 	if !fileExists(filepath.Join(bundle, "rootfs", "rootfs.squashfs")) {

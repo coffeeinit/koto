@@ -121,59 +121,84 @@ func pullSleep(attempt int) {
 // into bundleDir ({bundleDir}/config.json + {bundleDir}/rootfs) with SHA256 digest checks
 // and whiteout handling, without needing skopeo or umoci.
 func PullOCINative(ref ImageRef, bundleDir string) error {
-	return pullOCINative(ref, bundleDir, humanReporter("pull"))
+	_, err := pullOCINative(ref, bundleDir, humanReporter("pull"))
+	return err
 }
 
-func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error {
-	baseURL, repo := registryBaseURL(ref)
-	hc := pullHTTPClient()
+const ociManifestAccept = "application/vnd.oci.image.manifest.v1+json, " +
+	"application/vnd.oci.image.index.v1+json, " +
+	"application/vnd.docker.distribution.manifest.v2+json, " +
+	"application/vnd.docker.distribution.manifest.list.v2+json"
 
-	accept := strings.Join([]string{
-		"application/vnd.oci.image.manifest.v1+json",
-		"application/vnd.oci.image.index.v1+json",
-		"application/vnd.docker.distribution.manifest.v2+json",
-		"application/vnd.docker.distribution.manifest.list.v2+json",
-	}, ", ")
-
+// fetchManifest GETs the manifest (resolving a multi-arch index to
+// this platform's child) and returns it with its sha256 digest. No
+// blobs are fetched, so this doubles as the cheap up-to-date check.
+func fetchManifest(hc *http.Client, ref ImageRef) (m ociManifest, digest, token, baseURL, repo string, err error) {
+	baseURL, repo = registryBaseURL(ref)
 	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", baseURL, repo, url.PathEscape(ref.Tag))
-	mBytes, token, err := ociRequest(hc, manifestURL, accept, ref.Registry, "")
+	mBytes, token, err := ociRequest(hc, manifestURL, ociManifestAccept, ref.Registry, "")
 	if err != nil {
-		return err
+		return m, "", token, baseURL, repo, err
 	}
-	var m ociManifest
 	if err := json.Unmarshal(mBytes, &m); err != nil {
-		return errs.Fail(errs.ExitFailed, "decode manifest: %v", err)
+		return m, "", token, baseURL, repo, errs.Fail(errs.ExitFailed, "decode manifest: %v", err)
 	}
 	if len(m.Manifests) > 0 {
 		chosen := pickPlatformManifest(m.Manifests)
 		if chosen == "" {
-			return errs.Fail(errs.ExitFailed, "no matching %s/%s manifest in index", runtime.GOOS, runtime.GOARCH)
+			return m, "", token, baseURL, repo, errs.Fail(errs.ExitFailed, "no matching %s/%s manifest in index", runtime.GOOS, runtime.GOARCH)
 		}
 		subURL := fmt.Sprintf("%s/v2/%s/manifests/%s", baseURL, repo, chosen)
-		mBytes, token, err = ociRequest(hc, subURL, accept, ref.Registry, token)
+		mBytes, token, err = ociRequest(hc, subURL, ociManifestAccept, ref.Registry, token)
 		if err != nil {
-			return err
+			return m, "", token, baseURL, repo, err
 		}
 		m = ociManifest{}
 		if err := json.Unmarshal(mBytes, &m); err != nil {
-			return errs.Fail(errs.ExitFailed, "decode child manifest: %v", err)
+			return m, "", token, baseURL, repo, errs.Fail(errs.ExitFailed, "decode child manifest: %v", err)
 		}
+	}
+	sum := sha256.Sum256(mBytes)
+	return m, "sha256:" + hex.EncodeToString(sum[:]), token, baseURL, repo, nil
+}
+
+// remoteManifestDigest returns the current manifest digest for ref
+// without downloading any layers: HEAD first (Docker-Content-Digest),
+// falling back to a manifest-only GET (also resolves index -> child,
+// whose digest is what pull stamps). stored short-circuits the GET
+// when HEAD already proves nothing changed.
+func remoteManifestDigest(ref ImageRef, stored string) (string, error) {
+	baseURL, repo := registryBaseURL(ref)
+	hc := pullHTTPClient()
+	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", baseURL, repo, url.PathEscape(ref.Tag))
+	if head, err := ociHeadDigest(hc, manifestURL, ref.Registry); err == nil && head != "" && head == stored {
+		return head, nil
+	}
+	_, digest, _, _, _, err := fetchManifest(hc, ref)
+	return digest, err
+}
+
+func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) (string, error) {
+	hc := pullHTTPClient()
+	m, manifestDigest, token, baseURL, repo, err := fetchManifest(hc, ref)
+	if err != nil {
+		return "", err
 	}
 
 	if err := os.MkdirAll(filepath.Join(bundleDir, "rootfs"), 0o755); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+		return "", errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if m.Config.Digest != "" {
 		cfgURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, m.Config.Digest)
 		cfgBytes, _, err := ociRequest(hc, cfgURL, "application/json", ref.Registry, token)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := verifyDigest(cfgBytes, m.Config.Digest); err != nil {
-			return err
+			return "", err
 		}
 		if err := os.WriteFile(filepath.Join(bundleDir, "config.json"), cfgBytes, 0o600); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
+			return "", errs.Fail(errs.ExitFailed, "%v", err)
 		}
 	}
 
@@ -184,7 +209,7 @@ func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error 
 		blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, layer.Digest)
 		wasCached, err := fetchAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs)
 		if err != nil {
-			return err
+			return "", err
 		}
 		note := ""
 		if wasCached {
@@ -200,7 +225,7 @@ func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error 
 		rep.emit(progressEvent{Stage: "dedup", Status: "completed", DedupedBytes: deduped, CachedLayers: cached,
 			Message: fmt.Sprintf("dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
 	}
-	return nil
+	return manifestDigest, nil
 }
 
 // blobCachePath is the content-addressed layer store:
@@ -416,50 +441,67 @@ func retryablePullErr(err error) bool {
 	return true
 }
 
+// ociHeadDigest HEADs a manifest and returns Docker-Content-Digest
+// ("" when the registry does not send it; caller falls back to GET).
+func ociHeadDigest(hc *http.Client, targetURL, credHost string) (string, error) {
+	_, _, digest, err := ociRequestMethod(hc, http.MethodHead, targetURL, ociManifestAccept, credHost, "")
+	return digest, err
+}
+
 func ociRequestOnce(hc *http.Client, targetURL, accept, credHost, bearer string) ([]byte, string, error) {
-	req, err := http.NewRequest("GET", targetURL, nil)
+	data, bearer, _, err := ociRequestMethod(hc, http.MethodGet, targetURL, accept, credHost, bearer)
+	return data, bearer, err
+}
+
+// ociRequestMethod is one registry request (GET or HEAD) with the
+// bearer-token dance; returns body, bearer token, and the
+// Docker-Content-Digest header when present.
+func ociRequestMethod(hc *http.Client, method, targetURL, accept, credHost, bearer string) ([]byte, string, string, error) {
+	do := func(tok string) (*http.Response, error) {
+		req, err := http.NewRequest(method, targetURL, nil)
+		if err != nil {
+			return nil, errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		if accept != "" {
+			req.Header.Set("Accept", accept)
+		}
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		} else if u, pw, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+			req.SetBasicAuth(u, pw)
+		}
+		resp, err := hc.Do(req)
+		if err != nil {
+			return nil, errs.Fail(errs.ExitHost, "registry %s: %v", targetURL, err)
+		}
+		return resp, nil
+	}
+	resp, err := do(bearer)
 	if err != nil {
-		return nil, bearer, errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-	if bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+bearer)
-	} else if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
-		req.SetBasicAuth(u, tok)
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, bearer, errs.Fail(errs.ExitHost, "registry %s: %v", targetURL, err)
+		return nil, bearer, "", err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		authHdr := resp.Header.Get("WWW-Authenticate")
 		_ = resp.Body.Close()
 		newTok, terr := fetchBearerToken(hc, authHdr, credHost)
 		if terr != nil {
-			return nil, bearer, terr
+			return nil, bearer, "", terr
 		}
 		bearer = newTok
-		req2, _ := http.NewRequest("GET", targetURL, nil)
-		if accept != "" {
-			req2.Header.Set("Accept", accept)
-		}
-		req2.Header.Set("Authorization", "Bearer "+bearer)
-		resp, err = hc.Do(req2)
+		resp, err = do(bearer)
 		if err != nil {
-			return nil, bearer, errs.Fail(errs.ExitHost, "registry %s: %v", targetURL, err)
+			return nil, bearer, "", err
 		}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, bearer, errs.Fail(errs.ExitFailed, "%v", err)
+		return nil, bearer, "", errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, bearer, errs.Fail(errs.ExitFailed, "registry HTTP %d for %s: %s", resp.StatusCode, targetURL, strings.TrimSpace(string(data)))
+		return nil, bearer, "", errs.Fail(errs.ExitFailed, "registry HTTP %d for %s: %s", resp.StatusCode, targetURL, strings.TrimSpace(string(data)))
 	}
-	return data, bearer, nil
+	return data, bearer, resp.Header.Get("Docker-Content-Digest"), nil
 }
 
 func fetchBearerToken(hc *http.Client, hdr, credHost string) (string, error) {

@@ -34,6 +34,7 @@ type progressEvent struct {
 	Size         int64    `json:"size,omitempty"`
 	DedupedBytes int64    `json:"deduped_bytes,omitempty"`
 	CachedLayers int      `json:"cached_layers,omitempty"`
+	Cached       bool     `json:"cached,omitempty"`
 	Error        string   `json:"error,omitempty"`
 	Format       string   `json:"format,omitempty"`
 	ReadOnly     bool     `json:"read_only,omitempty"`

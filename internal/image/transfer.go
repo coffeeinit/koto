@@ -96,7 +96,7 @@ func ResolvePullRef(s string) (ImageRef, error) {
 
 // PullCmd implements `koto pull [REGISTRY/]REPO[:TAG]` using Koto's pure-Go OCI Distribution v2 client.
 func PullCmd(rest []string) error {
-	var native, jsonProgress, wantExt4, wantSquash bool
+	var native, jsonProgress, wantExt4, wantSquash, force bool
 	var format string
 	fs := newFlagsFor()
 	fs.Bool("native", &native)
@@ -104,6 +104,7 @@ func PullCmd(rest []string) error {
 	fs.Str("format,fs,rootfs-format", &format)
 	fs.Bool("ext4", &wantExt4)
 	fs.Bool("squashfs", &wantSquash)
+	fs.Bool("force,f", &force)
 	args, err := fs.Parse(rest, cli.UsagePullD412)
 	if err != nil {
 		return err
@@ -121,7 +122,7 @@ func PullCmd(rest []string) error {
 	}
 	rep := newProgressReporter("pull", jsonProgress)
 	rep.image = ref.String()
-	if err := pullWithProgressFormat(ref, rep, format); err != nil {
+	if err := pullWithProgressFormatForce(ref, rep, format, force); err != nil {
 		rep.failed("pull", err)
 		return err
 	}
@@ -156,8 +157,43 @@ func pullWithProgress(ref ImageRef, rep *progressReporter) error {
 }
 
 func pullWithProgressFormat(ref ImageRef, rep *progressReporter, format string) error {
+	return pullWithProgressFormatForce(ref, rep, format, false)
+}
+
+// pullWithProgressFormatForce is `koto pull`. When the image already
+// exists locally with the current /koto-init, only the manifest
+// digest is checked (HEAD, else manifest GET — no layers, no
+// unpack/repack): unchanged prints "already up to date (cached)".
+// A changed digest or outdated guest init re-pulls through the blob
+// cache, so unchanged layers are still not re-downloaded. --force
+// always re-pulls/repacks (layers still deduped from blob cache).
+func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format string, force bool) error {
 	if err := state.EnsureHome(); err != nil {
 		return err
+	}
+	if !force {
+		if img, err := LoadImage(ref); err == nil && img.SourceDigest != "" &&
+			util.FileExists(img.Rootfs()) &&
+			(format == "" || format == img.RootfsFormat) {
+			if img.GuestInitDigest != "" && img.GuestInitDigest == guestInitDigest() {
+				remote, rerr := remoteManifestDigest(ref, img.SourceDigest)
+				if rerr != nil {
+					rep.stage("pull", "progress", "warning: cannot check "+ref.String()+" for updates ("+rerr.Error()+"); using cached image")
+					remote = img.SourceDigest
+				}
+				if remote == img.SourceDigest {
+					rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
+					rep.emit(progressEvent{Stage: "pull", Status: "completed", Cached: true,
+						Digest: img.Digest, Size: img.Size, Format: img.RootfsFormat,
+						ReadOnly: img.RootfsFormat != "ext4", Writable: WritablePaths,
+						Message: ref.String() + ": already up to date (cached)"})
+					return nil
+				}
+				rep.stage("pull", "progress", ref.String()+": manifest changed ("+util.ShortDigest(img.SourceDigest)+" -> "+util.ShortDigest(remote)+"), updating...")
+			} else {
+				rep.stage("pull", "progress", ref.String()+": guest init updated since last pull, re-packing (layers cached)...")
+			}
+		}
 	}
 	tmp := state.StatePath("tmp", "pull-"+util.RandSuffix(8))
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -168,7 +204,8 @@ func pullWithProgressFormat(ref ImageRef, rep *progressReporter, format string) 
 	bundle := filepath.Join(tmp, "bundle")
 	rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
 	rep.step("fetch", 1, 4, "[1/4] Fetching OCI manifest & blobs via HTTP v2 ("+ref.Registry+")")
-	if err := pullOCINative(ref, bundle, rep); err != nil {
+	manifestDigest, err := pullOCINative(ref, bundle, rep)
+	if err != nil {
 		return err
 	}
 	rep.step("unpack", 2, 4, "[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
@@ -177,6 +214,7 @@ func pullWithProgressFormat(ref ImageRef, rep *progressReporter, format string) 
 	if err != nil {
 		return err
 	}
+	img.SourceDigest = manifestDigest
 
 	rep.step("verify", 4, 4, "[4/4] Verifying rootfs SHA256 digest")
 	digest, err := util.SHA256File(img.Rootfs())
@@ -293,6 +331,7 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 				return nil, perr
 			}
 			img.ID, img.Digest, img.Size = util.ShortDigest(d), d, sz
+			img.GuestInitDigest = guestInitDigest()
 			return img, nil
 		}
 		if err := StoreRootfs(kotoRootfs, img); err != nil {
@@ -331,6 +370,7 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 	img.ID = util.ShortDigest(digest)
 	img.Digest = digest
 	img.Size = size
+	img.GuestInitDigest = guestInitDigest()
 	return img, nil
 }
 
@@ -696,6 +736,7 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 		return err
 	}
 	img.ID, img.Digest, img.Size = util.ShortDigest(digest), digest, size
+	img.GuestInitDigest = guestInitDigest()
 	img.History = []HistoryStep{{Step: "convert " + detectedType + " " + src + " (" + fsFormat + ")", Size: size}}
 	img.Layers = img.History
 	if err := SaveImage(img); err != nil {

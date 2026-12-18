@@ -53,18 +53,34 @@ func PackRootfs(rootDir, outFile string) (string, int64, error) {
 	return PackRootfsWithComp(rootDir, outFile, "zstd")
 }
 
-func installGuestInit(rootDir string) error {
-	src := os.Getenv("KOTO_INIT_BIN")
-	if src == "" {
-		cand := filepath.Join(filepath.Dir(util.SelfPath()), "koto-init")
-		if util.FileExists(cand) {
-			src = cand
-		} else if util.FileExists("/usr/local/bin/koto-init") {
-			src = "/usr/local/bin/koto-init"
-		} else {
-			src = util.SelfPath()
-		}
+// guestInitSource resolves the /koto-init binary baked into images.
+func guestInitSource() string {
+	if src := os.Getenv("KOTO_INIT_BIN"); src != "" {
+		return src
 	}
+	cand := filepath.Join(filepath.Dir(util.SelfPath()), "koto-init")
+	if util.FileExists(cand) {
+		return cand
+	}
+	if util.FileExists("/usr/local/bin/koto-init") {
+		return "/usr/local/bin/koto-init"
+	}
+	return util.SelfPath()
+}
+
+// guestInitDigest is the sha256 of the current /koto-init; a pulled
+// image stamped with a different digest was packed by an older koto
+// and is re-packed on pull so guests get the current init.
+func guestInitDigest() string {
+	d, err := util.SHA256File(guestInitSource())
+	if err != nil {
+		return ""
+	}
+	return d
+}
+
+func installGuestInit(rootDir string) error {
+	src := guestInitSource()
 	if err := util.CopyFile(src, filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
 		return errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
 	}

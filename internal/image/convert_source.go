@@ -70,7 +70,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		if rerr != nil {
 			return "", "", rerr
 		}
-		if err := pullOCINative(ref, bundleDir, rep); err != nil {
+		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 			return "", "", err
 		}
 		return ref.String(), "oci-registry", nil
@@ -84,7 +84,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		if rerr != nil {
 			return "", "", rerr
 		}
-		if err := pullOCINative(ref, bundleDir, rep); err != nil {
+		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 			return "", "", err
 		}
 		return ref.String(), "docker-registry", nil
@@ -111,7 +111,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 	if rerr != nil {
 		return "", "", rerr
 	}
-	if err := pullOCINative(ref, bundleDir, rep); err != nil {
+	if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 		return "", "", err
 	}
 	return ref.String(), "registry", nil

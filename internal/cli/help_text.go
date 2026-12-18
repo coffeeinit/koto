@@ -202,7 +202,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
 	"tag":  "usage: koto tag SRC DST\n",
 	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
 	"push": "usage: koto push [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\n",
-	"pull": "usage: koto pull [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
+	"pull": "usage: koto pull [--force] [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nAlready-current images are skipped after a manifest-digest check\n(\"already up to date (cached)\"); --force re-pulls/repacks anyway.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
 	"vm": `usage: koto vm <verb>
 
   export NAME -o FILE              Move a VM with its volumes as one file
@@ -508,7 +508,7 @@ to clear it.
 	UsageProfileLs                      = "usage: koto profile ls\n"
 	UsageProfileUse                     = "usage: koto profile use NAME"
 	UsagePull                           = "usage: koto pull [REGISTRY/]REPO[:TAG]"
-	UsagePullD412                       = "usage: koto pull [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs.\n"
+	UsagePullD412                       = "usage: koto pull [--force] [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs. Already-current images skip after a manifest check; --force re-pulls.\n"
 	UsagePush                           = "usage: koto push REGISTRY/REPO:TAG"
 	UsagePush774A                       = "usage: koto push REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image (image.json + rootfs) via OCI Distribution v2 HTTP API.\n"
 	UsageRegistry                       = "usage: koto registry %s NAME"

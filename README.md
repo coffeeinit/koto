@@ -257,7 +257,7 @@ make koto-full && sudo ./install.sh
 ./scripts/koto-test-all.sh ./bin/koto
 ```
 
-CI runs the hosted test tier on every push; KVM end-to-end tests are gated to self-hosted/manual runs. After upgrading koto, re-pull images (`koto pull <image>`) so guests get the current `/koto-init`.
+CI runs the hosted test tier on every push; KVM end-to-end tests are gated to self-hosted/manual runs. Re-pulling an already-current image is cheap: `koto pull <image>` checks only the manifest digest and prints `already up to date (cached)` when nothing changed; after upgrading koto it re-packs automatically so guests get the current `/koto-init` (unchanged layers come from the blob cache). `koto pull --force <image>` re-pulls/repacks anyway.
 
 ## Contributing
 

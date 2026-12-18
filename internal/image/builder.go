@@ -392,6 +392,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		ID: util.ShortDigest(digest), Digest: digest, Size: size,
 		Kernel: kernelRef, RootfsFormat: fsFormat,
 		Created: util.NowStamp(), Config: ic, History: history, Layers: history,
+		GuestInitDigest: guestInitDigest(),
 	}
 	_ = os.RemoveAll(img.Dir())
 	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
