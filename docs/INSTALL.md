@@ -154,10 +154,14 @@ are aliases to the canonical commands, never a second implementation.
 
 ### Missing vs Docker / v1 spec
 
-- `koto debug`: specified, not built (exit 2). `koto install|uninstall`
+- `koto debug` works (toolbox shell via guest agent). `koto install|uninstall`
   work locally (see above); remote `koto upgrade` is deferred until a
   signed release channel exists (`--from`/`--check` work).
-- `koto snapshot-editor`: needs Firecracker companion tool (exit 2).
+- `koto snapshot-editor`: passthrough to Firecracker companion tool;
+  exit 4 with install hint when the binary is absent.
+- `koto vm vsock listen`: not possible via Firecracker host UDS protocol
+  (host-to-guest only); exit 2 with explanation.
+- Placement flags `--spread/--require`: v2 cluster, exit 2 in v1.
 - No Docker equivalents by design: no Dockerfile, no daemon, no
   Swarm/Kubernetes orchestration in v1 (that is the separate v2 spec:
   cluster/node/scheduler/vmgroup/deployment — not in this release).

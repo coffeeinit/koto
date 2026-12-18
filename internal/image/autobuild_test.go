@@ -243,7 +243,7 @@ func TestRegistryPushPullSearchMockKotoRegistry(t *testing.T) {
 	if !fileExists(filepath.Join(bundle, "rootfs", "rootfs.squashfs")) {
 		t.Fatal("pulled bundle missing rootfs.squashfs")
 	}
-	if err := searchCatalog("myapp"); err != nil {
+	if err := searchCatalog("myapp", false); err != nil {
 		t.Fatalf("search: %v", err)
 	}
 }

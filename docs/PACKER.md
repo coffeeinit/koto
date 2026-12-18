@@ -37,7 +37,7 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
 ## Safety rule
 
 Exec commands are **never run on the host**. A plan needing exec or a
-base image runs in builder rootfs/microVM; a missing builder base is
+base image runs in a builder rootfs chroot (trusted code only in beta); a missing builder base is
 auto-pulled first. Native = copy/file plans only.
 
 ## Roadmap / next after MVP

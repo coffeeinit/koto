@@ -35,9 +35,30 @@ SUDO=""; [ "$(id -u)" != 0 ] && SUDO="sudo"
 srun() { if [ "$DRY" = 1 ]; then say "DRY-RUN: $SUDO $*"; else $SUDO "$@"; fi; }
 
 if [ "$UNINSTALL" = 1 ]; then
+  # Purge guards (mirror koto uninstall): never rm -rf a broad/env path.
+  case "$KOTO_HOME" in
+    /*/*) ;;
+    *) echo "refusing: KOTO_HOME '$KOTO_HOME' is not an absolute path with depth >= 2" >&2; exit 2;;
+  esac
+  case "$KOTO_HOME" in
+    /|/usr|/usr/local|/var|/var/lib|/etc|/home|"$HOME"|"$PREFIX")
+      echo "refusing to purge '$KOTO_HOME': not koto state" >&2; exit 2;;
+  esac
+  if [ "$PURGE" = 1 ] && [ -d "$KOTO_HOME/vms" ]; then
+    for d in "$KOTO_HOME"/vms/*/; do
+      [ -f "$d/vm.json" ] && grep -q '"State": *"running"' "$d/vm.json" && {
+        echo "refusing purge: VM in $d looks running; stop VMs first" >&2; exit 1; }
+    done
+  fi
   confirm "Remove koto/firecracker/jailer from $PREFIX?" || exit 1
   srun rm -f "$PREFIX/koto" "$PREFIX/koto-init" "$PREFIX/firecracker" "$PREFIX/jailer"
-  if [ "$PURGE" = 1 ]; then confirm "Delete ALL state in $KOTO_HOME?" && srun rm -rf "$KOTO_HOME"; fi
+  if [ "$PURGE" = 1 ]; then
+    if [ -d "$KOTO_HOME/images" ] || [ -d "$KOTO_HOME/vms" ]; then
+      confirm "Delete ALL state in $KOTO_HOME?" && srun rm -rf "$KOTO_HOME"
+    else
+      echo "refusing purge: $KOTO_HOME has no koto state layout (images/ or vms/)" >&2; exit 2
+    fi
+  fi
   say "uninstalled (state preserved unless --purge)"; exit 0
 fi
 
@@ -155,9 +176,11 @@ elif command -v go >/dev/null && [ -f "$SCRIPT_DIR/go.mod" ]; then
   src="$TMP/koto"
 else echo "no koto binary found: set KOTO_BINARY, put ./bin/koto here, or install Go to build" >&2; exit 4; fi
 srun install -m 0755 "$src" "$PREFIX/koto"
-[ -x "$(dirname "$src")/koto-init" ] && srun install -m 0755 "$(dirname "$src")/koto-init" "$PREFIX/koto-init" || true
+if [ -x "$(dirname "$src")/koto-init" ]; then srun install -m 0755 "$(dirname "$src")/koto-init" "$PREFIX/koto-init";
+else say "WARN no koto-init next to $src; koto binary doubles as guest init (larger images)"; fi
 
 # --- state layout ---------------------------------------------------------
+srun install -d -m 0700 "$KOTO_HOME"
 for d in images vms volumes networks network-groups kernels profiles jailer blobs tmp; do
   srun install -d -m 0700 "$KOTO_HOME/$d"; done
 say "ok  state layout $KOTO_HOME (0700)"

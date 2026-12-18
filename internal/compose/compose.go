@@ -448,9 +448,15 @@ func up(file, project string, services []service, c vm.Cmds) error {
 				return err
 			}
 		}
+		if len(s.Networks) > 1 {
+			util.Logf("warn  service %s declares %d networks; only the primary (%s) gets a guest NIC in v1 — secondary networks are membership/alias records only, not reachable from the guest", s.Name, len(s.Networks), s.Network)
+		}
 		if v, err := vm.Load(vmName); err == nil {
 			if v.Image != s.Image {
 				util.Outf("%s  exists with image %s (compose file says %s); not recreating — use compose down/up to apply", vmName, v.Image, s.Image)
+			}
+			if drift := serviceDrift(v, s); len(drift) > 0 {
+				util.Logf("warn  %s config drift (%s) not applied to existing VM; use compose down/up to recreate", vmName, strings.Join(drift, ", "))
 			}
 			if err := checkAttachable(s, vmName); err != nil {
 				return err
@@ -863,4 +869,32 @@ func DiffCmd(rest []string, c vm.Cmds) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageDiff)
 	}
 	return Group([]string{"config", "-f", file}, c)
+}
+
+// serviceDrift lists compose fields that differ from the existing VM record
+// and would silently not apply on up.
+func serviceDrift(v *vm.KotoVM, s service) []string {
+	var drift []string
+	if s.CPUs > 0 && v.CPUs != s.CPUs {
+		drift = append(drift, "cpus")
+	}
+	if len(s.Ports) != len(v.Ports) {
+		drift = append(drift, "ports")
+	}
+	if len(s.Env) > 0 {
+		have := map[string]bool{}
+		for _, e := range v.Env {
+			have[e] = true
+		}
+		for _, e := range s.Env {
+			if !have[e] {
+				drift = append(drift, "env")
+				break
+			}
+		}
+	}
+	if len(s.Command) > 0 && strings.Join(v.Command, " ") != strings.Join(s.Command, " ") {
+		drift = append(drift, "command")
+	}
+	return drift
 }

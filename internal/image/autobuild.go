@@ -259,7 +259,7 @@ func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, r
 
 // buildPacker: detect or plan file, native safe assembly or builder
 // rootfs execution, direct ext4/squashfs output. No external builders.
-func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, labels, stripPaths []string, rep *progressReporter) error {
+func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, labels, stripPaths []string, noCache bool, rep *progressReporter) error {
 	tag = defaultBuildTag(tag, repoDefaultName, contextDir)
 	if fsFormat == "" {
 		fsFormat = "squashfs"
@@ -285,8 +285,22 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	}
 	key, _ := packer.CacheKey(plan, contextDir)
 	blobs := state.StatePath("blobs")
-	if rec, ok := packer.CacheLookup(blobs, key); ok && rec.Image != "" {
-		rep.stage("build", "cached", "packer cache hit "+key[:12]+" -> "+rec.Image)
+	if !noCache {
+		if rec, ok := packer.CacheLookup(blobs, key); ok && rec.Image != "" {
+			if img, rerr := ResolveImage(rec.Image); rerr == nil && img.RootfsFormat == fsFormat {
+				rep.stage("build", "cached", "packer cache hit "+key[:12]+" -> "+rec.Image+" (use --no-cache to rebuild)")
+				if rec.Image != tag {
+					if terr := TagCmd([]string{rec.Image, tag}); terr != nil {
+						return terr
+					}
+				}
+				rep.image = tag
+				ev := formatEvent("build", fsFormat, img.Digest, img.Size, tag+" (cached)")
+				ev.Cached = true
+				rep.emit(ev)
+				return nil
+			}
+		}
 	}
 	rep.image = tag
 	rep.stage("build", "started", "building "+tag+" via packer ["+plan.Provider+"] direct "+fsFormat)

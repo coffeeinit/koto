@@ -23,7 +23,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0-beta` — single-host v1, KVM verification in progress, not yet GA |
+| **CLI version** | `v1.0.0-beta` — single-host v1, KVM verification in progress, not yet GA — [beta checklist](docs/BETA-CHECKLIST.md) |
 | **Firecracker** | `v1.19.0` stable; full Swagger coverage: [28 paths / 45 operations](docs/FIRECRACKER-API-COVERAGE.md), each with a CLI command |
 | **Footprint** | Slim static Go binaries, zero external dependencies: `koto` ~10 MB on the host + `/koto-init` ~2.5 MB as guest PID 1 |
 | **Control plane** | No daemon. The CLI talks straight to each VM's Firecracker `api.sock` (Unix socket, never exposed remotely) and the guest agent over `vsock.sock` |
@@ -33,11 +33,11 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ## Why koto
 
-- **Real isolation.** Each microVM runs its own kernel under KVM, further locked down with the Firecracker jailer and seccomp.
+- **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) by default and the Firecracker jailer available opt-in (`--jailer`).
 - **Familiar UX.** If you can use Docker, you can use `koto run`, `koto exec`, `koto logs`, `koto compose -f compose.yml up`.
-- **Secure by default.** Guests cannot reach host localhost, and no host ports are published unless you ask with `-p`.
+- **Secure by default.** Guests cannot reach host localhost, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
 - **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `koto.yml` or koto's own packer.
-- **UI-ready.** Stable JSON everywhere (`--json` / `-o json`, NDJSON pull/build progress) so the upcoming koto-central web UI drives the CLI without screen-scraping.
+- **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON pull/build progress) so the upcoming koto-central web UI drives the CLI without screen-scraping.
 
 ## Table of Contents
 
@@ -66,7 +66,7 @@ cd koto
 sudo ./install.sh
 ```
 
-`install.sh` is idempotent and checks everything before changing anything: CPU virtualisation flags, required tools (offers to install missing ones via apt/dnf/pacman), then installs checksum-verified **Firecracker + jailer v1.19.0**, `koto` + `koto-init` to `/usr/local/bin`, creates the `/var/lib/koto` state layout, downloads the pinned official AWS Firecracker CI **vmlinux 6.1.155** for your arch (sha256-verified, progress bar, resumable), registers it as the default kernel, and finishes with `koto doctor`. Options: `--yes`, `--dry-run`, `--uninstall [--purge]` (state is preserved unless `--purge`). Full guide: [docs/INSTALL.md](docs/INSTALL.md).
+`install.sh` is idempotent and checks the host first: CPU virtualisation flags, required tools (offers to install missing ones via apt/dnf/pacman), then installs checksum-verified **Firecracker + jailer v1.19.0**, `koto` + `koto-init` to `/usr/local/bin`, creates the `/var/lib/koto` state layout, downloads the pinned official AWS Firecracker CI **vmlinux 6.1.155** for your arch (sha256-verified, progress bar, resumable), registers it as the default kernel, and finishes with `koto doctor`. Options: `--yes`, `--dry-run`, `--uninstall [--purge]` (state is preserved unless `--purge`). Full guide: [docs/INSTALL.md](docs/INSTALL.md).
 
 Already have Firecracker 1.19 and a kernel? Just build:
 
@@ -138,7 +138,7 @@ koto build --builder packer -t my-app:latest .
 koto run -d --name my-app -p 3000:3000 my-app:latest
 ```
 
-Install/build steps run inside a builder rootfs/microVM, **never on the host**; a missing builder base image is auto-pulled with progress and cached. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `koto.yml`.
+Install/build steps run inside a builder rootfs **chroot on the host kernel** (trusted code only in beta; builder-microVM isolation is roadmap — do not build untrusted repos yet); a missing builder base image is auto-pulled with progress and cached. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `koto.yml`.
 
 **3. GitHub / git URL** — shallow-clones, detects `koto.yml` or packer app, removes the clone after:
 

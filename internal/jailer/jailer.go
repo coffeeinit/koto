@@ -39,6 +39,8 @@ type Spec struct {
 	CPUQuotaUS    int    `json:"CPUQuotaUS,omitempty"`    // cgroup cpu.max quota per 100ms period
 	MemoryMiB     int    `json:"MemoryMiB,omitempty"`     // cgroup memory.max
 	PidsMax       int    `json:"PidsMax,omitempty"`       // cgroup pids.max
+	CPUSet        string `json:"CPUSet,omitempty"`        // cgroup cpuset.cpus
+	CPUWeight     int    `json:"CPUWeight,omitempty"`     // cgroup cpu.weight 1..10000
 	NoFile        int    `json:"NoFile,omitempty"`        // --resource-limit nofile
 	FSizeMiB      int    `json:"FSizeMiB,omitempty"`      // --resource-limit fsize
 }
@@ -150,6 +152,12 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		} else {
 			args = append(args, "--cgroup", fmt.Sprintf("memory.limit_in_bytes=%d", bytesVal))
 		}
+	}
+	if s.CPUSet != "" {
+		args = append(args, "--cgroup", "cpuset.cpus="+s.CPUSet)
+	}
+	if s.CPUWeight > 0 {
+		args = append(args, "--cgroup", fmt.Sprintf("cpu.weight=%d", s.CPUWeight))
 	}
 	if s.PidsMax > 0 {
 		args = append(args, "--cgroup", fmt.Sprintf("pids.max=%d", s.PidsMax))

@@ -41,7 +41,35 @@ func RegistryGroup(rest []string) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls", "list":
+		jsonOut := false
+		for _, a := range args {
+			if a == "--json" || a == "-o" || a == "json" {
+				jsonOut = true
+			}
+		}
 		regs := loadRegistries()
+		if jsonOut {
+			type row struct {
+				Name string `json:"name"`
+				URL  string `json:"url"`
+			}
+			var rows []row
+			for k, v := range regs {
+				rows = append(rows, row{k, v.URL})
+			}
+			if len(rows) == 0 {
+				cfg := config.LoadHostConfig()
+				u := cfg.Registry
+				if u == "" {
+					u = DefaultLocalRegistry
+				}
+				rows = []row{{"default", u}}
+			}
+			sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+			data, _ := json.MarshalIndent(rows, "", "  ")
+			util.Outf("%s", data)
+			return nil
+		}
 		if len(regs) > 0 {
 			var names []string
 			for k := range regs {
@@ -126,10 +154,19 @@ func RegistryGroup(rest []string) error {
 		util.Outf("%s", args[0])
 		return nil
 	case "search":
-		if len(args) != 1 {
+		jsonOut := false
+		var term []string
+		for _, a := range args {
+			if a == "--json" {
+				jsonOut = true
+			} else {
+				term = append(term, a)
+			}
+		}
+		if len(term) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageRegistrySearch)
 		}
-		return searchCatalog(args[0])
+		return searchCatalog(term[0], jsonOut)
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown registry command %q", verb)
 	}
@@ -144,41 +181,79 @@ func resolveRegistryTokenKey(nameOrHost string, regs map[string]RegistryEntry) s
 	return strings.TrimRight(key, "/")
 }
 
-func searchCatalog(term string) error {
+func searchCatalog(term string, jsonOut bool) error {
 	reg := config.DefaultRegistry()
 	if reg == "" {
 		reg = DefaultLocalRegistry
 	}
 	baseURL, _ := registryBaseURL(ImageRef{Registry: reg})
 	hc := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+"/v2/_catalog", nil)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+	var matches []string
+	url := strings.TrimRight(baseURL, "/") + "/v2/_catalog?n=100"
+	for url != "" {
+		next, found, err := catalogPage(hc, url, baseURL, credHostFor(reg), term)
+		if err != nil {
+			return err
+		}
+		matches = append(matches, found...)
+		url = next
 	}
-	credHost := strings.TrimPrefix(strings.TrimPrefix(reg, "https://"), "http://")
+	if jsonOut {
+		if matches == nil {
+			matches = []string{}
+		}
+		data, _ := json.MarshalIndent(matches, "", "  ")
+		util.Outf("%s", data)
+		return nil
+	}
+	for _, r := range matches {
+		util.Outf("%s", r)
+	}
+	return nil
+}
+
+func credHostFor(reg string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(reg, "https://"), "http://")
+}
+
+func catalogPage(hc *http.Client, url, baseURL, credHost, term string) (string, []string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", nil, errs.Fail(errs.ExitFailed, "%v", err)
+	}
 	if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
 		req.SetBasicAuth(u, tok)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return errs.Fail(errs.ExitHost, "registry catalog %s: %v", baseURL, err)
+		return "", nil, errs.Fail(errs.ExitHost, "registry catalog %s: %v", baseURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return errs.Fail(errs.ExitFailed, "registry catalog HTTP %d", resp.StatusCode)
+		return "", nil, errs.Fail(errs.ExitFailed, "registry catalog HTTP %d", resp.StatusCode)
 	}
 	var cat struct {
 		Repositories []string `json:"repositories"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&cat); err != nil {
-		return errs.Fail(errs.ExitFailed, "decode catalog: %v", err)
+		return "", nil, errs.Fail(errs.ExitFailed, "decode catalog: %v", err)
 	}
+	var found []string
 	for _, r := range cat.Repositories {
 		if strings.Contains(strings.ToLower(r), strings.ToLower(term)) {
-			util.Outf("%s", r)
+			found = append(found, r)
 		}
 	}
-	return nil
+	next := ""
+	if link := resp.Header.Get("Link"); link != "" {
+		// </v2/_catalog?n=100&last=x>; rel="next"
+		if i := strings.Index(link, "<"); i >= 0 {
+			if j := strings.Index(link[i:], ">"); j > 0 {
+				next = strings.TrimRight(baseURL, "/") + link[i+1:i+j]
+			}
+		}
+	}
+	return next, found, nil
 }
 
 // TokenLogin reads a registry token from stdin and saves it.

@@ -116,7 +116,7 @@ article #how{background:#111;border-radius:24px;padding:36px;--ink:#fff;--mute:#
 <article>
 <section id="overview"><h1>koto</h1>
 <p class="lead">Run Firecracker microVMs on one Linux host with Docker-style commands. One static Go binary, no daemon, no Dockerfile.</p>
-<table class="meta"><tr><th>Description</th><td>Hardware-isolated microVMs with a Docker-style CLI</td></tr><tr><th>Usage</th><td><code>koto COMMAND [ARGS]</code></td></tr><tr><th>Version</th><td>1.0.0 (CLI v1 GA), MIT license</td></tr><tr><th>Requires</th><td>Linux with <code>/dev/kvm</code>, Firecracker and jailer, an uncompressed <code>vmlinux</code></td></tr></table>
+<table class="meta"><tr><th>Description</th><td>Hardware-isolated microVMs with a Docker-style CLI</td></tr><tr><th>Usage</th><td><code>koto COMMAND [ARGS]</code></td></tr><tr><th>Version</th><td>1.0.0-beta (not GA), MIT license</td></tr><tr><th>Requires</th><td>Linux with <code>/dev/kvm</code>, Firecracker and jailer, an uncompressed <code>vmlinux</code></td></tr></table>
 <h3>Extended description</h3>
 <p>Koto gives every workload its own kernel and runs it as a Firecracker microVM. It uses the workflow you know from Docker (<code>run</code>, <code>ps</code>, <code>exec</code>, <code>logs</code>, <code>cp</code>, <code>volume</code>, <code>network</code>) and describes images and VMs in a <code>koto.yml</code>.</p>
 <div class="term"><div class="tb"><span>Example</span></div><pre><span class="p">$</span> koto build -f koto.yml -t py-sandbox:latest .
@@ -175,7 +175,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <li><b>Network.</b> Host <code>127.0.0.0/8</code> and host-local sockets are blocked from guests unless you pass <code>--allow-localhost</code>. No host ports are published unless you pass <code>-p</code>.</li></ul></section>
 
 <section id="cli"><h2>CLI commands</h2>
-<p>Every command in the v1.0.0 reference. Filter by name, group or description.</p>
+<p>Every command in the v1.0.0-beta reference. Filter by name, group or description.</p>
 <input class="filter" id="flt" type="search" placeholder="Filter commands, e.g. volume or snapshot" aria-label="Filter commands">
 <div class="tw"><table id="ct"><thead><tr><th>Command</th><th>Description</th><th>Group</th></tr></thead><tbody>
 <tr><td><code>koto run</code></td><td>Create and start a microVM from an image</td><td class="g">VM</td></tr>
@@ -274,7 +274,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <details><summary>Is there a registry?</summary><p>Yes, <code>koto-registry</code> is a companion OCI Distribution v2 server. Set <code>KOTO_REGISTRY</code>, and <code>KOTO_INSECURE_REGISTRY=1</code> for plain HTTP.</p></details></section>
 
 <section id="roadmap"><h2>Roadmap</h2>
-<ul class="l"><li><b>Shipped.</b> CLI v1.0.0: VM lifecycle, Firecracker controls, koto.yml builds, volumes, networks, snapshots, jailer, seccomp, local registry.</li><li><b>Next.</b> A web UI on top of the CLI API, and build from a GitHub URL.</li><li><b>Later.</b> Multi-machine support.</li></ul>
+<ul class="l"><li><b>Beta.</b> CLI v1.0.0-beta: VM lifecycle, Firecracker controls, koto.yml builds, volumes, networks, snapshots, jailer, seccomp, local registry.</li><li><b>Next.</b> A web UI on top of the CLI API, and build from a GitHub URL.</li><li><b>Later.</b> Multi-machine support.</li></ul>
 <p>Plans can change. Follow progress on <a href="https://github.com/coffeeinit/koto">GitHub</a>.</p></section>
 </article>
 <aside class="toc" aria-label="On this page"><b>On this page</b><div id="toc"></div></aside>

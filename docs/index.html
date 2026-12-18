@@ -154,8 +154,8 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
           <div class="card"><b>Persistent volumes</b>
             <p>ext4 volumes survive VM removal. Create, resize, clone, check and attach them.</p>
           </div>
-          <div class="card"><b>Dockerfile builds</b>
-            <p>Build an image from a Dockerfile, or pull an OCI base image with <code>koto os pull</code>.</p>
+          <div class="card"><b>YAML + packer builds</b>
+            <p>Build from <code>koto.yml</code>, zero-config packer (JS/PHP/Python), a GitHub URL, or pull OCI images. No Dockerfile, no BuildKit/Railpack.</p>
           </div>
           <div class="card"><b>Networking built in</b>
             <p>Every VM gets its own IP on 10.44.0.0/16. Publish ports with <code>-p host:guest</code>.</p>
@@ -259,22 +259,20 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
         <div class="two" style="margin-top:14px">
           <div class="card"><b>Requirements</b>
             <ul class="list">
-              <li>Linux with <code>/dev/kvm</code>, x86_64</li>
+              <li>Linux with <code>/dev/kvm</code>, x86_64 or aarch64</li>
               <li>Firecracker v1.19.0 stable + jailer</li>
               <li>Uncompressed <code>vmlinux</code> kernel</li>
               <li>iproute2, nftables, e2fsprogs</li>
-              <li>skopeo, umoci, squashfs-tools</li>
-              <li>buildah (only for <code>koto build</code>)</li>
+              <li>squashfs-tools, git, curl</li>
+              <li>Or just run <code>sudo ./install.sh</code></li>
             </ul>
           </div>
           <div class="card"><b>Not built yet</b>
             <ul class="list todo">
-              <li><code>init convert up down</code>, <code>koto.yml</code></li>
-              <li>replica, deploy, rollout</li>
-              <li>service, route, secret, config</li>
-              <li>job, cron, health probes</li>
-              <li>Remote upgrade download (needs signed release channel)</li><li>Live KVM e2e proof pending — beta, not GA</li>
-              <li>Build from a GitHub URL</li>
+              <li>Cluster/node scheduling, replicas, rollouts (v1.1/v2)</li>
+              <li>Builder-microVM isolation (beta builds are trusted-code chroots)</li>
+              <li>Remote upgrade download (needs signed release channel)</li>
+              <li>Live KVM e2e proof pending — beta, not GA</li>
             </ul>
           </div>
         </div>

@@ -17,7 +17,7 @@ Koto is a minimalist, single-binary microVM orchestrator written in pure Go with
    - **Host Localhost Isolation**: `nftables` `koto_host_isolation` hooks on `inet filter` drop guest traffic to `127.0.0.0/8` and `fib daddr type local` by default. Global `net.ipv4.conf.all.route_localnet` is never enabled.
    - **Zero Implicit Port Exposure**: No host ports are published unless explicitly passed via `-p` or `ports:`.
    - **Outbound & Inbound Filtering**: Per-network and per-VM `--egress nat|none|restricted` with CIDR:port allow/deny lists and default-deny inbound rules.
-   - **Jailer + Seccomp**: Per-VM jailer chroot staging (`uid`/`gid` drop, `--new-pid-ns`, cgroups v2 CPU/memory limits, `nofile`/`fsize` rlimits) plus Firecracker seccomp filters (`advanced` level 2 `KillProcess` default).
+   - **Seccomp (default) + Jailer (opt-in `--jailer`)**: Per-VM jailer chroot staging (`uid`/`gid` drop, `--new-pid-ns`, cgroups v2 CPU/memory limits, `nofile`/`fsize` rlimits) plus Firecracker seccomp filters (`advanced` level 2 `KillProcess` default).
 
 ## Directory Layout
 

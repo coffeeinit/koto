@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.0.0 — General Availability (Docker-Style CLI for Firecracker `v1.19.0`)
+## v1.0.0-beta — Docker-style CLI for Firecracker `v1.19.0` (not GA; KVM verification in progress)
 
 ### Highlights
 - **Single Static Go Binary + Slim Guest Init (`koto` / `/koto-init`)**: Zero runtime dependencies outside standard Linux tools (`firecracker`, `jailer`, `ip`, `nft`, `mksquashfs`, `mkfs.ext4`). Invoking `koto` as `/koto-init` (or PID 1) boots the embedded virtio-vsock guest agent directly.

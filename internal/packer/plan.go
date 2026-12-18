@@ -214,13 +214,25 @@ func (p *Plan) Validate() error {
 				if c.Src == "" || c.Dest == "" {
 					return fmt.Errorf("step %q: copy needs src and dest", st.Name)
 				}
+				if err := validatePlanPath(c.Src); err != nil {
+					return fmt.Errorf("step %q: copy src: %w", st.Name, err)
+				}
+				if err := validatePlanPath(c.Dest); err != nil {
+					return fmt.Errorf("step %q: copy dest: %w", st.Name, err)
+				}
 			case "file":
 				if c.Path == "" {
 					return fmt.Errorf("step %q: file needs path", st.Name)
 				}
+				if err := validatePlanPath(c.Path); err != nil {
+					return fmt.Errorf("step %q: file path: %w", st.Name, err)
+				}
 			case "path":
 				if c.Path == "" {
 					return fmt.Errorf("step %q: path command needs path", st.Name)
+				}
+				if err := validatePlanPath(c.Path); err != nil {
+					return fmt.Errorf("step %q: path: %w", st.Name, err)
 				}
 			default:
 				return fmt.Errorf("step %q: unknown command kind %q", st.Name, c.Kind)
@@ -281,4 +293,14 @@ func (p *Plan) NeedsExternal() string {
 		}
 	}
 	return ""
+}
+
+// validatePlanPath rejects paths escaping their root via ".." segments.
+func validatePlanPath(p string) error {
+	for _, seg := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {
+		if seg == ".." {
+			return fmt.Errorf("path %q escapes its root", p)
+		}
+	}
+	return nil
 }

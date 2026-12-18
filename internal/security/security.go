@@ -3,6 +3,7 @@ package security
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,10 +210,14 @@ func Group(rest []string, h Hooks) error {
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "check":
-		if _, err := cli.NewFlags().Parse(args, cli.UsageByCmd["security"]); err != nil {
+		var strict, jsonOut bool
+		fs := cli.NewFlags()
+		fs.Bool("strict", &strict)
+		fs.Bool("json", &jsonOut)
+		if _, err := fs.Parse(args, cli.UsageByCmd["security"]); err != nil {
 			return err
 		}
-		return check(h)
+		return check(h, strict, jsonOut)
 	case "profile":
 		return profileCmd(args)
 	case "-h", "--help", "help":
@@ -280,40 +285,53 @@ func profileCmd(args []string) error {
 	}
 }
 
-func check(h Hooks) error {
+func check(h Hooks, strict, jsonOut bool) error {
+	type finding struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+	}
+	var findings []finding
+	emit := func(level, format string, a ...any) {
+		findings = append(findings, finding{level, fmt.Sprintf(format, a...)})
+	}
 	bad := false
+	warned := false
 	if st, err := os.Stat(state.Home()); err == nil {
 		if st.Mode().Perm()&0o077 != 0 {
-			util.Logf("warn  %s is group/other accessible (chmod 700 recommended)", state.Home())
+			warned = true
+			emit("warn", "%s is group/other accessible (chmod 700 recommended)", state.Home())
 		} else {
-			util.Outf("ok    %s permissions", state.Home())
+			emit("ok", "%s permissions", state.Home())
 		}
 	}
 	tp := state.StatePath("tokens.json")
 	if st, err := os.Stat(tp); err == nil {
 		if st.Mode().Perm()&0o077 != 0 {
-			util.Logf("FAIL  %s is group/other readable; it holds registry tokens", tp)
+			emit("fail", "%s is group/other readable; it holds registry tokens", tp)
 			bad = true
 		} else {
-			util.Outf("ok    registry token file permissions")
+			emit("ok", "registry token file permissions")
 		}
 	}
 	if os.Getenv("KOTO_TOKEN") != "" {
-		util.Logf("warn  KOTO_TOKEN is set in the environment (visible to child processes)")
+		warned = true
+		emit("warn", "KOTO_TOKEN is set in the environment (visible to child processes)")
 	}
 	if st, err := os.Stat("/dev/kvm"); err == nil {
-		util.Outf("ok    /dev/kvm present (mode %s)", st.Mode().Perm())
+		emit("ok", "/dev/kvm present (mode %s)", st.Mode().Perm())
 	} else {
-		util.Logf("warn  /dev/kvm missing; VMs cannot start")
+		warned = true
+		emit("warn", "/dev/kvm missing; VMs cannot start")
 	}
 	if h.Networks != nil {
 		for _, n := range h.Networks() {
 			if n.IsolateLocalhost {
-				util.Outf("ok    network %s isolates host localhost (127.0.0.0/8 blocked)", n.Name)
+				emit("ok", "network %s isolates host localhost (127.0.0.0/8 blocked)", n.Name)
 			} else {
-				util.Logf("warn  network %s allows host localhost access", n.Name)
+				warned = true
+				emit("warn", "network %s allows host localhost access", n.Name)
 			}
-			util.Outf("ok    network %s policy outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
+			emit("ok", "network %s policy outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
 		}
 	}
 	exposed := 0
@@ -327,22 +345,37 @@ func check(h Hooks) error {
 				sec = "advanced"
 			}
 			if sec == "off" {
-				util.Logf("warn  vm %s has seccomp disabled", v.Name)
+				warned = true
+				emit("warn", "vm %s has seccomp disabled", v.Name)
 			} else {
-				util.Outf("ok    vm %s seccomp=%s jailer=%v", v.Name, sec, v.JailerEnabled)
+				emit("ok", "vm %s seccomp=%s jailer=%v", v.Name, sec, v.JailerEnabled)
 			}
 			for _, p := range v.ExposedPorts {
 				exposed++
-				util.Logf("note  exposed port %s on vm %s", p, v.Name)
+				emit("note", "exposed port %s on vm %s", p, v.Name)
 			}
 		}
 	}
 	if exposed == 0 {
-		util.Outf("ok    no exposed ports on running VMs")
+		emit("ok", "no exposed ports on running VMs")
 	}
-	if bad {
+	if jsonOut {
+		data, _ := json.MarshalIndent(map[string]any{"ok": !bad && !(strict && warned), "strict": strict, "findings": findings}, "", "  ")
+		util.Outf("%s", data)
+	} else {
+		for _, f := range findings {
+			if f.Level == "ok" {
+				util.Outf("ok    %s", f.Message)
+			} else {
+				util.Logf("%-5s %s", f.Level, f.Message)
+			}
+		}
+	}
+	if bad || (strict && warned) {
 		return errs.Fail(errs.ExitFailed, "security check found problems")
 	}
-	util.Outf("security check passed")
+	if !jsonOut {
+		util.Outf("security check passed")
+	}
 	return nil
 }

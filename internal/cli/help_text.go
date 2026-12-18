@@ -119,16 +119,22 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --restart no|on-failure|always   Restart policy (default no)
   --rm                        Remove the VM when it exits
 
-Planned (exit 2): --disk-size --net-rx-limit --net-tx-limit --disk-iops --disk-bw
---liveness --readiness --startup --autostart --secret --config --cpuset --cpu-shares
---log-max-size --log-keep --spread --require
+  --disk-size SIZE            Writable root/overlay size (ext4 copy or squashfs overlay)
+  --net-rx-limit/--net-tx-limit BYTES/s  eth0 token-bucket limits
+  --disk-iops N / --disk-bw BYTES/s      Root drive token-bucket limits
+  --liveness/--readiness/--startup CMD   Health probes (guest exec)
+  --autostart                 Restart policy always unless --restart given
+  --secret FILE / --config FILE  Mounted read-only at /run/secrets, /run/configs
+  --cpuset LIST / --cpu-shares N  cgroup v2 cpuset/weight (needs jailer/cgroup)
+  --log-max-size SIZE / --log-keep N  Console log rotation at start
+Planned (exit 2, v2): --spread --require
 `,
 	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from koto.yml or pulls), without starting the VM.\n",
 	"ps": `usage: koto ps [-a] [-q] [--filter K=V] [--format TEMPLATE] [--json]
 
   -a, --all     Include created and exited VMs
   --filter      name=web, state=running, image=..., label=K=V
-  --selector*   Label selectors are specified for v1 but not built yet
+  --selector k=v[,k2]  Label selector (k=v, k!=v, k, !k)
 `,
 	"start":   "usage: koto start NAME...\n",
 	"stop":    "usage: koto stop [-t SECONDS] NAME...\n\nSends the image's stop signal, waits (default 10s), then kills.\n",
@@ -145,7 +151,7 @@ Planned (exit 2): --disk-size --net-rx-limit --net-tx-limit --disk-iops --disk-b
   -t, --timestamps  Show timestamps
   --tail N          Last N lines (default all)
 
-Not built yet (exit 2): --since --grep --source --export
+  --since TS / --grep TEXT / --source console|supervisor / --export FILE
 `,
 	"exec": `usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...
 

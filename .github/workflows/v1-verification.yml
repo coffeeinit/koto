@@ -30,7 +30,9 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Vet
-        run: go vet ./...
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
       - name: Build CLI and guest init
         run: |
           CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto .

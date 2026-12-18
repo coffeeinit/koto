@@ -7,7 +7,7 @@ Firecracker's `api.sock` remotely; auth lives in the UI backend.
 Numeric fields below are JSON numbers (bytes, percent, counts),
 verified by tests; human strings (`Size`, `Mem`, …) are display-only
 duplicates. Exit codes: 0 ok, 1 failed, 2 usage, 3 not found,
-4 host/KVM, 5 conflict. `KOTO_JSON_ERRORS=1` gives
+4 host/KVM, 5 build failed. `KOTO_JSON_ERRORS=1` gives
 `{"error":…,"code":N}` on stderr.
 
 | UI panel | Command | Key fields (type/unit) |

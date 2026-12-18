@@ -60,9 +60,9 @@ is proven on a KVM host and the owner decides.
 
 ## Known gaps for UI use
 
-- Long operations (build/pull/run) report progress as human step
-  lines; a `--json` progress/event stream is future work (events log
-  already exists: `koto events --json`).
+- Build/pull report NDJSON progress with `--json` (terminal event
+  carries image/digest/size/format/cached); `koto events --json` exists.
+  Run/start have no progress stream yet.
 - Some partial commands (see v1 spec matrix) still lack JSON forms;
   add them with the command, using `cli.ListFlags`/`RenderRows`.
 - No auth/multi-user in CLI; koto-central owns users/sessions and

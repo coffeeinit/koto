@@ -155,7 +155,7 @@ func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
 	}
 	dst := filepath.Join(vm.Dir(v.Name), "rootfs.ext4")
 	if util.FileExists(dst) {
-		return dst, nil
+		return dst, growExt4ToDiskSize(v, dst)
 	}
 	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
 		return "", err
@@ -163,14 +163,14 @@ func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
 	if err := util.CloneFile(img.Rootfs(), dst, 0o600); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "copy ext4 rootfs for vm %s: %v", v.Name, err)
 	}
-	return dst, nil
+	return dst, growExt4ToDiskSize(v, dst)
 }
 
 // ensureVMOverlay creates (once) the per-VM overlay ext4 disk.
 func ensureVMOverlay(v *vm.KotoVM) (string, error) {
 	dst := filepath.Join(vm.Dir(v.Name), "overlay.ext4")
 	if util.FileExists(dst) {
-		return dst, nil
+		return dst, growExt4ToDiskSize(v, dst)
 	}
 	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
 		return "", err
@@ -179,7 +179,13 @@ func ensureVMOverlay(v *vm.KotoVM) (string, error) {
 		return "", err
 	}
 	// 2GiB apparent, sparse: DBs in overlay need real room.
-	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, "2048M"); err != nil {
+	sizeArg := "2048M"
+	if v.DiskSize != "" {
+		if n, perr := util.ParseSize(v.DiskSize); perr == nil && n > 0 {
+			sizeArg = fmt.Sprintf("%d", n/1024) + "K"
+		}
+	}
+	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, sizeArg); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "create overlay disk for vm %s: %v", v.Name, err)
 	}
 	_ = os.Chmod(dst, 0o600)
@@ -240,6 +246,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		RootReadWrite:   img.RootfsFormat == "ext4",
 		ConfigDrivePath: vm.ConfigDrive(v.Name),
 		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
+		RootRateLimiter: v.RootRateLimiter,
 	}
 	for i, m := range v.Mounts {
 		fsType := m.FSType
@@ -351,6 +358,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		_ = vm.Save(v)
 		_ = os.Remove(vm.APIPath(name))
 		_ = os.Remove(vm.VsockPathOf(v))
+		rotateConsoleLog(v)
 		var consoleOffset int64
 		if st, err := os.Stat(vm.ConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
@@ -858,4 +866,54 @@ func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
 		eff.IsolateLocalhost = *v.IsolateLocalhost
 	}
 	return &eff
+}
+
+// growExt4ToDiskSize grows a per-VM ext4 file to --disk-size (never shrinks).
+func growExt4ToDiskSize(v *vm.KotoVM, path string) error {
+	if v.DiskSize == "" {
+		return nil
+	}
+	want, err := util.ParseSize(v.DiskSize)
+	if err != nil || want <= 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --disk-size %q", v.DiskSize)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Size() >= want {
+		return nil
+	}
+	if err := os.Truncate(path, want); err != nil {
+		return errs.Fail(errs.ExitFailed, "grow %s to %s: %v", path, v.DiskSize, err)
+	}
+	if err := util.RunTool("resize2fs", path); err != nil {
+		return errs.Fail(errs.ExitFailed, "resize2fs %s to %s: %v", path, v.DiskSize, err)
+	}
+	return nil
+}
+
+// rotateConsoleLog rotates console.log at start when --log-max-size is set.
+func rotateConsoleLog(v *vm.KotoVM) {
+	if v.LogMaxSize == "" {
+		return
+	}
+	max, err := util.ParseSize(v.LogMaxSize)
+	if err != nil || max <= 0 {
+		return
+	}
+	path := vm.ConsolePath(v.Name)
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < max {
+		return
+	}
+	keep := v.LogKeep
+	if keep == 0 {
+		keep = 3
+	}
+	_ = os.Remove(fmt.Sprintf("%s.%d", path, keep))
+	for i := keep - 1; i >= 1; i-- {
+		_ = os.Rename(fmt.Sprintf("%s.%d", path, i), fmt.Sprintf("%s.%d", path, i+1))
+	}
+	_ = os.Rename(path, path+".1")
 }

@@ -171,11 +171,12 @@ type KotoVM struct {
 	MMDS             *MMDSConfig           `json:"MMDS,omitempty"`
 	Enclave          *EnclaveConfig        `json:"Enclave,omitempty"`
 	Jailer           *jailer.Spec          `json:"Jailer,omitempty"`
-	SeccompMode      string                `json:"SeccompMode,omitempty"`   // advanced | basic | off
-	SeccompFilter    string                `json:"SeccompFilter,omitempty"` // path to custom filter JSON/BPF
-	Firecracker      *fc.StartOptions      `json:"Firecracker,omitempty"`   // koto firecracker start process flags
-	RxRateLimiter    *fc.RateLimiter       `json:"RxRateLimiter,omitempty"` // eth0 rx_rate_limiter
-	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"` // eth0 tx_rate_limiter
+	SeccompMode      string                `json:"SeccompMode,omitempty"`     // advanced | basic | off
+	SeccompFilter    string                `json:"SeccompFilter,omitempty"`   // path to custom filter JSON/BPF
+	Firecracker      *fc.StartOptions      `json:"Firecracker,omitempty"`     // koto firecracker start process flags
+	RootRateLimiter  *fc.RateLimiter       `json:"RootRateLimiter,omitempty"` // root drive rate_limiter
+	RxRateLimiter    *fc.RateLimiter       `json:"RxRateLimiter,omitempty"`   // eth0 rx_rate_limiter
+	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"`   // eth0 tx_rate_limiter
 	Network          string                `json:"Network"`
 	IP               string                `json:"IP,omitempty"`
 	MAC              string                `json:"MAC,omitempty"`

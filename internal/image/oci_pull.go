@@ -282,7 +282,7 @@ func registryBaseURL(ref ImageRef) (baseURL, repo string) {
 		host = strings.TrimPrefix(host, "https://")
 	} else if s := savedRegistryScheme(host); s != "" {
 		scheme = s
-	} else if strings.HasPrefix(host, "localhost") || strings.HasPrefix(host, "127.0.0.1") || strings.HasPrefix(host, "[::1]") || os.Getenv("KOTO_INSECURE_REGISTRY") == "1" {
+	} else if state.IsLoopbackHost(host) || insecureRegistryAllowed(host) {
 		scheme = "http"
 	}
 	host = strings.TrimRight(host, "/")
@@ -1016,4 +1016,22 @@ func lsetxattr(path, name string, value []byte) error {
 		return errno
 	}
 	return nil
+}
+
+// insecureRegistryAllowed: KOTO_INSECURE_REGISTRY=1 allows HTTP only for
+// loopback; a comma list names exact hosts allowed over HTTP.
+func insecureRegistryAllowed(host string) bool {
+	v := os.Getenv("KOTO_INSECURE_REGISTRY")
+	if v == "" {
+		return false
+	}
+	if v == "1" {
+		return state.IsLoopbackHost(host)
+	}
+	for _, h := range strings.Split(v, ",") {
+		if strings.TrimSpace(h) == host {
+			return true
+		}
+	}
+	return false
 }

@@ -85,6 +85,7 @@ type ConfigInput struct {
 	Mounts              []MountInput
 	Tmpfs               []TmpfsInput
 	KeepAlive           bool
+	RootRateLimiter     *fc.RateLimiter
 }
 
 // BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0.
@@ -107,7 +108,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		return nil, err
 	}
 	drives := []FCDrive{
-		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite},
+		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite, RateLimiter: in.RootRateLimiter},
 		{ID: "config", Path: in.ConfigDrivePath, IsReadOnly: true},
 	}
 	dns := in.DNS

@@ -155,10 +155,42 @@ func ImageGroup(rest []string, deps Deps) error {
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageImageRebuild)
 		}
-		return errs.Fail(errs.ExitUsage, "koto image rebuild is not supported for immutable imported squashfs images")
+		img, err := ResolveImage(args[0])
+		if err != nil {
+			return err
+		}
+		if img.SourceDigest == "" {
+			return errs.Fail(errs.ExitUsage, "image %s was built locally (no registry source); rebuild with: koto build -f koto.yml -t %s .", args[0], img.Ref())
+		}
+		util.Outf("rebuilding %s from %s (force re-pull, layers deduped)", img.Ref(), img.Ref().Registry)
+		return PullCmd([]string{"--force", img.Ref().String()})
 	case "cache":
-		if len(args) == 2 && args[0] == "clear" {
-			return errs.Fail(errs.ExitFailed, "koto image cache clear IMAGE is not built for squashfs image cache")
+		if len(args) >= 1 && args[0] == "clear" {
+			if len(args) == 2 {
+				if _, err := ResolveImage(args[1]); err != nil {
+					return err
+				}
+			} else if len(args) != 1 {
+				return errs.Fail(errs.ExitUsage, cli.UsageImageCacheClear)
+			}
+			var freed int64
+			var files int
+			for _, dir := range []string{state.StatePath("blobs", "sha256"), state.StatePath("blobs", "packer")} {
+				entries, _ := os.ReadDir(dir)
+				for _, e := range entries {
+					if e.IsDir() {
+						continue
+					}
+					if info, ierr := e.Info(); ierr == nil {
+						freed += info.Size()
+					}
+					if os.Remove(filepath.Join(dir, e.Name())) == nil {
+						files++
+					}
+				}
+			}
+			util.Outf("cleared %d cached blob/packer files (%s); images untouched, next pull/build re-downloads layers", files, util.HumanSize(freed))
+			return nil
 		}
 		return errs.Fail(errs.ExitUsage, cli.UsageImageCacheClear)
 	case "-h", "--help", "help":

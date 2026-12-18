@@ -125,8 +125,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Int("log-keep", &logKeep)
 	fs.Slice("secret", &secretFiles)
 	fs.Slice("config", &configFiles)
-	fs.Plan("net-rx-limit,net-tx-limit,disk-iops,disk-bw",
-		"Rate limits: configure via koto vm drive/network rate-limit after create.")
+	var netRxLimit, netTxLimit, diskBW, diskIOPS string
+	fs.Str("net-rx-limit", &netRxLimit)
+	fs.Str("net-tx-limit", &netTxLimit)
+	fs.Str("disk-bw", &diskBW)
+	fs.Str("disk-iops", &diskIOPS)
 	fs.Plan("spread,require", "Placement across machines is planned after v1 (v2).")
 	fs.StopAtPositional()
 
@@ -390,11 +393,42 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			return errs.Fail(errs.ExitUsage, "--secret/--config file %s: %v", f, err)
 		}
 	}
-	if autostart && restart == "" {
+	if autostart && restart == "no" {
 		restart = "always"
 	}
 	if restart != "no" && restart != "on-failure" && restart != "always" {
 		return errs.Fail(errs.ExitUsage, "invalid --restart %q (no, on-failure or always)", restart)
+	}
+	rxLimiter, err := bucketSpec{bwFlag: "net-rx-limit", bwSize: netRxLimit}.build()
+	if err != nil {
+		return err
+	}
+	txLimiter, err := bucketSpec{bwFlag: "net-tx-limit", bwSize: netTxLimit}.build()
+	if err != nil {
+		return err
+	}
+	rootLimiter, err := bucketSpec{bwFlag: "disk-bw", bwSize: diskBW, opsFlag: "disk-iops", opsSize: diskIOPS}.build()
+	if err != nil {
+		return err
+	}
+	if diskSize != "" {
+		if n, perr := util.ParseSize(diskSize); perr != nil || n < 16<<20 {
+			return errs.Fail(errs.ExitUsage, "invalid --disk-size %q (want >=16M, e.g. 2G)", diskSize)
+		}
+	}
+	if logMaxSize != "" {
+		if n, perr := util.ParseSize(logMaxSize); perr != nil || n < 4096 {
+			return errs.Fail(errs.ExitUsage, "invalid --log-max-size %q (want >=4k, e.g. 10M)", logMaxSize)
+		}
+	}
+	if logKeep < 0 || logKeep > 100 {
+		return errs.Fail(errs.ExitUsage, "invalid --log-keep %d (0..100)", logKeep)
+	}
+	if cpuShares < 0 || cpuShares > 10000 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpu-shares %d (1..10000)", cpuShares)
+	}
+	if cpuset != "" && !validCPUSet(cpuset) {
+		return errs.Fail(errs.ExitUsage, "invalid --cpuset %q (want e.g. 0,2-3)", cpuset)
 	}
 
 	// Resolve built-in CPU template or custom /cpu-config template (via file or koto.yml cpu_templates)
@@ -471,7 +505,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 
 	// Build Jailer spec if enabled
 	var jailSpec *jailer.Spec
-	if useJailer || jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" {
+	if useJailer || jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" || cpuset != "" || cpuShares > 0 {
 		sp := jailer.DefaultSpec()
 		sp.Enabled = true
 		if jailerUID > 0 {
@@ -483,6 +517,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if cgroupCPU > 0 {
 			sp.CPUQuotaUS = cgroupCPU
 		}
+		sp.CPUSet = cpuset
+		sp.CPUWeight = cpuShares
 		if cgroupMem != "" {
 			cgMiB, cerr := util.ParseMemory(cgroupMem)
 			if cerr != nil {
@@ -568,6 +604,35 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		mounts = append(mounts, vmMount)
 	}
+	for _, grp := range []struct {
+		files []string
+		dest  string
+		dir   string
+	}{{secretFiles, "/run/secrets", "secrets"}, {configFiles, "/run/configs", "configs"}} {
+		if len(grp.files) == 0 {
+			continue
+		}
+		stage := filepath.Join(Dir(name), grp.dir)
+		if err := os.MkdirAll(stage, 0o700); err != nil {
+			return errs.Fail(errs.ExitFailed, "stage %s: %v", grp.dest, err)
+		}
+		seen := map[string]bool{}
+		for _, f := range grp.files {
+			base := filepath.Base(f)
+			if seen[base] {
+				return errs.Fail(errs.ExitUsage, "duplicate %s file name %q", grp.dest, base)
+			}
+			seen[base] = true
+			data, rerr := os.ReadFile(f)
+			if rerr != nil {
+				return errs.Fail(errs.ExitUsage, "read %s: %v", f, rerr)
+			}
+			if werr := os.WriteFile(filepath.Join(stage, base), data, 0o600); werr != nil {
+				return errs.Fail(errs.ExitFailed, "stage %s: %v", f, werr)
+			}
+		}
+		mounts = append(mounts, VMMount{HostPath: stage, Dest: grp.dest, RO: true})
+	}
 	var tmpfsMounts []TmpfsMount
 	for _, t := range tmpfsSpecs {
 		tm, err := ParseTmpfs(t)
@@ -645,6 +710,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Liveness:    liveness, Readiness: readiness, StartupProbe: startup,
 		Autostart: autostart, CPUSet: cpuset, CPUShares: cpuShares,
 		DiskSize: diskSize, LogMaxSize: logMaxSize, LogKeep: logKeep,
+		RootRateLimiter: rootLimiter, RxRateLimiter: rxLimiter, TxRateLimiter: txLimiter,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
 	var ipLock *os.File
@@ -882,4 +948,39 @@ func readEnvFile(path string) ([]string, error) {
 		return nil, errs.Fail(errs.ExitUsage, "cannot read --env-file %s: %v", path, err)
 	}
 	return out, nil
+}
+
+// validCPUSet reports whether s is a cpuset list like "0,2-3".
+func validCPUSet(s string) bool {
+	for _, part := range strings.Split(s, ",") {
+		lo, hi, isRange := strings.Cut(part, "-")
+		n, err := parseCPUIndex(lo)
+		if err != nil {
+			return false
+		}
+		if isRange {
+			m, err := parseCPUIndex(hi)
+			if err != nil || m < n {
+				return false
+			}
+		}
+	}
+	return s != ""
+}
+
+func parseCPUIndex(s string) (int, error) {
+	if s == "" {
+		return 0, errs.Fail(errs.ExitUsage, "empty cpu index")
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, errs.Fail(errs.ExitUsage, "bad cpu index %q", s)
+		}
+		n = n*10 + int(c-'0')
+		if n > 4096 {
+			return 0, errs.Fail(errs.ExitUsage, "cpu index too large %q", s)
+		}
+	}
+	return n, nil
 }

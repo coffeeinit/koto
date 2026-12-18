@@ -44,8 +44,8 @@ Force with `--builder auto|koto|packer`; `--plan packer-plan.json`
 accepts plan JSON. Install/build exec steps run inside a builder
 rootfs (provider base image auto-pulled by koto itself on first use,
 e.g. `node:22-alpine`, cached after; or `KOTO_BUILDER_ROOTFS` dir) via labelled
-chroot backend where a builder microVM is unavailable, microVM backend
-on KVM hosts — never on the host. Resulting rootfs is packed
+root chroot backend on the host kernel in beta (trusted code only;
+builder-microVM isolation is roadmap, not yet implemented). Resulting rootfs is packed
 **directly** to ext4/squashfs, no OCI round-trip.
 
 ## How Fly.io / AWS do rootfs (verified notes)

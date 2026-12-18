@@ -78,14 +78,14 @@ func Build(rest []string) error {
 		return err
 	}
 	rep := newProgressReporter("build", jsonProgress)
-	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, rep); err != nil {
+	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, noCache, rep); err != nil {
 		rep.failed("build", err)
 		return err
 	}
 	return nil
 }
 
-func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths []string, rep *progressReporter) error {
+func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths []string, noCache bool, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -124,10 +124,10 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 				planFile = abs
 			}
 		}
-		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile, labels, stripPaths, rep)
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile, labels, stripPaths, noCache, rep)
 	}
 	if builder == "packer" {
-		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
 	}
 	// Explicit -f file wins; Dockerfile/Containerfile via -f needs dockerfile builder.
 	if ymlFile != "" && util.FileExists(ymlFile) {
@@ -144,11 +144,11 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 				return errs.Fail(errs.ExitUsage, "--builder koto but no koto.yml in %s; add a koto.yml recipe or use --builder auto", contextDir)
 			}
 		case "packer":
-			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
+			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
 		default: // auto: koto.yml -> packer -> dockerfile-unsupported -> error
 			switch kind {
 			case sourcePacker:
-				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, rep)
+				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
 			case sourceDockerfile:
 				return dockerfileUnsupported(detail)
 			case sourceNone:

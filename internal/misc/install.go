@@ -357,7 +357,14 @@ func binaryVersion(path string) (string, error) {
 func compareVersions(a, b string) (cmp int, ok bool) {
 	parse := func(s string) ([]int, bool) {
 		s = strings.TrimPrefix(strings.TrimSpace(s), "v")
-		if i := strings.IndexAny(s, "-+"); i >= 0 {
+		if i := strings.Index(s, "+"); i >= 0 {
+			s = s[:i]
+		}
+		// Prerelease (1.0.0-beta) sorts before release (1.0.0): encode as
+		// a trailing -1 part so beta -> GA is an upgrade, not "same".
+		pre := false
+		if i := strings.Index(s, "-"); i >= 0 {
+			pre = true
 			s = s[:i]
 		}
 		if s == "" {
@@ -370,6 +377,9 @@ func compareVersions(a, b string) (cmp int, ok bool) {
 				return nil, false
 			}
 			parts = append(parts, n)
+		}
+		if pre {
+			parts = append(parts, -1)
 		}
 		return parts, true
 	}

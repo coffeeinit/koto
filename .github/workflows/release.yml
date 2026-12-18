@@ -42,8 +42,8 @@ jobs:
             mkdir -p "dist/pkg-${arch}"
             cp "dist/koto-linux-${arch}" "dist/pkg-${arch}/koto"
             cp "dist/koto-init-linux-${arch}" "dist/pkg-${arch}/koto-init"
-            cp README.md LICENSE "dist/pkg-${arch}/"
-            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE
+            cp README.md LICENSE install.sh docs/INSTALL.md docs/BETA-CHECKLIST.md "dist/pkg-${arch}/"
+            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE install.sh INSTALL.md BETA-CHECKLIST.md
             rm -rf "dist/pkg-${arch}"
           done
 
