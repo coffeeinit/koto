@@ -107,7 +107,7 @@ func LinkCount(path string) uint64 {
 		return 1
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink > 0 {
-		return st.Nlink
+		return uint64(st.Nlink)
 	}
 	return 1
 }
