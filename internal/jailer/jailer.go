@@ -43,6 +43,8 @@ type Spec struct {
 	CPUWeight     int    `json:"CPUWeight,omitempty"`     // cgroup cpu.weight 1..10000
 	NoFile        int    `json:"NoFile,omitempty"`        // --resource-limit nofile
 	FSizeMiB      int    `json:"FSizeMiB,omitempty"`      // --resource-limit fsize
+	ParentCgroup  string `json:"ParentCgroup,omitempty"`  // --parent-cgroup
+	CPUSetMems    string `json:"CPUSetMems,omitempty"`    // cgroup cpuset.mems (NUMA)
 }
 
 // DefaultSpec returns a hardened jailer Spec with cgroup v2 and pid namespace defaults.
@@ -140,6 +142,9 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		"--chroot-base-dir", base,
 		"--cgroup-version", cgVer,
 	}
+	if s.ParentCgroup != "" {
+		args = append(args, "--parent-cgroup", s.ParentCgroup)
+	}
 	if s.NetNS != "" {
 		args = append(args, "--netns", s.NetNS)
 	}
@@ -166,6 +171,9 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 	}
 	if s.CPUSet != "" {
 		args = append(args, "--cgroup", "cpuset.cpus="+s.CPUSet)
+	}
+	if s.CPUSetMems != "" {
+		args = append(args, "--cgroup", "cpuset.mems="+s.CPUSetMems)
 	}
 	if s.CPUWeight > 0 {
 		args = append(args, "--cgroup", fmt.Sprintf("cpu.weight=%d", s.CPUWeight))
@@ -370,7 +378,7 @@ func configCmd(args []string, h Hooks) error {
 			s = DefaultSpec()
 		}
 		var enable, disable, newPidNS, daemonize bool
-		var chrootBase, netns, cgVer, memStr string
+		var chrootBase, netns, cgVer, memStr, parentCgroup, cpuset, cpusetMems string
 		var uid, gid, cpuQuota, pidsMax, noFile, fsizeMiB int
 		fs := cli.NewFlags()
 		fs.Bool("enable", &enable)
@@ -387,6 +395,9 @@ func configCmd(args []string, h Hooks) error {
 		fs.Int("cgroup-pids", &pidsMax)
 		fs.Int("nofile", &noFile)
 		fs.Int("fsize-mib", &fsizeMiB)
+		fs.Str("parent-cgroup", &parentCgroup)
+		fs.Str("cpuset", &cpuset)
+		fs.Str("cpuset-mems", &cpusetMems)
 		rem, err := fs.Parse(rest[1:], cli.UsageJailerConfigSet)
 		if err != nil {
 			return err
@@ -411,6 +422,15 @@ func configCmd(args []string, h Hooks) error {
 		}
 		if netns != "" {
 			s.NetNS = netns
+		}
+		if parentCgroup != "" {
+			s.ParentCgroup = parentCgroup
+		}
+		if cpuset != "" {
+			s.CPUSet = cpuset
+		}
+		if cpusetMems != "" {
+			s.CPUSetMems = cpusetMems
 		}
 		if newPidNS {
 			s.NewPidNS = true

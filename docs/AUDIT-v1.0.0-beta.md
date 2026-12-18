@@ -6,6 +6,9 @@ Line-by-line Firecracker 1.19.0 swagger audit: 28 paths, 45
 operations, every definition property vs typed struct + CLI
 show/set + persisted record + boot/live apply. Table:
 docs/FIRECRACKER-API-COVERAGE.md.
+Upstream docs/ tree (56 .md) audit: docs/FIRECRACKER-DOCS-AUDIT.md.
+Node metrics/logs/detail expanded: host RAM/CPU/load/disk/net,
+per-VM aggregate/process, jailer, bridge/tap, storage breakdown.
 
 ## Classification of gaps found
 

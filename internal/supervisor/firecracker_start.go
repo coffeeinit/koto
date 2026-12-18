@@ -62,6 +62,8 @@ func parseFirecrackerStart(rest []string) (string, startFlags, error) {
 	fs.Str("metrics-path", &f.opts.MetricsPath)
 	fs.Str("mmds-size-limit", &mmdsLimit)
 	fs.Bool("no-api", &f.opts.NoAPI)
+	fs.Bool("enable-pci", &f.opts.EnablePCI)
+	fs.Str("metadata", &f.opts.Metadata)
 	fs.Bool("no-seccomp", &f.noSeccomp)
 	fs.Str("seccomp-filter", &f.seccompFilter)
 	args, err := fs.Parse(rest, UsageFirecrackerStart)
@@ -75,7 +77,7 @@ func parseFirecrackerStart(rest []string) (string, startFlags, error) {
 	for _, name := range []string{
 		"api-sock", "boot-timer", "config-file", "http-api-max-payload-size",
 		"level", "log-path", "metrics-path", "mmds-size-limit", "no-api",
-		"no-seccomp", "seccomp-filter",
+		"enable-pci", "metadata", "no-seccomp", "seccomp-filter",
 	} {
 		f.seen[name] = fs.Seen(name)
 	}
@@ -154,14 +156,20 @@ func mergeFirecrackerStart(v *vm.KotoVM, f startFlags) (*fc.StartOptions, string
 	if f.seen["no-api"] {
 		merged.NoAPI = f.opts.NoAPI
 	}
+	if f.seen["enable-pci"] {
+		merged.EnablePCI = f.opts.EnablePCI
+	}
+	if f.seen["metadata"] {
+		merged.Metadata = f.opts.Metadata
+	}
 	if err := merged.Validate(); err != nil {
 		return nil, "", "", err
 	}
 	if v.Jailer != nil && v.Jailer.Enabled {
 		if merged.APISock != "" || merged.ConfigFile != "" || merged.LogPath != "" ||
-			merged.MetricsPath != "" || merged.NoAPI {
+			merged.MetricsPath != "" || merged.NoAPI || merged.Metadata != "" {
 			return nil, "", "", errs.Fail(errs.ExitUsage,
-				"vm %s uses the jailer: --api-sock/--config-file/--log-path/--metrics-path/--no-api name host paths Firecracker cannot see inside its chroot; disable the jailer or drop those flags", v.Name)
+				"vm %s uses the jailer: --api-sock/--config-file/--log-path/--metrics-path/--no-api/--metadata name host paths Firecracker cannot see inside its chroot; disable the jailer or drop those flags", v.Name)
 		}
 	}
 

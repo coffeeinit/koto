@@ -30,6 +30,8 @@ type StartOptions struct {
 	MetricsPath           string `json:"MetricsPath,omitempty"`           // --metrics-path
 	MMDSSizeLimit         int64  `json:"MMDSSizeLimit,omitempty"`         // --mmds-size-limit, bytes
 	NoAPI                 bool   `json:"NoAPI,omitempty"`                 // --no-api; requires ConfigFile
+	EnablePCI             bool   `json:"EnablePCI,omitempty"`             // --enable-pci; required for PCIe hotplug/passthrough
+	Metadata              string `json:"Metadata,omitempty"`              // --metadata FILE; MMDS seed JSON file
 }
 
 // LogLevels are the Firecracker logger levels accepted by --level and
@@ -110,6 +112,16 @@ func (o *StartOptions) Validate() error {
 			return errs.Fail(errs.ExitUsage, "invalid --config-file %s: empty config object (Firecracker needs at least boot-source and drives)", o.ConfigFile)
 		}
 	}
+	if o.Metadata != "" {
+		data, err := os.ReadFile(o.Metadata)
+		if err != nil {
+			return errs.Fail(errs.ExitUsage, "cannot read --metadata %s: %v", o.Metadata, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			return errs.Fail(errs.ExitUsage, "invalid --metadata %s: not a JSON object: %v", o.Metadata, err)
+		}
+	}
 	for _, p := range []struct{ flag, path string }{
 		{"--log-path", o.LogPath},
 		{"--metrics-path", o.MetricsPath},
@@ -187,6 +199,12 @@ func (o *StartOptions) ArgsExtra(seccompArgs []string) []string {
 		}
 		if o.NoAPI {
 			args = append(args, "--no-api")
+		}
+		if o.EnablePCI {
+			args = append(args, "--enable-pci")
+		}
+		if o.Metadata != "" {
+			args = append(args, "--metadata", o.Metadata)
 		}
 	}
 	return append(args, seccompArgs...)

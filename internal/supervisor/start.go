@@ -455,12 +455,12 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		var chrootMap map[string]string
 		if jailSpec.Enabled && fcOpts != nil &&
 			(fcOpts.APISock != "" || fcOpts.ConfigFile != "" || fcOpts.LogPath != "" ||
-				fcOpts.MetricsPath != "" || fcOpts.NoAPI) {
+				fcOpts.MetricsPath != "" || fcOpts.NoAPI || fcOpts.Metadata != "") {
 			pw.Close()
 			<-copyDone
 			console.Close()
 			return errs.Fail(errs.ExitUsage,
-				"vm %s uses the jailer: stored --api-sock/--config-file/--log-path/--metrics-path/--no-api name host paths Firecracker cannot see inside its chroot; clear them or disable the jailer", name)
+				"vm %s uses the jailer: stored --api-sock/--config-file/--log-path/--metrics-path/--no-api/--metadata name host paths Firecracker cannot see inside its chroot; clear them or disable the jailer", name)
 		}
 		if jailSpec.Enabled {
 			jailerBin, jerr := util.LookTool("jailer")

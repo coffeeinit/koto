@@ -454,6 +454,8 @@ to clear it.
   --mmds-size-limit N             MMDS data-store limit, bytes (size syntax ok)
   --no-api                        no API server (requires --config-file; API-backed
                                   koto commands will not work for this VM)
+  --enable-pci                    enable PCI transport (PCIe hotplug/passthrough)
+  --metadata FILE                 MMDS seed JSON file
   --no-seccomp                    disable Firecracker seccomp filtering
   --seccomp-filter FILE           custom seccomp filter (compiled .bpf)`
 	UsageFirecrackerStop                = "usage: koto firecracker stop VM"
@@ -485,7 +487,7 @@ to clear it.
 	UsageJailerCgroups022E              = "usage: koto jailer cgroups VM [flags]"
 	UsageJailerCleanup                  = "usage: koto jailer cleanup VM"
 	UsageJailerConfig                   = "usage: koto jailer config <show|set> VM [flags]"
-	UsageJailerConfigSet                = "usage: koto jailer config set VM [--enable|--disable] [--uid UID] [--gid GID] [--chroot-base DIR] [--netns PATH] [--new-pid-ns] [--cgroup-cpu-quota US] [--cgroup-memory MiB] [--cgroup-pids N] [--nofile N] [--fsize-mib MiB]"
+	UsageJailerConfigSet                = "usage: koto jailer config set VM [--enable|--disable] [--uid UID] [--gid GID] [--chroot-base DIR] [--netns PATH] [--new-pid-ns] [--cgroup-cpu-quota US] [--cgroup-memory MiB] [--cgroup-pids N] [--nofile N] [--fsize-mib MiB] [--parent-cgroup PATH] [--cpuset CPUS] [--cpuset-mems NODES]"
 	UsageJailerConfigShow               = "usage: koto jailer config show VM"
 	UsageJailerInspect                  = "usage: koto jailer inspect VM"
 	UsageJailerLimits                   = "usage: koto jailer limits VM [--nofile N] [--fsize-mib MiB]"

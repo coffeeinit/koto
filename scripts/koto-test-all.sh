@@ -102,6 +102,8 @@ run version-json ok "$KOTO" version --json
 run doctor ok "$KOTO" doctor
 run doctor-json ok "$KOTO" doctor --json
 run node-detail ok "$KOTO" node detail
+run node-metrics ok "$KOTO" node metrics
+run node-metrics-json ok sh -c '"$1" node metrics --json | grep -q memory_available_bytes && "$1" metrics host --json | grep -q load1 && "$1" node logs --tail 5 >/dev/null' _ "$KOTO"
 run node-json ok "$KOTO" node detail --json
 run info ok "$KOTO" info
 run bad-command fail "$KOTO" no-such-command-xyz
