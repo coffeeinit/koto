@@ -75,3 +75,17 @@ Notes / intentional shape decisions:
   koto was sending POST.
 - Live proof still needs a KVM host; the mock-socket test proves
   method/path/body shape for all 45 operations.
+
+## Main branch check (2026-12-18)
+
+Upstream `main` swagger `info.version` is **1.20.0-dev**. Compared
+against the pinned v1.19.0 table above: same **28 paths, 45
+operations** (operationIds identical, verified in the raw
+`src/firecracker/swagger/firecracker.yaml` on main), and the upstream
+CHANGELOG `[Unreleased]` section is empty. No new endpoints or fields
+to adopt yet; koto target remains **Firecracker 1.19.0 stable** —
+do not pin `-dev`. Re-run this diff when 1.20.0 is tagged: new
+optional endpoints/fields are non-breaking upstream (minor bump),
+deprecated fields (e.g. `cpu_template`, vsock `vsock_id`) may be
+removed only at a major bump. CI patterns from upstream `.buildkite`
+are tracked in `docs/CI.md`.
