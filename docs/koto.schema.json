@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://koto.run/schema/koto.yml.json",
   "title": "koto.yml",
-  "description": "Desired-state schema for `koto apply`. Targets Firecracker 1.19.0-dev. Read-only/imperative Firecracker resources are NOT accepted here — see koto.state.schema.json.",
+  "description": "Desired-state schema for `koto apply`. Targets Firecracker 1.19.0. Read-only/imperative Firecracker resources are NOT accepted here — see koto.state.schema.json.",
   "type": "object",
   "additionalProperties": false,
   "anyOf": [

@@ -1,2 +1,5 @@
 koto  
 koto-qa-*.tar
+bin
+koto-v1-verification.bundle
+koto-test-report.txt

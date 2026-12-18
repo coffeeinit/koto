@@ -39,8 +39,12 @@ type Spec struct {
 	CPUQuotaUS    int    `json:"CPUQuotaUS,omitempty"`    // cgroup cpu.max quota per 100ms period
 	MemoryMiB     int    `json:"MemoryMiB,omitempty"`     // cgroup memory.max
 	PidsMax       int    `json:"PidsMax,omitempty"`       // cgroup pids.max
+	CPUSet        string `json:"CPUSet,omitempty"`        // cgroup cpuset.cpus
+	CPUWeight     int    `json:"CPUWeight,omitempty"`     // cgroup cpu.weight 1..10000
 	NoFile        int    `json:"NoFile,omitempty"`        // --resource-limit nofile
 	FSizeMiB      int    `json:"FSizeMiB,omitempty"`      // --resource-limit fsize
+	ParentCgroup  string `json:"ParentCgroup,omitempty"`  // --parent-cgroup
+	CPUSetMems    string `json:"CPUSetMems,omitempty"`    // cgroup cpuset.mems (NUMA)
 }
 
 // DefaultSpec returns a hardened jailer Spec with cgroup v2 and pid namespace defaults.
@@ -101,6 +105,17 @@ func SaveSpec(vmName string, s Spec) error {
 	return util.WriteJSON(SpecPath(vmName), &s)
 }
 
+// RemoveSpec deletes any persisted jailer config for vmName. New-VM
+// creation calls it when the VM is created without the jailer, so a stale
+// spec left by a removed VM of the same name cannot re-enable the jailer
+// at start time (the supervisor honours an enabled sidecar spec).
+func RemoveSpec(vmName string) error {
+	if err := os.Remove(SpecPath(vmName)); err != nil && !os.IsNotExist(err) {
+		return errs.Fail(errs.ExitFailed, "remove stale jailer config: %v", err)
+	}
+	return nil
+}
+
 // BuildJailerArgs builds the Firecracker `jailer` CLI invocation followed by `--` and Firecracker args.
 func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []string) []string {
 	base := s.ChrootBaseDir
@@ -127,6 +142,9 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		"--chroot-base-dir", base,
 		"--cgroup-version", cgVer,
 	}
+	if s.ParentCgroup != "" {
+		args = append(args, "--parent-cgroup", s.ParentCgroup)
+	}
 	if s.NetNS != "" {
 		args = append(args, "--netns", s.NetNS)
 	}
@@ -150,6 +168,15 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		} else {
 			args = append(args, "--cgroup", fmt.Sprintf("memory.limit_in_bytes=%d", bytesVal))
 		}
+	}
+	if s.CPUSet != "" {
+		args = append(args, "--cgroup", "cpuset.cpus="+s.CPUSet)
+	}
+	if s.CPUSetMems != "" {
+		args = append(args, "--cgroup", "cpuset.mems="+s.CPUSetMems)
+	}
+	if s.CPUWeight > 0 {
+		args = append(args, "--cgroup", fmt.Sprintf("cpu.weight=%d", s.CPUWeight))
 	}
 	if s.PidsMax > 0 {
 		args = append(args, "--cgroup", fmt.Sprintf("pids.max=%d", s.PidsMax))
@@ -191,28 +218,31 @@ func StageIntoChroot(chrootRoot string, paths []string) (map[string]string, erro
 // Group implements koto jailer <verb>.
 func Group(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer <status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|start|stop>")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerC79C)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "status":
-		jailBin, jerr := exec.LookPath("jailer")
-		if jerr != nil {
+		a := Probe()
+		jailBin := a.Path
+		if jailBin == "" {
 			jailBin = "missing"
 		}
-		util.Outf("firecracker=%s jailer=%s chroot_base=%s", fc.Version(), jailBin, state.StatePath("jailer"))
+		util.Outf("firecracker=%s jailer=%s usable=%v chroot_base=%s", fc.Version(), jailBin, a.Usable, state.StatePath("jailer"))
+		if !a.Usable {
+			util.Logf("warn  %s; new VMs fall back to unjailed Firecracker (pass --no-jailer to opt out explicitly)", a.Reason)
+		}
 		return nil
 	case "verify":
 		fcBin, err := exec.LookPath("firecracker")
 		if err != nil {
 			return errs.Fail(errs.ExitHost, "firecracker not found")
 		}
-		jb, jerr := exec.LookPath("jailer")
-		if jerr != nil {
-			util.Outf("firecracker=%s jailer=missing (install Firecracker jailer binary for chroot isolation)", fcBin)
-			return nil
+		a := Probe()
+		if !a.Usable {
+			return errs.Fail(errs.ExitHost, "%s (firecracker=%s); install the Firecracker jailer binary for chroot isolation", a.Reason, fcBin)
 		}
-		util.Outf("firecracker=%s jailer=%s", fcBin, jb)
+		util.Outf("firecracker=%s jailer=%s", fcBin, a.Path)
 		return nil
 	case "config":
 		return configCmd(args, h)
@@ -224,7 +254,7 @@ func Group(rest []string, h Hooks) error {
 		return netnsCmd(args, h)
 	case "inspect":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto jailer inspect VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageJailerInspect)
 		}
 		if err := ensureVMExists(h, args[0]); err != nil {
 			return err
@@ -242,19 +272,42 @@ func Group(rest []string, h Hooks) error {
 		}}, "")
 	case "logs":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto jailer logs VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageJailerLogs)
 		}
 		if err := ensureVMExists(h, args[0]); err != nil {
 			return err
 		}
-		util.Outf("%s", filepath.Join(jailPath(args[0]), "jailer.log"))
+		logPath := filepath.Join(jailPath(args[0]), "jailer.log")
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			return errs.NotFound("jailer log", logPath)
+		}
+		fmt.Print(string(data))
 		return nil
 	case "cleanup":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto jailer cleanup VM")
+		force := false
+		var names []string
+		for _, a := range args {
+			if a == "-f" || a == "--force" {
+				force = true
+			} else {
+				names = append(names, a)
+			}
 		}
+		if len(names) != 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageJailerCleanup)
+		}
+		args = names
 		if err := ensureVMExists(h, args[0]); err != nil {
 			return err
+		}
+		if !force {
+			if data, rerr := os.ReadFile(state.StatePath("vms", args[0], "vm.json")); rerr == nil {
+				if strings.Contains(string(data), `"State": "running"`) || strings.Contains(string(data), `"State":"running"`) ||
+					strings.Contains(string(data), `"State": "paused"`) || strings.Contains(string(data), `"State":"paused"`) {
+					return errs.Fail(errs.ExitFailed, "vm %s is running/paused; stop it first or pass --force", args[0])
+				}
+			}
 		}
 		s, err := LoadSpec(args[0])
 		if err != nil {
@@ -268,7 +321,7 @@ func Group(rest []string, h Hooks) error {
 		return nil
 	case "start", "stop":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto jailer %s VM", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageJailer, verb)
 		}
 		if verb == "start" {
 			if h.Start == nil {
@@ -296,13 +349,13 @@ func ensureVMExists(h Hooks, vmName string) error {
 
 func configCmd(args []string, h Hooks) error {
 	if len(args) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer config <show|set> VM [flags]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerConfig)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
 	case "show":
 		if len(rest) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto jailer config show VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageJailerConfigShow)
 		}
 		if err := ensureVMExists(h, rest[0]); err != nil {
 			return err
@@ -325,7 +378,7 @@ func configCmd(args []string, h Hooks) error {
 			s = DefaultSpec()
 		}
 		var enable, disable, newPidNS, daemonize bool
-		var chrootBase, netns, cgVer, memStr string
+		var chrootBase, netns, cgVer, memStr, parentCgroup, cpuset, cpusetMems string
 		var uid, gid, cpuQuota, pidsMax, noFile, fsizeMiB int
 		fs := cli.NewFlags()
 		fs.Bool("enable", &enable)
@@ -342,7 +395,10 @@ func configCmd(args []string, h Hooks) error {
 		fs.Int("cgroup-pids", &pidsMax)
 		fs.Int("nofile", &noFile)
 		fs.Int("fsize-mib", &fsizeMiB)
-		rem, err := fs.Parse(rest[1:], "usage: koto jailer config set VM [--enable|--disable] [--uid UID] [--gid GID] [--chroot-base DIR] [--netns PATH] [--new-pid-ns] [--cgroup-cpu-quota US] [--cgroup-memory MiB] [--cgroup-pids N] [--nofile N] [--fsize-mib MiB]")
+		fs.Str("parent-cgroup", &parentCgroup)
+		fs.Str("cpuset", &cpuset)
+		fs.Str("cpuset-mems", &cpusetMems)
+		rem, err := fs.Parse(rest[1:], cli.UsageJailerConfigSet)
 		if err != nil {
 			return err
 		}
@@ -366,6 +422,15 @@ func configCmd(args []string, h Hooks) error {
 		}
 		if netns != "" {
 			s.NetNS = netns
+		}
+		if parentCgroup != "" {
+			s.ParentCgroup = parentCgroup
+		}
+		if cpuset != "" {
+			s.CPUSet = cpuset
+		}
+		if cpusetMems != "" {
+			s.CPUSetMems = cpusetMems
 		}
 		if newPidNS {
 			s.NewPidNS = true
@@ -404,13 +469,13 @@ func configCmd(args []string, h Hooks) error {
 		util.Outf("%s jailer enabled=%v uid=%d gid=%d chroot=%s", vmName, s.Enabled, s.UID, s.GID, ChrootRoot(s, vmName))
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer config <show|set> VM [flags]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerConfig)
 	}
 }
 
 func cgroupsCmd(args []string, h Hooks) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer cgroups VM [--cpu-quota US] [--memory MiB] [--pids N]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerCgroups)
 	}
 	vmName := args[0]
 	if err := ensureVMExists(h, vmName); err != nil {
@@ -426,12 +491,12 @@ func cgroupsCmd(args []string, h Hooks) error {
 	fs.Int("cpu-quota", &cpuQuota)
 	fs.Str("memory", &memStr)
 	fs.Int("pids", &pidsMax)
-	rem, err := fs.Parse(args[1:], "usage: koto jailer cgroups VM [--cpu-quota US] [--memory MiB] [--pids N]")
+	rem, err := fs.Parse(args[1:], cli.UsageJailerCgroups)
 	if err != nil {
 		return err
 	}
 	if len(rem) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer cgroups VM [flags]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerCgroups022E)
 	}
 	if cpuQuota > 0 || memStr != "" || pidsMax > 0 {
 		if s.ChrootBaseDir == "" {
@@ -460,7 +525,7 @@ func cgroupsCmd(args []string, h Hooks) error {
 
 func limitsCmd(args []string, h Hooks) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer limits VM [--nofile N] [--fsize-mib MiB]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerLimits)
 	}
 	vmName := args[0]
 	if err := ensureVMExists(h, vmName); err != nil {
@@ -474,12 +539,12 @@ func limitsCmd(args []string, h Hooks) error {
 	fs := cli.NewFlags()
 	fs.Int("nofile", &noFile)
 	fs.Int("fsize-mib", &fsizeMiB)
-	rem, err := fs.Parse(args[1:], "usage: koto jailer limits VM [--nofile N] [--fsize-mib MiB]")
+	rem, err := fs.Parse(args[1:], cli.UsageJailerLimits)
 	if err != nil {
 		return err
 	}
 	if len(rem) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer limits VM [flags]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerLimits59D1)
 	}
 	if noFile > 0 || fsizeMiB > 0 {
 		if s.ChrootBaseDir == "" {
@@ -501,7 +566,7 @@ func limitsCmd(args []string, h Hooks) error {
 
 func netnsCmd(args []string, h Hooks) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer netns VM [--path /var/run/netns/NAME | --clear]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerNetns)
 	}
 	vmName := args[0]
 	if err := ensureVMExists(h, vmName); err != nil {
@@ -516,12 +581,12 @@ func netnsCmd(args []string, h Hooks) error {
 	fs := cli.NewFlags()
 	fs.Str("path", &path)
 	fs.Bool("clear", &clear)
-	rem, err := fs.Parse(args[1:], "usage: koto jailer netns VM [--path PATH | --clear]")
+	rem, err := fs.Parse(args[1:], cli.UsageJailerNetns67B1)
 	if err != nil {
 		return err
 	}
 	if len(rem) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto jailer netns VM [--path PATH | --clear]")
+		return errs.Fail(errs.ExitUsage, cli.UsageJailerNetns67B1)
 	}
 	if path != "" || clear {
 		if s.ChrootBaseDir == "" {

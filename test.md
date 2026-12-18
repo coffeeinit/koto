@@ -2,7 +2,7 @@
 
 **Date:** 16 December 2026  
 **Project:** Koto MicroVM Runtime  
-**Runtime:** Firecracker 1.19.0-dev  
+**Runtime:** Firecracker 1.19.0  
 **Koto version:** 1.0.0  
 **Guest init:** 1.0.0  
 **Platform:** Ubuntu / Linux x86_64

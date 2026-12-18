@@ -24,12 +24,16 @@ func StatePath(parts ...string) string {
 
 // EnsureHome creates the state folders with private permissions.
 func EnsureHome() error {
-	for _, d := range []string{"images", "vms", "volumes", "networks", "network-groups", "kernels", "profiles", "tmp"} {
+	if err := os.MkdirAll(Home(), 0o700); err != nil {
+		return errs.Fail(errs.ExitFailed, "cannot create state dir %s: %v (try sudo koto install)", Home(), err)
+	}
+	_ = os.Chmod(Home(), 0o700)
+	for _, d := range []string{"images", "vms", "volumes", "networks", "network-groups", "kernels", "profiles", "jailer", "blobs", "tmp"} {
 		if err := os.MkdirAll(StatePath(d), 0o700); err != nil {
 			return errs.Fail(errs.ExitFailed, "cannot create state dir: %v", err)
 		}
+		_ = os.Chmod(StatePath(d), 0o700)
 	}
-	_ = os.Chmod(Home(), 0o700)
 	return nil
 }
 

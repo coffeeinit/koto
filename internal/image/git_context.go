@@ -57,37 +57,50 @@ func ParseGitContextSpec(spec string) (GitContextSpec, bool) {
 	}
 
 	var ref, subdir string
-	if left, frag, hasHash := strings.Cut(s, "#"); hasHash {
-		s = left
-		if r, sub, hasColon := strings.Cut(frag, ":"); hasColon {
-			ref, subdir = r, sub
-		} else {
-			ref = frag
-		}
-	} else {
-		// Check for :subdir when there is no #ref.
-		if strings.HasPrefix(s, "git@") {
-			// git@host:owner/repo.git[:subdir]
-			if first := strings.IndexByte(s, ':'); first >= 0 {
-				if second := strings.IndexByte(s[first+1:], ':'); second >= 0 {
-					idx := first + 1 + second
-					subdir = s[idx+1:]
-					s = s[:idx]
-				}
-			}
-		} else if schemeIdx := strings.Index(s, "://"); schemeIdx >= 0 {
-			rest := s[schemeIdx+3:]
-			if slashIdx := strings.IndexByte(rest, '/'); slashIdx >= 0 {
-				afterHost := rest[slashIdx:]
-				if colonIdx := strings.IndexByte(afterHost, ':'); colonIdx >= 0 {
-					absColon := schemeIdx + 3 + slashIdx + colonIdx
-					subdir = s[absColon+1:]
-					s = s[:absColon]
-				}
+	// github.com/owner/repo@ref[#subdir] form.
+	if !strings.HasPrefix(s, "git@") {
+		base, frag, hasFrag := strings.Cut(s, "#")
+		if at := strings.LastIndex(base, "@"); at > strings.LastIndex(base, "/") && at > 0 {
+			ref = base[at+1:]
+			s = base[:at]
+			if hasFrag {
+				subdir = strings.Trim(frag, "/")
 			}
 		}
 	}
+	if ref == "" {
+		if left, frag, hasHash := strings.Cut(s, "#"); hasHash {
+			s = left
+			if r, sub, hasColon := strings.Cut(frag, ":"); hasColon {
+				ref, subdir = r, sub
+			} else {
+				ref = frag
+			}
+		} else {
+			// Check for :subdir when there is no #ref.
+			if strings.HasPrefix(s, "git@") {
+				// git@host:owner/repo.git[:subdir]
+				if first := strings.IndexByte(s, ':'); first >= 0 {
+					if second := strings.IndexByte(s[first+1:], ':'); second >= 0 {
+						idx := first + 1 + second
+						subdir = s[idx+1:]
+						s = s[:idx]
+					}
+				}
+			} else if schemeIdx := strings.Index(s, "://"); schemeIdx >= 0 {
+				rest := s[schemeIdx+3:]
+				if slashIdx := strings.IndexByte(rest, '/'); slashIdx >= 0 {
+					afterHost := rest[slashIdx:]
+					if colonIdx := strings.IndexByte(afterHost, ':'); colonIdx >= 0 {
+						absColon := schemeIdx + 3 + slashIdx + colonIdx
+						subdir = s[absColon+1:]
+						s = s[:absColon]
+					}
+				}
+			}
+		}
 
+	}
 	subdir = strings.Trim(strings.TrimSpace(subdir), "/")
 	repoClean := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(s), "/"), ".git")
 	base := filepath.Base(repoClean)
@@ -106,6 +119,10 @@ func ParseGitContextSpec(spec string) (GitContextSpec, bool) {
 // ResolveGitContext shallow-clones a Git/GitHub repository context into KOTO_HOME/tmp
 // and returns the resolved context directory, derived default image name, and a cleanup function.
 func ResolveGitContext(spec string) (localDir string, defaultName string, cleanup func(), isGit bool, err error) {
+	return resolveGitContext(spec, humanReporter("build"))
+}
+
+func resolveGitContext(spec string, rep *progressReporter) (localDir string, defaultName string, cleanup func(), isGit bool, err error) {
 	parsed, ok := ParseGitContextSpec(spec)
 	if !ok {
 		return spec, "", func() {}, false, nil
@@ -123,7 +140,7 @@ func ResolveGitContext(spec string) (localDir string, defaultName string, cleanu
 	cloneDir := state.StatePath("tmp", "gitctx-"+util.RandSuffix(8))
 	cleanupFn := func() { _ = os.RemoveAll(cloneDir) }
 
-	util.Outf("fetching git context %s ...", parsed.RepoURL)
+	rep.stage("git-context", "progress", "fetching git context "+redactGitURL(parsed.RepoURL)+" ...")
 	args := []string{"clone", "--depth", "1"}
 	if parsed.Ref != "" {
 		args = append(args, "--branch", parsed.Ref)
@@ -146,13 +163,13 @@ func ResolveGitContext(spec string) (localDir string, defaultName string, cleanu
 						}
 					} else {
 						cleanupFn()
-						return "", "", func() {}, true, errs.Fail(errs.ExitBuild, "git fetch %s#%s: %v\n%s", parsed.RepoURL, parsed.Ref, ferr, strings.TrimSpace(string(fout)))
+						return "", "", func() {}, true, errs.Fail(errs.ExitBuild, "git fetch %s#%s: %v\n%s", redactGitURL(parsed.RepoURL), parsed.Ref, ferr, strings.TrimSpace(string(fout)))
 					}
 				}
 			}
 		}
 		cleanupFn()
-		return "", "", func() {}, true, errs.Fail(errs.ExitBuild, "git clone %s: %v\n%s", parsed.RepoURL, cerr, strings.TrimSpace(string(out)))
+		return "", "", func() {}, true, errs.Fail(errs.ExitBuild, "git clone %s: %v\n%s", redactGitURL(parsed.RepoURL), cerr, strings.TrimSpace(string(out)))
 	}
 
 cloned:
@@ -165,8 +182,23 @@ cloned:
 		}
 		if !util.FileExists(targetDir) {
 			cleanupFn()
-			return "", "", func() {}, true, errs.Fail(errs.ExitNotFound, "subdir %q not found in %s", parsed.Subdir, parsed.RepoURL)
+			return "", "", func() {}, true, errs.Fail(errs.ExitNotFound, "subdir %q not found in %s", parsed.Subdir, redactGitURL(parsed.RepoURL))
 		}
 	}
 	return targetDir, parsed.DefaultName, cleanupFn, true, nil
+}
+
+// redactGitURL strips any userinfo (credentials) from a git URL so
+// clone logs/errors never leak tokens. Credentials are never stored:
+// the clone is shallow, in KOTO_HOME/tmp, and removed after build.
+func redactGitURL(u string) string {
+	if i := strings.Index(u, "://"); i >= 0 {
+		rest := u[i+3:]
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			if slash := strings.Index(rest, "/"); slash < 0 || at < slash {
+				return u[:i+3] + "***@" + rest[at+1:]
+			}
+		}
+	}
+	return u
 }

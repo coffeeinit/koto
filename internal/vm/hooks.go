@@ -110,12 +110,12 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 		return err
 	}
 	if v.State == "running" || v.State == "paused" {
-    return errs.Fail(
-        errs.ExitFailed,
-        "stop vm %s before attaching volume %s",
-        v.Name,
-        volName,
-    )
+		return errs.Fail(
+			errs.ExitFailed,
+			"stop vm %s before attaching volume %s",
+			v.Name,
+			volName,
+		)
 	}
 	for _, m := range v.Mounts {
 		if m.Volume == volName {
@@ -178,3 +178,6 @@ func VolumeDetach(volName, vmName string) error {
 
 // Keep the cli import used when the helpers above are trimmed.
 var _ = cli.NewFlags
+
+// GrowFSHook is wired in wire.go to the guest agent grow-fs operation.
+var GrowFSHook func(v *KotoVM, drive string) error

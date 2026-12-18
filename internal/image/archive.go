@@ -3,6 +3,7 @@ package image
 import (
 	"archive/tar"
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,17 +72,21 @@ func ExportImageArchive(img *Image, output string) error {
 	return nil
 }
 
-// SaveCmd implements koto save IMAGE [-o FILE].
+// SaveCmd implements koto save IMAGE [-o FILE] [--format koto|oci].
+// Default koto format round-trips the exact microVM rootfs; oci writes a
+// standard OCI image layout tar any OCI tool (Docker, skopeo, GHCR
+// uploaders) can load.
 func SaveCmd(rest []string) error {
-	var output string
+	var output, format string
 	fs := newFlagsFor()
 	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, "usage: koto save IMAGE [-o FILE]")
+	fs.Str("format", &format)
+	args, err := fs.Parse(rest, cli.UsageSave)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto save IMAGE [-o FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSave)
 	}
 	img, err := ResolveImage(args[0])
 	if err != nil {
@@ -90,13 +95,27 @@ func SaveCmd(rest []string) error {
 	if output == "" {
 		output = img.Name + "-" + img.Tag + ".tar"
 	}
-	return ExportImageArchive(img, output)
+	switch strings.ToLower(format) {
+	case "", "koto":
+		return ExportImageArchive(img, output)
+	case "oci":
+		return ExportOCILayoutTar(img, output)
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid --format %q (koto or oci)", format)
+	}
 }
 
-// LoadCmd implements koto load FILE.
+// LoadCmd implements koto load FILE. Auto-detects the archive form:
+// koto save tar (image.json), standard OCI layout tar (oci-layout +
+// index.json, e.g. `koto save --format oci`) and Docker save tar
+// (manifest.json) — the latter two go through the convert path, which
+// repacks the rootfs and reinstalls /koto-init.
 func LoadCmd(rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto load FILE")
+		return errs.Fail(errs.ExitUsage, cli.UsageLoad)
+	}
+	if kind := sniffArchiveKind(rest[0]); kind == "oci" || kind == "docker" {
+		return convertSingleSource(rest[0], nil, nil, convertOptions{})
 	}
 
 	f, err := os.Open(rest[0])

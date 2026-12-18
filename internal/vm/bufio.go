@@ -26,16 +26,28 @@ func parseVsockPort(s string) (int, error) {
 	return port, nil
 }
 
-// parsePortID splits HOST or HOST/PROTO. An empty proto means any protocol.
-func parsePortID(id string) (int, string, error) {
-	hostText, proto, hasProto := strings.Cut(id, "/")
-	host, err := strconv.Atoi(hostText)
-	if err != nil || host < 1 || host > 65535 || (hasProto && proto != "tcp" && proto != "udp") {
-		return 0, "", errs.Fail(errs.ExitUsage, "invalid port ID %q (want HOST or HOST/tcp or HOST/udp)", id)
+// parsePortID splits HOST, HOST/PROTO or HOST_IP:HOST[/PROTO]. An empty
+// proto or host IP means "any".
+func parsePortID(id string) (string, int, string, error) {
+	body, proto, hasProto := strings.Cut(id, "/")
+	proto = strings.ToLower(proto)
+	if hasProto && proto != "tcp" && proto != "udp" {
+		return "", 0, "", errs.Fail(errs.ExitUsage, "invalid port ID %q (want HOST, HOST/tcp, HOST/udp or HOST_IP:HOST/tcp)", id)
 	}
 	if !hasProto {
 		proto = ""
 	}
-	return host, proto, nil
+	hostIP, hostText := "", body
+	if ip, rest, ok := strings.Cut(body, ":"); ok {
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.To4() == nil {
+			return "", 0, "", errs.Fail(errs.ExitUsage, "invalid port ID %q (want HOST, HOST/tcp, HOST/udp or HOST_IP:HOST/tcp)", id)
+		}
+		hostIP, hostText = parsed.To4().String(), rest
+	}
+	host, err := strconv.Atoi(hostText)
+	if err != nil || host < 1 || host > 65535 {
+		return "", 0, "", errs.Fail(errs.ExitUsage, "invalid port ID %q (want HOST, HOST/tcp, HOST/udp or HOST_IP:HOST/tcp)", id)
+	}
+	return hostIP, host, proto, nil
 }
-

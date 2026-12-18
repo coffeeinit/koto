@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=koto.schema.json
 # koto.full.yml - every key in the koto.yml format, used once.
-# Desired-state file for `koto apply`. Targets Firecracker 1.19.0-dev.
+# Desired-state file for `koto apply`. Targets Firecracker 1.19.0.
 #
 # Note: read-only / imperative Firecracker resources (GET responses,
 # PUT /actions, PATCH /vm, DELETE /... unplug, PATCH /hotplug/memory resize,
@@ -357,7 +357,7 @@ services:
     labels:
       role: edge
 
-  # --- application API: full 1.19.0-dev coverage (desired state only)
+  # --- application API: full 1.19.0 coverage (desired state only)
   api:
     image: app
     cpu: 2

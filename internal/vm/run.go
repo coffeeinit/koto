@@ -3,9 +3,11 @@ package vm
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/cli"
@@ -46,14 +48,14 @@ type Cmds struct {
 
 // RunCmd implements koto run (start is true) and koto create (start is false).
 func RunCmd(rest []string, start bool, c Cmds) error {
-	var detach, autoRemove, smt, trackDirty, entropy, mmds, useJailer, allowLocalhost bool
+	var detach, autoRemove, smt, trackDirty, entropy, mmds, useJailer, noJailer, allowLocalhost bool
 	var name, hostname, netName, ip, restart, envFile, memoryStr string
 	var user, workdir, entrypointStr, stopSignal, cpuTemplate, cpuConfigPath, hugePages string
 	var balloonStr, memHotplugStr, pullPolicy, ymlFile string
 	var seccompMode, seccompFilter, egress, cgroupMem string
 	var cpus, stopTimeout, pcieHotplugPorts, jailerUID, jailerGID, cgroupCPU int
 	var envs, ports, vols, tmpfsSpecs, labels, kernelArgs []string
-	var dnsList, egressAllow, egressDeny, inboundAllow []string
+	var dnsList, egressAllow, egressDeny, inboundAllow, extraNetworks []string
 
 	fs := cli.NewFlags()
 	fs.Bool("d,detach", &detach)
@@ -69,12 +71,15 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Slice("p,publish", &ports)
 	fs.Slice("v,volume", &vols)
 	fs.Slice("tmpfs", &tmpfsSpecs)
+	var writableOverlay string
+	fs.Str("writable-overlay", &writableOverlay)
 	fs.Str("network,net", &netName)
 	fs.Str("ip", &ip)
+	fs.Slice("extra-network", &extraNetworks)
 	fs.Str("restart", &restart)
 	fs.Slice("label,l", &labels)
 
-	// OCI & Firecracker v1.19.0-dev flags
+	// OCI & Firecracker v1.19.0 flags
 	fs.Str("u,user", &user)
 	fs.Str("w,workdir", &workdir)
 	fs.Str("entrypoint", &entrypointStr)
@@ -90,10 +95,16 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Bool("entropy", &entropy)
 	fs.Bool("mmds", &mmds)
 	fs.Str("balloon", &balloonStr)
+	var balloonStatsInterval int
+	fs.Int("balloon-stats-interval", &balloonStatsInterval)
 	fs.Str("mem-hotplug", &memHotplugStr)
 
 	// Security & Isolation flags (CLI parity when no koto.yml is referenced)
+	// The jailer is on by default for new VMs when a usable jailer binary
+	// is present; --jailer requests it explicitly (fail closed when
+	// unavailable) and --no-jailer opts out.
 	fs.Bool("jailer", &useJailer)
+	fs.Bool("no-jailer", &noJailer)
 	fs.Int("jailer-uid", &jailerUID)
 	fs.Int("jailer-gid", &jailerGID)
 	fs.Int("cgroup-cpu", &cgroupCPU)
@@ -107,8 +118,26 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Bool("allow-localhost", &allowLocalhost)
 	fs.Slice("dns", &dnsList)
 
-	fs.Plan("disk-size,net-rx-limit,net-tx-limit,disk-iops,disk-bw,liveness,readiness,startup,autostart,secret,config,cpuset,cpu-shares,log-max-size,log-keep",
-		"This run flag is specified for v1; configure via koto.yml or vm subcommands.")
+	var liveness, readiness, startup, cpuset, diskSize, logMaxSize string
+	var autostart bool
+	var cpuShares, logKeep int
+	var secretFiles, configFiles []string
+	fs.Str("liveness", &liveness)
+	fs.Str("readiness", &readiness)
+	fs.Str("startup", &startup)
+	fs.Bool("autostart", &autostart)
+	fs.Str("cpuset", &cpuset)
+	fs.Int("cpu-shares", &cpuShares)
+	fs.Str("disk-size", &diskSize)
+	fs.Str("log-max-size", &logMaxSize)
+	fs.Int("log-keep", &logKeep)
+	fs.Slice("secret", &secretFiles)
+	fs.Slice("config", &configFiles)
+	var netRxLimit, netTxLimit, diskBW, diskIOPS string
+	fs.Str("net-rx-limit", &netRxLimit)
+	fs.Str("net-tx-limit", &netTxLimit)
+	fs.Str("disk-bw", &diskBW)
+	fs.Str("disk-iops", &diskIOPS)
 	fs.Plan("spread,require", "Placement across machines is planned after v1 (v2).")
 	fs.StopAtPositional()
 
@@ -120,11 +149,20 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err != nil {
 		return err
 	}
+	// Jailer choice from the CLI alone, captured before koto.yml hydration
+	// fills unset values: jailer-only flags imply an explicit request, and
+	// --jailer=false is an explicit opt-out like --no-jailer.
+	cliJailerImplied := jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" || cpuset != "" || cpuShares > 0
+	cliJailerOff := noJailer || (fs.Seen("jailer") && !useJailer)
 
-	// Optional koto.yml loading so referencing -f koto.yml (or cwd koto.yml) hydrates unset parameters.
+	// Optional koto.yml loading: -f hydrates unset parameters. A cwd
+	// koto.yml is only auto-loaded when NO image argument was given
+	// (project run); otherwise an unrelated recipe in the cwd would
+	// hijack e.g. `koto run nginx:alpine` with its cmd/workdir
+	// (nginx entrypoint + /bin/sh exited 0, nothing listening).
 	var loadedYML *image.KotoYML
 	resolvedYMLPath := ymlFile
-	if resolvedYMLPath == "" {
+	if resolvedYMLPath == "" && len(args) == 0 {
 		for _, cand := range []string{"koto.yml", "koto.yaml"} {
 			if util.FileExists(cand) {
 				resolvedYMLPath = cand
@@ -154,12 +192,13 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 	if imageArg == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto %s [flags] IMAGE [COMMAND...]", map[bool]string{true: "run", false: "create"}[start])
+		return errs.Fail(errs.ExitUsage, cli.UsageRoot8855, map[bool]string{true: "run", false: "create"}[start])
 	}
 
 	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).
 	var ymlKernel string
 	var isolateLocalhostPtr *bool
+	var ymlJailerChoice *bool // nil: koto.yml says nothing about the jailer
 	if loadedYML != nil {
 		prof, ok := loadedYML.ResolveRunProfile(imageArg)
 		if !ok && len(loadedYML.Images) > 0 {
@@ -248,16 +287,21 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			if seccompMode == "" && prof.Seccomp != "" {
 				seccompMode = prof.Seccomp
 			}
-			if !useJailer && prof.Jailer != nil && prof.Jailer.Enabled {
-				useJailer = true
-				if jailerUID == 0 && prof.Jailer.UID > 0 {
-					jailerUID = prof.Jailer.UID
-				}
-				if jailerGID == 0 && prof.Jailer.GID > 0 {
-					jailerGID = prof.Jailer.GID
-				}
-				if cgroupMem == "" && prof.Jailer.CgroupMem != "" {
-					cgroupMem = prof.Jailer.CgroupMem
+			if prof.Jailer != nil {
+				enabled := prof.Jailer.Enabled
+				ymlJailerChoice = &enabled
+				// Inherit jailer parameters only when the jailer may end
+				// up on; a CLI opt-out (--no-jailer) wins over koto.yml.
+				if enabled && !cliJailerOff {
+					if jailerUID == 0 && prof.Jailer.UID > 0 {
+						jailerUID = prof.Jailer.UID
+					}
+					if jailerGID == 0 && prof.Jailer.GID > 0 {
+						jailerGID = prof.Jailer.GID
+					}
+					if cgroupMem == "" && prof.Jailer.CgroupMem != "" {
+						cgroupMem = prof.Jailer.CgroupMem
+					}
 				}
 			}
 			if prof.Kernel != "" {
@@ -267,13 +311,90 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 				userCmd = prof.Command
 			}
 			if len(envs) == 0 && len(prof.Env) > 0 {
-				for ek, ev := range prof.Env {
-					envs = append(envs, ek+"="+ev)
+				keys := make([]string, 0, len(prof.Env))
+				for ek := range prof.Env {
+					keys = append(keys, ek)
+				}
+				sort.Strings(keys)
+				for _, ek := range keys {
+					envs = append(envs, ek+"="+prof.Env[ek])
 				}
 			}
 		}
 	}
 
+	// Pure flag validation first: a usage error must not trigger an image
+	// pull/build (or fail with a misleading image error) on the way.
+	if stopTimeout < 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --stop-timeout %d (must be >= 0)", stopTimeout)
+	}
+	if jailerUID < 0 || jailerGID < 0 || cgroupCPU < 0 {
+		return errs.Fail(errs.ExitUsage, "invalid jailer/cgroup value: --jailer-uid, --jailer-gid and --cgroup-cpu must be >= 0")
+	}
+	if useJailer && noJailer {
+		return errs.Fail(errs.ExitUsage, "--jailer and --no-jailer cannot be combined; pass only one")
+	}
+	if cliJailerOff && cliJailerImplied {
+		return errs.Fail(errs.ExitUsage, "--no-jailer cannot be combined with --jailer-uid, --jailer-gid, --cgroup-cpu, --cgroup-mem, --cpuset or --cpu-shares (they need the jailer)")
+	}
+	// Decide jailer enablement for this new VM: CLI choice wins over
+	// koto.yml, which wins over the default (on when a usable jailer
+	// binary is present, warned fallback when it is not). Resolved here
+	// so an explicit request fails before any image pull/build; the
+	// fallback warning is printed once the VM record exists.
+	jailerChoiceForVM := jailerDefault
+	switch {
+	case cliJailerOff:
+		jailerChoiceForVM = jailerOff
+	case useJailer || cliJailerImplied:
+		jailerChoiceForVM = jailerOn
+	case ymlJailerChoice != nil && *ymlJailerChoice:
+		jailerChoiceForVM = jailerOn
+	case ymlJailerChoice != nil:
+		jailerChoiceForVM = jailerOff
+	}
+	var jailerAvail jailer.Availability
+	if jailerChoiceForVM != jailerOff {
+		jailerAvail = jailer.Probe()
+	}
+	jailerEnabled, jailerWarning, jerr := resolveJailer(jailerChoiceForVM, jailerAvail)
+	if jerr != nil {
+		return jerr
+	}
+	if cpus < 0 || cpus > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
+	}
+	if workdir != "" && !strings.HasPrefix(workdir, "/") {
+		return errs.Fail(errs.ExitUsage, "invalid --workdir %q (must be an absolute guest path)", workdir)
+	}
+	if entrypointStr != "" && len(strings.Fields(entrypointStr)) == 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --entrypoint %q (empty)", entrypointStr)
+	}
+	for _, d := range dnsList {
+		if net.ParseIP(d) == nil {
+			return errs.Fail(errs.ExitUsage, "invalid --dns %q (want an IP address)", d)
+		}
+	}
+	for _, e := range envs {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	for _, p := range ports {
+		if _, err := network.ParsePort(p); err != nil {
+			return err
+		}
+	}
+
+	if writableOverlay != "" {
+		vol, verr := volume.Load(writableOverlay)
+		if verr != nil {
+			return errs.Fail(errs.ExitUsage, "--writable-overlay %q: volume not found (create it first: koto volume create --format ext4 %s)", writableOverlay, writableOverlay)
+		}
+		if vol.EffectiveFormat() != "ext4" || vol.ReadOnly {
+			return errs.Fail(errs.ExitUsage, "--writable-overlay %q must be a writable ext4 volume (format=%s readOnly=%v)", writableOverlay, vol.EffectiveFormat(), vol.ReadOnly)
+		}
+	}
 	img, err := image.EnsureImageForRun(imageArg, ymlFile, pullPolicy)
 	if err != nil {
 		return err
@@ -287,6 +408,10 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		userCmd = userCmd[1:]
 	}
 	command := image.MergeCommand(img, userCmd)
+	storedCmd := userCmd
+	if len(storedCmd) == 0 {
+		storedCmd = img.Config.Cmd
+	}
 	if len(command) == 0 {
 		return errs.Fail(errs.ExitUsage, "no command: the image has no CMD/ENTRYPOINT and no COMMAND was given")
 	}
@@ -312,8 +437,47 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if restart == "" {
 		restart = "no"
 	}
+	for _, f := range append(append([]string{}, secretFiles...), configFiles...) {
+		if _, err := os.Stat(f); err != nil {
+			return errs.Fail(errs.ExitUsage, "--secret/--config file %s: %v", f, err)
+		}
+	}
+	if autostart && restart == "no" {
+		restart = "always"
+	}
 	if restart != "no" && restart != "on-failure" && restart != "always" {
 		return errs.Fail(errs.ExitUsage, "invalid --restart %q (no, on-failure or always)", restart)
+	}
+	rxLimiter, err := bucketSpec{bwFlag: "net-rx-limit", bwSize: netRxLimit}.build()
+	if err != nil {
+		return err
+	}
+	txLimiter, err := bucketSpec{bwFlag: "net-tx-limit", bwSize: netTxLimit}.build()
+	if err != nil {
+		return err
+	}
+	rootLimiter, err := bucketSpec{bwFlag: "disk-bw", bwSize: diskBW, opsFlag: "disk-iops", opsSize: diskIOPS}.build()
+	if err != nil {
+		return err
+	}
+	if diskSize != "" {
+		if n, perr := util.ParseSize(diskSize); perr != nil || n < 16<<20 {
+			return errs.Fail(errs.ExitUsage, "invalid --disk-size %q (want >=16M, e.g. 2G)", diskSize)
+		}
+	}
+	if logMaxSize != "" {
+		if n, perr := util.ParseSize(logMaxSize); perr != nil || n < 4096 {
+			return errs.Fail(errs.ExitUsage, "invalid --log-max-size %q (want >=4k, e.g. 10M)", logMaxSize)
+		}
+	}
+	if logKeep < 0 || logKeep > 100 {
+		return errs.Fail(errs.ExitUsage, "invalid --log-keep %d (0..100)", logKeep)
+	}
+	if cpuShares < 0 || cpuShares > 10000 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpu-shares %d (1..10000)", cpuShares)
+	}
+	if cpuset != "" && !validCPUSet(cpuset) {
+		return errs.Fail(errs.ExitUsage, "invalid --cpuset %q (want e.g. 0,2-3)", cpuset)
 	}
 
 	// Resolve built-in CPU template or custom /cpu-config template (via file or koto.yml cpu_templates)
@@ -388,9 +552,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 
-	// Build Jailer spec if enabled
+	// Build the jailer spec when resolved on (explicitly, via koto.yml,
+	// or by default with a usable jailer binary). The spec is stored on
+	// the new VM record, so later starts honour this decision even if
+	// the host's jailer availability changes.
 	var jailSpec *jailer.Spec
-	if useJailer || jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" {
+	if jailerEnabled {
 		sp := jailer.DefaultSpec()
 		sp.Enabled = true
 		if jailerUID > 0 {
@@ -402,6 +569,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if cgroupCPU > 0 {
 			sp.CPUQuotaUS = cgroupCPU
 		}
+		sp.CPUSet = cpuset
+		sp.CPUWeight = cpuShares
 		if cgroupMem != "" {
 			cgMiB, cerr := util.ParseMemory(cgroupMem)
 			if cerr != nil {
@@ -431,13 +600,13 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			return err
 		}
 	}
-	if cpus < 1 || cpus > 32 {
-		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..32)", cpus)
+	if cpus < 1 || cpus > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
 	}
 	labelMap := map[string]string{}
 	for _, l := range labels {
 		k, v, ok := strings.Cut(l, "=")
-		if !ok {
+		if !ok || k == "" {
 			return errs.Fail(errs.ExitUsage, "invalid --label %q (want K=V)", l)
 		}
 		labelMap[k] = v
@@ -450,10 +619,26 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		env = append(fileEnv, env...)
 	}
+	for _, e := range env {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	if memMiB < 16 {
+		return errs.Fail(errs.ExitUsage, "invalid --memory %dMiB (minimum 16MiB)", memMiB)
+	}
 	var portMaps []network.PortMap
 	for _, p := range ports {
 		pm, err := network.ParsePort(p)
 		if err != nil {
+			return err
+		}
+		for _, prev := range portMaps {
+			if network.PortsConflict(prev, pm) {
+				return errs.Fail(errs.ExitUsage, "published ports %s and %s conflict on the host", prev.String(), pm.String())
+			}
+		}
+		if err := checkPortConflict(pm, "", -1); err != nil {
 			return err
 		}
 		portMaps = append(portMaps, pm)
@@ -464,13 +649,52 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if err != nil {
 			return err
 		}
+		for _, prev := range mounts {
+			if prev.Dest == vmMount.Dest {
+				return errs.Fail(errs.ExitUsage, "duplicate mount destination %q", vmMount.Dest)
+			}
+		}
 		mounts = append(mounts, vmMount)
+	}
+	for _, grp := range []struct {
+		files []string
+		dest  string
+		dir   string
+	}{{secretFiles, "/run/secrets", "secrets"}, {configFiles, "/run/configs", "configs"}} {
+		if len(grp.files) == 0 {
+			continue
+		}
+		stage := filepath.Join(Dir(name), grp.dir)
+		if err := os.MkdirAll(stage, 0o700); err != nil {
+			return errs.Fail(errs.ExitFailed, "stage %s: %v", grp.dest, err)
+		}
+		seen := map[string]bool{}
+		for _, f := range grp.files {
+			base := filepath.Base(f)
+			if seen[base] {
+				return errs.Fail(errs.ExitUsage, "duplicate %s file name %q", grp.dest, base)
+			}
+			seen[base] = true
+			data, rerr := os.ReadFile(f)
+			if rerr != nil {
+				return errs.Fail(errs.ExitUsage, "read %s: %v", f, rerr)
+			}
+			if werr := os.WriteFile(filepath.Join(stage, base), data, 0o600); werr != nil {
+				return errs.Fail(errs.ExitFailed, "stage %s: %v", f, werr)
+			}
+		}
+		mounts = append(mounts, VMMount{HostPath: stage, Dest: grp.dest, RO: true})
 	}
 	var tmpfsMounts []TmpfsMount
 	for _, t := range tmpfsSpecs {
 		tm, err := ParseTmpfs(t)
 		if err != nil {
 			return err
+		}
+		for _, prev := range tmpfsMounts {
+			if prev.Path == tm.Path {
+				return errs.Fail(errs.ExitUsage, "duplicate tmpfs path %q", tm.Path)
+			}
 		}
 		tmpfsMounts = append(tmpfsMounts, tm)
 	}
@@ -481,7 +705,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if err != nil {
 			return err
 		}
-		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true}
+		if targetMiB > memMiB {
+			return errs.Fail(errs.ExitUsage, "invalid --balloon %q (larger than --memory %dMiB)", balloonStr, memMiB)
+		}
+		interval := balloonStatsInterval
+		if interval == 0 {
+			interval = 1 // stats on by default so vm balloon stats works
+		}
+		balloonCfg = &BalloonConfig{TargetMiB: targetMiB, DeflateOnOOM: true, StatsPollingIntervalS: interval}
 	}
 	var hotplugCfg *MemoryHotplugConfig
 	if memHotplugStr != "" {
@@ -519,20 +750,27 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		State: "created", CPUs: cpus, MemoryMiB: memMiB,
 		SMT: smt, CPUTemplate: cpuTemplate, CustomCPUConfig: customCPU, HugePages: hugePages,
 		TrackDirtyPages: trackDirty, PCIeHotplugPorts: pcieHotplugPorts,
-		Env: image.MergeEnv(img.Config.Env, env), Command: command,
+		Env: image.MergeEnv(img.Config.Env, env), Command: storedCmd,
 		Entrypoint: img.Config.Entrypoint, User: user, WorkingDir: workdir,
 		StopSignal: stopSignal, StopTimeout: stopTimeout,
 		BootArgs: strings.Join(kernelArgs, " "),
 		Labels:   labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
-		Balloon: balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
+		WritableOverlay: writableOverlay,
+		Balloon:         balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
 		Jailer: jailSpec, SeccompMode: seccompMode, SeccompFilter: seccompFilter,
 		Network: netName, DNS: dnsList,
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
 		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
 		Restart: restart, AutoRemove: autoRemove,
+		HealthCheck: firstNonEmpty(liveness, readiness, startup),
+		Liveness:    liveness, Readiness: readiness, StartupProbe: startup,
+		Autostart: autostart, CPUSet: cpuset, CPUShares: cpuShares,
+		DiskSize: diskSize, LogMaxSize: logMaxSize, LogKeep: logKeep,
+		RootRateLimiter: rootLimiter, RxRateLimiter: rxLimiter, TxRateLimiter: txLimiter,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
 	var ipLock *os.File
+	var joinNet *network.Network
 
 	if netName != "none" {
 		ipLock, err = lockIPAllocation()
@@ -565,8 +803,22 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			parsedIP := net.ParseIP(ip)
 			_, ipnet, perr := net.ParseCIDR(n.Subnet)
 
-			if perr != nil || parsedIP == nil ||
-				!ipnet.Contains(parsedIP) || ip == n.Gateway {
+			reserved := false
+			if perr == nil && parsedIP != nil && parsedIP.To4() != nil && ipnet.IP.To4() != nil && len(ipnet.Mask) == 4 {
+				ip4 := parsedIP.To4()
+				broadcast := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					broadcast[i] = ipnet.IP.To4()[i] | ^ipnet.Mask[i]
+				}
+				reserved = ip4.Equal(ipnet.IP.To4()) || ip4.Equal(broadcast)
+				for _, r := range n.IPReservations {
+					if r == ip4.String() {
+						reserved = true
+					}
+				}
+			}
+			if perr != nil || parsedIP == nil || parsedIP.To4() == nil ||
+				!ipnet.Contains(parsedIP) || ip == n.Gateway || reserved {
 				return errs.Fail(
 					errs.ExitUsage,
 					"--ip %s is not a free address inside %s (%s)",
@@ -588,10 +840,38 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 
 		v.IP = ip
-		n.Members = util.AppendUnique(n.Members, name)
-
-		if err := network.Save(n); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
+		joinNet = n
+		// Secondary networks get real guest NICs eth1+ (compose multi-NIC).
+		seenExtra := map[string]bool{n.Name: true}
+		for _, extraName := range extraNetworks {
+			if seenExtra[extraName] {
+				return errs.Fail(errs.ExitUsage, "--extra-network %s duplicates the primary or another extra network", extraName)
+			}
+			seenExtra[extraName] = true
+			en, err := network.Load(extraName)
+			if err != nil {
+				return err
+			}
+			used := usedIPs(en.Name)
+			for _, e := range v.ExtraInterfaces {
+				if e.Network == en.Name && e.IP != "" {
+					used = append(used, e.IP)
+				}
+			}
+			eip, err := network.NextFreeIP(en, used)
+			if err != nil {
+				return err
+			}
+			_, ipnet, perr := net.ParseCIDR(en.Subnet)
+			if perr != nil {
+				return errs.Fail(errs.ExitFailed, "network %s has invalid subnet %s", en.Name, en.Subnet)
+			}
+			prefix, _ := ipnet.Mask.Size()
+			idx := len(v.ExtraInterfaces) + 1
+			v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{
+				ID: fmt.Sprintf("eth%d", idx), HostDev: TapNameFor(name, idx),
+				Network: en.Name, IP: eip, Prefix: prefix, MAC: MacFor(fmt.Sprintf("%s-eth%d", name, idx)),
+			})
 		}
 	} else if ip != "" {
 		return errs.Fail(errs.ExitUsage, "--ip needs a network (not none)")
@@ -599,18 +879,41 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err := os.MkdirAll(Dir(name), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	if jailSpec != nil {
-		_ = jailer.SaveSpec(name, *jailSpec)
-	}
+	syncJailerSpec(name, jailSpec)
 	if err := Save(v); err != nil {
+		_ = os.RemoveAll(Dir(name))
+		_ = jailer.RemoveSpec(name)
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	// Record network membership only once the VM record exists, still under
+	// the IP lock; roll the VM back if the network record cannot be saved,
+	// so neither side is left pointing at a VM/network that is not there.
+	if joinNet != nil {
+		joinNet.Members = util.AppendUnique(joinNet.Members, name)
+		if err := network.Save(joinNet); err != nil {
+			_ = os.RemoveAll(Dir(name))
+			_ = jailer.RemoveSpec(name)
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+	}
 
+	for _, e := range v.ExtraInterfaces {
+		if e.Network == "" {
+			continue
+		}
+		if en, err := network.Load(e.Network); err == nil {
+			en.Members = util.AppendUnique(en.Members, name)
+			_ = network.Save(en)
+		}
+	}
 	if ipLock != nil {
 		unlockIPAllocation(ipLock)
 		ipLock = nil
 	}
 
+	if jailerWarning != "" {
+		util.Logf("%s", jailerWarning)
+	}
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {
 		util.Outf("%s", name)
@@ -631,6 +934,11 @@ func usedIPs(netName string) []string {
 	for _, v := range List() {
 		if v.Network == netName && v.IP != "" {
 			out = append(out, v.IP)
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.Network == netName && e.IP != "" {
+				out = append(out, e.IP)
+			}
 		}
 	}
 	return out
@@ -678,6 +986,9 @@ func ParseMount(s string) (VMMount, error) {
 	if !strings.HasPrefix(m.Dest, "/") {
 		return VMMount{}, errs.Fail(errs.ExitUsage, "mount destination %q must be absolute", m.Dest)
 	}
+	if filepath.Clean(m.Dest) != m.Dest {
+		return VMMount{}, errs.Fail(errs.ExitUsage, "mount destination %q must be a clean absolute path", m.Dest)
+	}
 	return m, nil
 }
 
@@ -706,6 +1017,9 @@ func ParseTmpfs(s string) (TmpfsMount, error) {
 				}
 				t.SizeBytes = b
 			case "mode":
+				if len(v) < 3 || len(v) > 4 || strings.Trim(v, "01234567") != "" {
+					return t, errs.Fail(errs.ExitUsage, "invalid tmpfs mode %q (want octal, e.g. 1777)", v)
+				}
 				t.Mode = v
 			default:
 				return t, errs.Fail(errs.ExitUsage, "unknown tmpfs option %q (supported: size, mode)", k)
@@ -723,15 +1037,55 @@ func readEnvFile(path string) ([]string, error) {
 	defer f.Close()
 	var out []string
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if !strings.Contains(line, "=") {
+		line = strings.TrimPrefix(line, "export ")
+		if k, _, ok := strings.Cut(line, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
 			return nil, errs.Fail(errs.ExitUsage, "invalid env line %q (want K=V)", line)
 		}
 		out = append(out, line)
 	}
+	if err := sc.Err(); err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "cannot read --env-file %s: %v", path, err)
+	}
 	return out, nil
+}
+
+// validCPUSet reports whether s is a cpuset list like "0,2-3".
+func validCPUSet(s string) bool {
+	for _, part := range strings.Split(s, ",") {
+		lo, hi, isRange := strings.Cut(part, "-")
+		n, err := parseCPUIndex(lo)
+		if err != nil {
+			return false
+		}
+		if isRange {
+			m, err := parseCPUIndex(hi)
+			if err != nil || m < n {
+				return false
+			}
+		}
+	}
+	return s != ""
+}
+
+func parseCPUIndex(s string) (int, error) {
+	if s == "" {
+		return 0, errs.Fail(errs.ExitUsage, "empty cpu index")
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return 0, errs.Fail(errs.ExitUsage, "bad cpu index %q", s)
+		}
+		n = n*10 + int(c-'0')
+		if n > 4096 {
+			return 0, errs.Fail(errs.ExitUsage, "cpu index too large %q", s)
+		}
+	}
+	return n, nil
 }

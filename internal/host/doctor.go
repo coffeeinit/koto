@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -19,39 +21,95 @@ func homeDir() string { return state.Home() }
 
 // DoctorCmd implements koto doctor. It checks the host and exits with code 4 when a required item is missing.
 func DoctorCmd(rest []string) error {
-	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["doctor"])
+	var asJSON bool
+	var output string
+	fs := cli.NewFlags()
+	fs.Bool("json", &asJSON)
+	fs.Str("o,output", &output)
+	args, err := fs.Parse(rest, cli.UsageByCmd["doctor"])
 	if err != nil {
 		return err
 	}
 	if len(args) > 0 {
 		return errs.Fail(errs.ExitUsage, "doctor takes no arguments")
 	}
+	if output == "json" {
+		asJSON = true
+	} else if output != "" && output != "table" {
+		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
+	}
+	type doctorCheck struct {
+		Name   string `json:"name"`
+		Status string `json:"status"` // ok|warn|fail
+		Detail string `json:"detail,omitempty"`
+	}
+	var checks []doctorCheck
 	failed := false
+	record := func(status, label, detail string) {
+		checks = append(checks, doctorCheck{label, status, strings.TrimSpace(detail)})
+		if asJSON {
+			return
+		}
+		switch status {
+		case "ok":
+			util.Outf("ok    %s%s", label, detail)
+		case "warn":
+			util.Logf("warn  %s%s", label, detail)
+		default:
+			util.Logf("FAIL  %s%s", label, detail)
+		}
+	}
 	check := func(ok bool, label, detail string) {
 		if ok {
-			util.Outf("ok    %s%s", label, detail)
+			record("ok", label, detail)
 		} else {
-			util.Logf("FAIL  %s%s", label, detail)
+			record("fail", label, detail)
 			failed = true
 		}
 	}
 	warn := func(ok bool, label, detail string) {
 		if ok {
-			util.Outf("ok    %s%s", label, detail)
+			record("ok", label, detail)
 		} else {
-			util.Logf("warn  %s%s", label, detail)
+			record("warn", label, detail)
 		}
 	}
-	kvm := false
-	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
+	// KVM: device present, read/write for us, CPU virt flags advertised.
+	if _, err := os.Stat("/dev/kvm"); err != nil {
+		check(false, "/dev/kvm exists", " — not found: enable VT-x/AMD-V in BIOS and load kvm_intel/kvm_amd (modprobe kvm_intel)")
+	} else if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err != nil {
+		check(false, "/dev/kvm read/write", " — "+err.Error()+": run as root or add your user to the kvm group (usermod -aG kvm $USER, then re-login)")
+	} else {
 		f.Close()
-		kvm = true
+		check(true, "/dev/kvm read/write", "")
 	}
-	check(kvm, "/dev/kvm accessible", "")
+	if cpuinfo, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		virt := cpuVirtFlag(string(cpuinfo))
+		warn(virt != "", "CPU virtualisation flags (vmx/svm)", " "+virt)
+	}
+	// State under /var: exists (or creatable) with private perms.
+	if info, err := os.Stat(homeDir()); err == nil {
+		warn(info.IsDir() && info.Mode().Perm() == 0o700, "state dir "+homeDir(), " mode "+info.Mode().String()+" (want drwx------; fix: sudo koto install)")
+	} else {
+		warn(false, "state dir "+homeDir(), " — missing; create it with: sudo koto install")
+	}
 	fcVer := fc.Version()
-	check(fcVer != "", "firecracker", " "+fcVer)
-	_, jailerErr := exec.LookPath("jailer")
-	warn(jailerErr == nil, "jailer (chroot + seccomp + cgroups sandbox)", "")
+	if fcVer == "" {
+		check(false, "firecracker "+fc.TargetVersion, " — not on PATH: install Firecracker v"+fc.TargetVersion+" (docs/INSTALL.md)")
+	} else if !versionMatches(fcVer, fc.TargetVersion) {
+		check(false, "firecracker "+fc.TargetVersion, " — found "+fcVer+": koto v1 targets Firecracker v"+fc.TargetVersion+" exactly; replace the binary (docs/INSTALL.md)")
+	} else {
+		note := " " + fcVer
+		if strings.Contains(fcVer, "-dev") {
+			note += " (-dev build of " + fc.TargetVersion + ", accepted)"
+		}
+		check(true, "firecracker "+fc.TargetVersion, note)
+	}
+	// The jailer is the default for new VMs when usable. Missing or
+	// unusable is a warning, not a failure: creation falls back to
+	// unjailed Firecracker with a warning, and --no-jailer opts out.
+	jStatus, jLabel, jDetail := jailerDoctorCheck(jailer.Probe())
+	record(jStatus, jLabel, jDetail)
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
 	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
 		_, err := exec.LookPath(t)
@@ -65,9 +123,22 @@ func DoctorCmd(rest []string) error {
 		_, err := exec.LookPath(t)
 		warn(err == nil, "tool "+t+" (ext4 volumes)", "")
 	}
+	// Own packer only: no Railpack/BuildKit/Docker builder checks.
 	warn(os.Geteuid() == 0, "running as root (needed to start VMs)", "")
 	_, bridgeErr := util.RunToolOut("ip", "link", "show", errs.DefaultBridge)
 	warn(bridgeErr == nil, "bridge "+errs.DefaultBridge+" (created on first run)", "")
+	if meminfo, err := os.ReadFile("/proc/meminfo"); err == nil {
+		total, free := "", ""
+		for _, line := range strings.Split(string(meminfo), "\n") {
+			if strings.HasPrefix(line, "HugePages_Total:") {
+				total = strings.TrimSpace(strings.TrimPrefix(line, "HugePages_Total:"))
+			}
+			if strings.HasPrefix(line, "HugePages_Free:") {
+				free = strings.TrimSpace(strings.TrimPrefix(line, "HugePages_Free:"))
+			}
+		}
+		warn(total != "" && total != "0", "hugetlb pool (for --huge-pages 2M)", " total="+total+" free="+free+" (size via /proc/sys/vm/nr_hugepages; not needed for None/Transparent)")
+	}
 	fwd, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	warn(strings.TrimSpace(string(fwd)) == "1", "ip_forward enabled", "")
 	var st syscall.Statfs_t
@@ -75,9 +146,54 @@ func DoctorCmd(rest []string) error {
 		free := int64(st.Bavail) * st.Bsize
 		warn(free > 1<<30, "disk space", " "+util.HumanSize(free)+" free in "+homeDir())
 	}
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"ok": !failed, "checks": checks}, "", "  ")
+		fmt.Println(string(b))
+	} else if !failed {
+		fmt.Println("all checks passed")
+	}
 	if failed {
 		return errs.Fail(errs.ExitHost, "host check failed")
 	}
-	fmt.Println("all checks passed")
 	return nil
+}
+
+// jailerDoctorCheck maps a jailer probe to a doctor check. Unavailable
+// or version-mismatched jailer is "warn", never "fail": new VMs fall
+// back to unjailed Firecracker with a warning instead of not booting.
+func jailerDoctorCheck(a jailer.Availability) (status, label, detail string) {
+	label = "jailer (default for new VMs; chroot + seccomp + cgroups sandbox)"
+	if !a.Usable {
+		return "warn", label, " — " + a.Reason +
+			": new VMs will fall back to unjailed Firecracker with a warning; install jailer from the Firecracker v" +
+			fc.TargetVersion + " release, or pass --no-jailer to opt out explicitly"
+	}
+	if !versionMatches(a.Version, fc.TargetVersion) {
+		return "warn", "jailer version", " — found " + a.Version + ", want v" + fc.TargetVersion +
+			" to match firecracker (new VMs still default to the jailer; --no-jailer opts out)"
+	}
+	return "ok", label, " " + a.Path + " (" + a.Version + "; --no-jailer opts out per VM)"
+}
+
+// cpuVirtFlag returns "vmx" or "svm" when /proc/cpuinfo advertises
+// hardware virtualisation, else "" (also on non-x86, where the flag
+// names differ; doctor treats that as a warning, not a failure).
+func cpuVirtFlag(cpuinfo string) string {
+	for _, line := range strings.Split(cpuinfo, "\n") {
+		if !strings.HasPrefix(line, "flags") {
+			continue
+		}
+		for _, f := range strings.Fields(line) {
+			if f == "vmx" || f == "svm" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// versionMatches reports whether a --version line carries the target
+// version (e.g. "Firecracker v1.19.0" matches "1.19.0").
+func versionMatches(line, target string) bool {
+	return strings.Contains(line, "v"+target) || strings.Contains(line, " "+target)
 }

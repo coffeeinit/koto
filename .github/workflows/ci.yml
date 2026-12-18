@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     runs-on: ubuntu-latest
@@ -20,14 +23,22 @@ jobs:
           cache: true
 
       - name: Vet
-        run: go vet ./...
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
 
       - name: Unit & E2E Tests
         run: go test -race -v ./...
 
+      - name: CLI smoke + shell syntax
+        run: |
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto .
+          bash scripts/v1-smoke.sh bin/koto
+          bash -n install.sh scripts/koto-test-all.sh scripts/v1-smoke.sh
+
       - name: Cross-compile static linux/amd64 and linux/arm64
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/koto-${arch}" .
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/koto-init-${arch}" ./guest
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-${arch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-init-${arch}" ./guest
           done

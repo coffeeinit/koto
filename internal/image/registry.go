@@ -36,12 +36,40 @@ func saveRegistries(m map[string]RegistryEntry) error {
 // RegistryGroup implements koto registry <ls|add|inspect|login|logout|rm|search>.
 func RegistryGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry <ls|add|inspect|login|logout|rm|search>")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistry3905)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls", "list":
+		jsonOut := false
+		for _, a := range args {
+			if a == "--json" || a == "-o" || a == "json" {
+				jsonOut = true
+			}
+		}
 		regs := loadRegistries()
+		if jsonOut {
+			type row struct {
+				Name string `json:"name"`
+				URL  string `json:"url"`
+			}
+			var rows []row
+			for k, v := range regs {
+				rows = append(rows, row{k, v.URL})
+			}
+			if len(rows) == 0 {
+				cfg := config.LoadHostConfig()
+				u := cfg.Registry
+				if u == "" {
+					u = DefaultLocalRegistry
+				}
+				rows = []row{{"default", u}}
+			}
+			sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+			data, _ := json.MarshalIndent(rows, "", "  ")
+			util.Outf("%s", data)
+			return nil
+		}
 		if len(regs) > 0 {
 			var names []string
 			for k := range regs {
@@ -56,27 +84,37 @@ func RegistryGroup(rest []string) error {
 		cfg := config.LoadHostConfig()
 		if cfg.Registry != "" {
 			util.Outf("default\t%s", cfg.Registry)
+		} else {
+			util.Outf("default\t%s (koto-registry, docs/REGISTRY.md)", DefaultLocalRegistry)
 		}
 		return nil
 	case "add":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry add NAME URL")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryAdd)
+		}
+		if err := util.ValidName("registry", args[0]); err != nil {
+			return err
+		}
+		if !strings.Contains(args[1], ".") && !strings.Contains(args[1], ":") && !strings.Contains(args[1], "localhost") {
+			return errs.Fail(errs.ExitUsage, "invalid registry URL %q (want host[:port] or https://host)", args[1])
 		}
 		regs := loadRegistries()
+		if _, exists := regs[args[0]]; exists {
+			return errs.Fail(errs.ExitFailed, "registry %q already exists; rm it first to replace", args[0])
+		}
 		regs[args[0]] = RegistryEntry{Name: args[0], URL: args[1]}
 		if err := saveRegistries(regs); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		cfg := config.LoadHostConfig()
-		cfg.Registry = strings.TrimPrefix(strings.TrimPrefix(args[1], "https://"), "http://")
-		if err := config.SaveHostConfig(cfg); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
+		// Adding a named registry must NOT silently become the
+		// default: that broke unqualified docker.io pulls/lookups
+		// (alpine:3.20 resolved to a dead localhost registry).
+		// Default is set only via KOTO_REGISTRY / explicit config.
 		util.Outf("%s", args[0])
 		return nil
 	case "inspect":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry inspect NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryInspect)
 		}
 		regs := loadRegistries()
 		cfg := config.LoadHostConfig()
@@ -84,7 +122,7 @@ func RegistryGroup(rest []string) error {
 		for _, name := range args {
 			if e, ok := regs[name]; ok {
 				objs = append(objs, e)
-			} else if cfg.Registry != "" {
+			} else if name == "default" && cfg.Registry != "" {
 				objs = append(objs, RegistryEntry{Name: name, URL: cfg.Registry})
 			} else {
 				return errs.NotFound("registry", name)
@@ -93,12 +131,12 @@ func RegistryGroup(rest []string) error {
 		return cli.InspectObjects(objs, "")
 	case "login":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistryLoginB197)
 		}
 		return TokenLogin(args)
 	case "logout", "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry %s NAME", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistry, verb)
 		}
 		t := state.LoadTokens()
 		regs := loadRegistries()
@@ -109,16 +147,35 @@ func RegistryGroup(rest []string) error {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		if verb == "rm" {
+			if entry, ok := regs[args[0]]; ok {
+				// Clear a default left pointing at the removed
+				// registry (older versions set it on add).
+				cfg := config.LoadHostConfig()
+				host := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(entry.URL, "https://"), "http://"), "/")
+				if cfg.Registry == host {
+					cfg.Registry = ""
+					_ = config.SaveHostConfig(cfg)
+				}
+			}
 			delete(regs, args[0])
 			_ = saveRegistries(regs)
 		}
 		util.Outf("%s", args[0])
 		return nil
 	case "search":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto registry search TERM")
+		jsonOut := false
+		var term []string
+		for _, a := range args {
+			if a == "--json" {
+				jsonOut = true
+			} else {
+				term = append(term, a)
+			}
 		}
-		return searchCatalog(args[0])
+		if len(term) != 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageRegistrySearch)
+		}
+		return searchCatalog(term[0], jsonOut)
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown registry command %q", verb)
 	}
@@ -133,41 +190,79 @@ func resolveRegistryTokenKey(nameOrHost string, regs map[string]RegistryEntry) s
 	return strings.TrimRight(key, "/")
 }
 
-func searchCatalog(term string) error {
+func searchCatalog(term string, jsonOut bool) error {
 	reg := config.DefaultRegistry()
 	if reg == "" {
-		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add NAME URL or KOTO_REGISTRY before searching")
+		reg = DefaultLocalRegistry
 	}
 	baseURL, _ := registryBaseURL(ImageRef{Registry: reg})
 	hc := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(baseURL, "/")+"/v2/_catalog", nil)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+	var matches []string
+	url := strings.TrimRight(baseURL, "/") + "/v2/_catalog?n=100"
+	for url != "" {
+		next, found, err := catalogPage(hc, url, baseURL, credHostFor(reg), term)
+		if err != nil {
+			return err
+		}
+		matches = append(matches, found...)
+		url = next
 	}
-	credHost := strings.TrimPrefix(strings.TrimPrefix(reg, "https://"), "http://")
+	if jsonOut {
+		if matches == nil {
+			matches = []string{}
+		}
+		data, _ := json.MarshalIndent(matches, "", "  ")
+		util.Outf("%s", data)
+		return nil
+	}
+	for _, r := range matches {
+		util.Outf("%s", r)
+	}
+	return nil
+}
+
+func credHostFor(reg string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(reg, "https://"), "http://")
+}
+
+func catalogPage(hc *http.Client, url, baseURL, credHost, term string) (string, []string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", nil, errs.Fail(errs.ExitFailed, "%v", err)
+	}
 	if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
 		req.SetBasicAuth(u, tok)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return errs.Fail(errs.ExitHost, "registry catalog %s: %v", baseURL, err)
+		return "", nil, errs.Fail(errs.ExitHost, "registry catalog %s: %v", baseURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return errs.Fail(errs.ExitFailed, "registry catalog HTTP %d", resp.StatusCode)
+		return "", nil, errs.Fail(errs.ExitFailed, "registry catalog HTTP %d", resp.StatusCode)
 	}
 	var cat struct {
 		Repositories []string `json:"repositories"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&cat); err != nil {
-		return errs.Fail(errs.ExitFailed, "decode catalog: %v", err)
+		return "", nil, errs.Fail(errs.ExitFailed, "decode catalog: %v", err)
 	}
+	var found []string
 	for _, r := range cat.Repositories {
 		if strings.Contains(strings.ToLower(r), strings.ToLower(term)) {
-			util.Outf("%s", r)
+			found = append(found, r)
 		}
 	}
-	return nil
+	next := ""
+	if link := resp.Header.Get("Link"); link != "" {
+		// </v2/_catalog?n=100&last=x>; rel="next"
+		if i := strings.Index(link, "<"); i >= 0 {
+			if j := strings.Index(link[i:], ">"); j > 0 {
+				next = strings.TrimRight(baseURL, "/") + link[i+1:i+j]
+			}
+		}
+	}
+	return next, found, nil
 }
 
 // TokenLogin reads a registry token from stdin and saves it.
@@ -176,12 +271,12 @@ func TokenLogin(rest []string) error {
 	var username string
 	fs := cli.NewFlags()
 	fs.Str("username,u", &username)
-	args, err := fs.Parse(rest, "usage: koto registry login NAME [--username USER]")
+	args, err := fs.Parse(rest, cli.UsageRegistryLogin)
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistryLoginB197)
 	}
 	tokens := state.LoadTokens()
 	switch args[0] {
@@ -197,7 +292,7 @@ func TokenLogin(rest []string) error {
 		return nil
 	case "rm":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto token rm REGISTRY")
+			return errs.Fail(errs.ExitUsage, cli.UsageTokenRm)
 		}
 		delete(tokens, args[1])
 		if err := state.SaveTokens(tokens); err != nil {
@@ -207,7 +302,7 @@ func TokenLogin(rest []string) error {
 		return nil
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto registry login NAME [--username USER]")
+		return errs.Fail(errs.ExitUsage, cli.UsageRegistryLogin)
 	}
 	registryKey := resolveRegistryTokenKey(args[0], loadRegistries())
 	fmt.Fprint(os.Stderr, "Token: ")

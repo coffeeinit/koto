@@ -50,7 +50,7 @@ func Group(rest []string, h Hooks) error {
 		return mountCmd(verb, args)
 	case "usage":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto volume usage NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageVolumeUsage)
 		}
 		if _, err := Load(args[0]); err != nil {
 			return err
@@ -59,7 +59,7 @@ func Group(rest []string, h Hooks) error {
 		return nil
 	case "cp":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto volume cp SRC DST")
+			return errs.Fail(errs.ExitUsage, cli.UsageVolumeCp)
 		}
 		return CP(args[0], args[1], h)
 	case "prune":
@@ -81,12 +81,12 @@ func createCmd(args []string) error {
 	fs.Str("label", &label)
 	fs.Str("mkfs-opts", &mkfsOpts)
 	fs.Bool("read-only,ro", &readOnly)
-	args, err := fs.Parse(args, "usage: koto volume create [--size 1g] [--format ext4|squashfs|raw] [--seed DIR] [--label LABEL] [--mkfs-opts OPTS] [--read-only] NAME\n")
+	args, err := fs.Parse(args, cli.UsageVolumeCreateC932)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume create [--size 1g] [--format ext4|squashfs|raw] [--seed DIR] NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeCreate)
 	}
 	name := args[0]
 	if err := util.ValidName("volume", name); err != nil {
@@ -219,7 +219,7 @@ func lsCmd(args []string, h Hooks) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto volume ls\n")
+	args, err := fs.Parse(args, cli.UsageVolumeLs)
 	if err != nil {
 		return err
 	}
@@ -252,7 +252,7 @@ func lsCmd(args []string, h Hooks) error {
 
 func inspectCmd(args []string, h Hooks) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume inspect NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeInspect)
 	}
 	var objs []any
 	for _, name := range args {
@@ -288,12 +288,12 @@ func attachCmd(args []string, h Hooks) error {
 	fs := cli.NewFlags()
 	fs.Str("mount", &mount)
 	fs.Bool("read-only,ro", &readOnly)
-	args, err := fs.Parse(args, "usage: koto volume attach NAME VM --mount /PATH [--read-only]\n")
+	args, err := fs.Parse(args, cli.UsageVolumeAttach74F3)
 	if err != nil {
 		return err
 	}
 	if len(args) != 2 || mount == "" || !strings.HasPrefix(mount, "/") {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume attach NAME VM --mount /PATH [--read-only]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeAttach)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -309,12 +309,12 @@ func attachCmd(args []string, h Hooks) error {
 }
 
 func detachCmd(args []string, h Hooks) error {
-	args, err := cli.NewFlags().Parse(args, "usage: koto volume detach NAME VM\n")
+	args, err := cli.NewFlags().Parse(args, cli.UsageVolumeDetach2Bd9)
 	if err != nil {
 		return err
 	}
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume detach NAME VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeDetach)
 	}
 	if h.Detach == nil {
 		return errs.Fail(errs.ExitHost, "volume detach needs the VM package hooks")
@@ -326,12 +326,12 @@ func resizeCmd(args []string, h Hooks) error {
 	var size string
 	fs := cli.NewFlags()
 	fs.Str("size", &size)
-	args, err := fs.Parse(args, "usage: koto volume resize NAME --size SIZE\n")
+	args, err := fs.Parse(args, cli.UsageVolumeResize1A99)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || size == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume resize NAME --size SIZE")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeResize)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -377,12 +377,12 @@ func resizeCmd(args []string, h Hooks) error {
 }
 
 func cloneCmd(args []string, h Hooks) error {
-	args, err := cli.NewFlags().Parse(args, "usage: koto volume clone SOURCE DEST\n")
+	args, err := cli.NewFlags().Parse(args, cli.UsageVolumeClone998F)
 	if err != nil {
 		return err
 	}
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume clone SOURCE DEST")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeClone)
 	}
 	return CloneVolume(args[0], args[1], h)
 }
@@ -425,12 +425,12 @@ func CloneVolume(src, dstName string, h Hooks) error {
 }
 
 func checkCmd(args []string) error {
-	args, err := cli.NewFlags().Parse(args, "usage: koto volume check NAME\n")
+	args, err := cli.NewFlags().Parse(args, cli.UsageVolumeCheckC087)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume check NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeCheck)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -460,12 +460,12 @@ func formatCmd(args []string, h Hooks) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("force,f", &force)
-	args, err := fs.Parse(args, "usage: koto volume format NAME [--force]\n")
+	args, err := fs.Parse(args, cli.UsageVolumeFormat4113)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume format NAME [--force]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeFormat)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -492,29 +492,47 @@ func rmCmd(args []string, h Hooks) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto volume rm [-f] NAME...\n")
+	args, err := fs.Parse(args, cli.UsageVolumeRmE490)
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume rm NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeRm)
 	}
+	// Every volume attempted (volume ls -q | xargs volume rm -f);
+	// first error returned at the end.
+	var firstErr error
+	seen := map[string]bool{}
 	for _, name := range args {
-		if _, err := Load(name); err != nil {
-			return err
+		if seen[name] {
+			continue
 		}
-		if att := AttachedTo(h, name); len(att) > 0 {
-			return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", name, att[0].Name)
+		seen[name] = true
+		if err := rmOneVolume(name, force, h); err != nil {
+			util.Outf("volume rm: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		if err := util.Confirm(force, "remove volume "+name); err != nil {
-			return err
-		}
-		if err := Remove(name); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		state.EmitEvent("volume", name, "rm", "")
-		util.Outf("%s", name)
 	}
+	return firstErr
+}
+
+func rmOneVolume(name string, force bool, h Hooks) error {
+	if _, err := Load(name); err != nil {
+		return err
+	}
+	if att := AttachedTo(h, name); len(att) > 0 {
+		return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", name, att[0].Name)
+	}
+	if err := util.Confirm(force, "remove volume "+name); err != nil {
+		return err
+	}
+	if err := Remove(name); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	state.EmitEvent("volume", name, "rm", "")
+	util.Outf("%s", name)
 	return nil
 }
 
@@ -522,12 +540,12 @@ func backupCmd(args []string, h Hooks) error {
 	var output string
 	fs := cli.NewFlags()
 	fs.Str("o,output", &output)
-	args, err := fs.Parse(args, "usage: koto volume backup NAME [-o FILE]")
+	args, err := fs.Parse(args, cli.UsageVolumeBackup)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume backup NAME [-o FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeBackup)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -562,12 +580,12 @@ func restoreCmd(args []string, h Hooks) error {
 	fs := cli.NewFlags()
 	fs.Str("f,file", &input)
 	fs.Bool("force", &force)
-	args, err := fs.Parse(args, "usage: koto volume restore NAME -f BACKUP.gz [--force]")
+	args, err := fs.Parse(args, cli.UsageVolumeRestore)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || input == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume restore NAME -f BACKUP.gz [--force]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumeRestore)
 	}
 	return RestoreFile(args[0], input, force, h)
 }
@@ -591,12 +609,12 @@ func snapshotCmd(args []string, h Hooks) error {
 		}
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto volume snapshot <create|ls> NAME")
+	return errs.Fail(errs.ExitUsage, cli.UsageVolumeSnapshot)
 }
 
 func mountCmd(verb string, args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume %s NAME", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVolume, verb)
 	}
 	vol, err := Load(args[0])
 	if err != nil {
@@ -633,12 +651,12 @@ func pruneCmd(args []string, h Hooks) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto volume prune [-f]")
+	args, err := fs.Parse(args, cli.UsageVolumePrune)
 	if err != nil {
 		return err
 	}
 	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto volume prune [-f]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVolumePrune)
 	}
 	var unused []*Volume
 	var reclaimed int64

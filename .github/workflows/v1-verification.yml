@@ -1,0 +1,238 @@
+name: Koto test cases (sh + Go)
+
+# Tier 0 (hosted, no KVM): gofmt/vet, unit tests, CLI smoke
+#   (scripts/v1-smoke.sh), shell syntax — amd64 + arm64 matrix.
+# Tier 1 (self-hosted KVM): full shell test cases
+#   (scripts/koto-test-all.sh) on a real /dev/kvm host with
+#   Firecracker/jailer 1.19.0, report uploaded as an artifact.
+#   Runs on manual dispatch, or nightly when the repository variable
+#   KOTO_KVM_CI=true (so it never queues waiting for a runner that
+#   does not exist). Runner labels: self-hosted, linux, kvm, x86_64
+#   (add aarch64 to KOTO_KVM_ARCHES once such a runner exists).
+# See docs/CI.md.
+
+"on":
+  push:
+    branches: [main, "feat/**", "fix/**"]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * *" # nightly 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      run_kvm_e2e:
+        description: "Run Tier 1 KVM shell test cases (scripts/koto-test-all.sh) on a self-hosted runner"
+        type: boolean
+        default: true
+      profile:
+        description: "KVM test profile: full = DB matrix + GitHub builds (tensemi/Laravel/Flask); quick = core only"
+        type: choice
+        options: [full, quick]
+        default: full
+      arch:
+        description: "KVM runner arch"
+        type: choice
+        options: [x86_64, aarch64, all]
+        default: x86_64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: koto-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ---------- Tier 0: hosted, no KVM ----------
+  verify:
+    name: Tier 0 hosted (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt + vet
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+
+      - name: Build CLI and guest init
+        run: |
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto .
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto-init ./guest
+
+      - name: Unit tests (mock api.sock swagger 45/45; host e2e auto-skips without KVM)
+        run: go test ./...
+
+      - name: Unit tests with race detector (amd64)
+        if: matrix.arch == 'amd64'
+        run: go test -race ./...
+
+      - name: Coverage profile (amd64)
+        if: matrix.arch == 'amd64'
+        run: go test -coverprofile=coverage.out ./...
+
+      - name: Upload coverage
+        if: matrix.arch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.run_id }}
+          path: coverage.out
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Shell test cases — CLI smoke (no KVM/root)
+        run: bash scripts/v1-smoke.sh bin/koto
+
+      - name: Shell syntax (install + test-all + smoke + bench)
+        run: bash -n install.sh scripts/koto-test-all.sh scripts/v1-smoke.sh scripts/bench.sh
+
+  # ---------- Tier 1: self-hosted KVM, full sh test cases ----------
+  kvm-matrix:
+    name: Plan KVM matrix
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_kvm_e2e) ||
+      (github.event_name == 'schedule' && vars.KOTO_KVM_CI == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      arches: ${{ steps.plan.outputs.arches }}
+    steps:
+      - id: plan
+        env:
+          INPUT_ARCH: ${{ inputs.arch }}
+          VAR_ARCHES: ${{ vars.KOTO_KVM_ARCHES }}
+        run: |
+          case "${INPUT_ARCH:-}" in
+            x86_64)  arches='["x86_64"]' ;;
+            aarch64) arches='["aarch64"]' ;;
+            all)     arches='["x86_64","aarch64"]' ;;
+            *)
+              # Nightly: repository variable, comma-separated, default x86_64.
+              list="${VAR_ARCHES:-x86_64}"
+              arches="$(printf '%s' "$list" | tr ',' '\n' | sed 's/ //g' | grep -E '^(x86_64|aarch64)$' | jq -R . | jq -sc .)"
+              [ "$arches" != "[]" ] || arches='["x86_64"]'
+              ;;
+          esac
+          echo "KVM arches: $arches"
+          echo "arches=$arches" >> "$GITHUB_OUTPUT"
+
+  kvm-e2e:
+    name: Tier 1 KVM test-all (${{ matrix.arch }})
+    needs: kvm-matrix
+    runs-on: [self-hosted, linux, kvm, "${{ matrix.arch }}"]
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.kvm-matrix.outputs.arches) }}
+    concurrency:
+      group: koto-kvm-${{ matrix.arch }}
+      cancel-in-progress: false
+    env:
+      KOTO_TEST_REPORT: koto-test-report-${{ matrix.arch }}.txt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Host facts (recorded in the report artifact)
+        run: |
+          uname -a
+          id
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          grep -m1 -E 'model name|Model' /proc/cpuinfo || true
+          free -h; df -h /var/lib/koto 2>/dev/null || df -h .
+
+      - name: Build koto + guest init
+        run: make koto-full
+
+      - name: Install (Firecracker/jailer 1.19.0, vmlinux, state layout)
+        run: sudo ./install.sh --yes
+
+      - name: Verify Firecracker + jailer 1.19.0 and doctor
+        run: |
+          firecracker --version | grep -F "v1.19.0"
+          jailer --version | grep -F "v1.19.0"
+          ./bin/koto doctor
+
+      - name: Go host e2e (bridge/nft/Firecracker paths)
+        env:
+          KOTO_E2E_HOST: "1"
+        run: go test -run 'TestEndToEndWorkflow|TestLocalhostIsolation' -v ./...
+
+      - name: Select test profile
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          if [ "${PROFILE:-full}" = "quick" ]; then
+            {
+              echo "KOTO_TEST_DB=0"
+              echo "KOTO_TEST_GITHUB=0"
+              echo "KOTO_TEST_LARAVEL=0"
+              echo "KOTO_TEST_FLASK=0"
+            } >> "$GITHUB_ENV"
+            echo "profile=quick (core workflow only)"
+          else
+            {
+              echo "KOTO_TEST_DB=1"
+              echo "KOTO_TEST_GITHUB=1"
+              echo "KOTO_TEST_LARAVEL=1"
+              echo "KOTO_TEST_FLASK=1"
+            } >> "$GITHUB_ENV"
+            echo "profile=full (DB matrix + GitHub builds)"
+          fi
+
+      - name: Shell test cases — scripts/koto-test-all.sh (strict PASS/FAIL)
+        run: ./scripts/koto-test-all.sh ./bin/koto
+
+      - name: Collect diagnostics (no state dirs, no credentials)
+        if: always()
+        run: |
+          mkdir -p ci-diagnostics
+          { uname -a; id; firecracker --version; jailer --version; } > ci-diagnostics/host.txt 2>&1 || true
+          ./bin/koto doctor > ci-diagnostics/doctor.txt 2>&1 || true
+          ./bin/koto node metrics --json > ci-diagnostics/node-metrics.json 2>&1 || true
+          ./bin/koto ps -a > ci-diagnostics/ps.txt 2>&1 || true
+          ./bin/koto images > ci-diagnostics/images.txt 2>&1 || true
+          sudo nft list ruleset > ci-diagnostics/nft-ruleset.txt 2>&1 || true
+          grep -E '^PASS=|^FAILED TESTS' "$KOTO_TEST_REPORT" > ci-diagnostics/summary.txt 2>&1 || true
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "## Koto Tier 1 KVM test-all (${{ matrix.arch }})"
+            echo ""
+            echo '```'
+            grep -E '^PASS=|^FAILED TESTS' "$KOTO_TEST_REPORT" || echo "no summary (script did not finish)"
+            echo '```'
+            echo ""
+            echo "Full report: artifact \`koto-test-report-${{ matrix.arch }}-${{ github.run_id }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test report + diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: koto-test-report-${{ matrix.arch }}-${{ github.run_id }}
+          path: |
+            ${{ env.KOTO_TEST_REPORT }}
+            ci-diagnostics/
+          retention-days: 14
+          if-no-files-found: warn

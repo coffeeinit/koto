@@ -1,9 +1,10 @@
-// Command koto is the Docker-style CLI for Firecracker v1.19.0-dev microVMs.
+// Command koto is the Docker-style CLI for Firecracker v1.19.0 microVMs.
 // When invoked as /koto-init (or as guest PID 1 inside the microVM), it boots
 // the embedded vsock guest agent and workload reaper directly.
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +19,7 @@ import (
 
 // Version and BuildTime are set with -ldflags by the Makefile / release workflow.
 var (
-	Version   = "1.0.0"
+	Version   = "1.0.0-beta"
 	BuildTime = "unknown"
 )
 
@@ -40,11 +41,23 @@ func main() {
 	}
 	var ee errs.ExitError
 	if errors.As(err, &ee) {
-		if ee.Msg != "" {
-			util.Logf("%s", ee.Msg)
-		}
+		reportError(ee.Code, ee.Msg)
 		os.Exit(ee.Code)
 	}
-	util.Logf("%v", err)
+	reportError(errs.ExitFailed, err.Error())
 	os.Exit(errs.ExitFailed)
+}
+
+// reportError prints a human error, or structured JSON on stderr when
+// KOTO_JSON_ERRORS=1 (for UI/backend callers): {"error":"...","code":N}.
+func reportError(code int, msg string) {
+	if msg == "" {
+		return
+	}
+	if os.Getenv("KOTO_JSON_ERRORS") == "1" {
+		b, _ := json.Marshal(map[string]any{"error": msg, "code": code})
+		fmt.Fprintln(os.Stderr, string(b))
+		return
+	}
+	util.Logf("%s", msg)
 }

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -29,5 +30,42 @@ func TestSeccompProfilesAndBuildArgs(t *testing.T) {
 	}
 	if err := Group([]string{"profile", "validate", filepath.Join(vmDir, "basic.json")}, Hooks{}); err != nil {
 		t.Fatalf("profile validate: %v", err)
+	}
+}
+
+// Firecracker's --level is its logger level, never a seccomp level: JSON
+// filters (basic profile, custom .json) must fail with guidance instead of
+// emitting an invalid --level 1/2 or silently running a different filter.
+func TestBuildSeccompArgsJSONFilterRejected(t *testing.T) {
+	vmDir := t.TempDir()
+	if _, _, err := BuildSeccompArgs(vmDir, "basic", ""); err == nil {
+		t.Fatal("basic JSON profile must not produce Firecracker args")
+	}
+	jsonFilter := filepath.Join(vmDir, "custom.json")
+	if err := os.WriteFile(jsonFilter, []byte(
+		`{"vmm":{"default_action":"Trap","filter_action":"Allow","filter":[]},`+
+			`"api":{"default_action":"Trap","filter_action":"Allow","filter":[]},`+
+			`"vcpu":{"default_action":"Trap","filter_action":"Allow","filter":[]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BuildSeccompArgs(vmDir, "", jsonFilter); err == nil {
+		t.Fatal("custom JSON filter must not produce Firecracker args")
+	}
+	// A compiled BPF filter is passed through verbatim.
+	bpf := filepath.Join(vmDir, "custom.bpf")
+	if err := os.WriteFile(bpf, []byte{0x1, 0x2}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := BuildSeccompArgs(vmDir, "", bpf)
+	if err != nil || len(args) != 2 || args[0] != "--seccomp-filter" || args[1] != bpf {
+		t.Fatalf("bpf args: %v err=%v", args, err)
+	}
+	for _, mode := range []string{"advanced", "off", "basic"} {
+		args, _, _ := BuildSeccompArgs(vmDir, mode, "")
+		for _, a := range args {
+			if a == "--level" {
+				t.Fatalf("mode %s emitted --level (logger flag): %v", mode, args)
+			}
+		}
 	}
 }

@@ -32,11 +32,11 @@ func Group(rest []string, h Hooks) error {
 		return export(args, h)
 	case "import":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto snapshot import FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSnapshotImport)
 		}
 		return importArchive(args[0], h)
 	case "prune":
-		return prune(h)
+		return prune(args, h)
 	case "ls":
 		return ls(args, h)
 	case "restore":
@@ -57,12 +57,12 @@ func create(args []string, h Hooks) error {
 	fs.Str("label,name", &label)
 	fs.Bool("diff", &diff)
 	fs.Bool("sync-files", &syncFiles)
-	args, err := fs.Parse(args, "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotCreate79Be)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotCreate)
 	}
 	v, err := loadVM(h, args[0])
 	if err != nil {
@@ -70,6 +70,9 @@ func create(args []string, h Hooks) error {
 	}
 	if v.State != "running" {
 		return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
+	}
+	if v.Passthrough > 0 {
+		return errs.Fail(errs.ExitFailed, "vm %s has %d device-passthrough device(s) attached; Firecracker cannot snapshot it — detach first (koto vm device-passthrough rm)", v.Name, v.Passthrough)
 	}
 	if label == "" {
 		label = "snap-" + time.Now().UTC().Format("20060102-150405")
@@ -96,7 +99,7 @@ func create(args []string, h Hooks) error {
 		SnapshotType:      snapType,
 		SnapshotPath:      filepath.Join(snap, "vmstate"),
 		MemFilePath:       filepath.Join(snap, "mem"),
-		SyncSnapshotFiles: syncFiles,
+		SyncSnapshotFiles: &syncFiles,
 	})
 	resumeErr := client.SetState("Resumed")
 	if err != nil {
@@ -106,7 +109,7 @@ func create(args []string, h Hooks) error {
 	if resumeErr != nil {
 		return resumeErr
 	}
-	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap)}
+	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
 	if err := util.WriteJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -117,7 +120,7 @@ func create(args []string, h Hooks) error {
 
 func inspect(args []string, h Hooks) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot inspect ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotInspect)
 	}
 	for _, vmName := range h.names() {
 		for _, m := range listFor(vmName) {
@@ -133,7 +136,7 @@ func ls(args []string, h Hooks) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto snapshot ls [NAME]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotLs)
 	if err != nil {
 		return err
 	}
@@ -182,21 +185,17 @@ func restore(args []string, h Hooks) error {
 	fs.Slice("network-override", &netOverrides)
 	fs.Str("vsock-override", &vsockOverride)
 
-	args, err := fs.Parse(args, "usage: koto snapshot restore NAME --label L [--mem-backend File|Uffd|SharedMemfd] [--clock-realtime] [--huge-pages Snapshot|None|Transparent|2M] [--track-dirty-pages] [--drive-override ID=PATH] [--pmem-override ID=PATH] [--network-override ID=DEV] [--vsock-override UDS]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotRestore3492)
 	if err != nil {
 		return err
 	}
+	if len(args) == 1 && label == "" {
+		if vmName, snapLabel, ok := strings.Cut(args[0], "/"); ok && vmName != "" && snapLabel != "" {
+			args[0], label = vmName, snapLabel
+		}
+	}
 	if len(args) != 1 || label == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot restore NAME --label L")
-	}
-	if memBackend == "" {
-		memBackend = "File"
-	}
-	if memBackend != "File" && memBackend != "Uffd" && memBackend != "SharedMemfd" {
-		return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (File, Uffd or SharedMemfd)", memBackend)
-	}
-	if hugePages != "" && hugePages != "Snapshot" && !fc.IsValidHugePages(hugePages) {
-		return errs.Fail(errs.ExitUsage, "invalid --huge-pages %q (Snapshot, None, Transparent or 2M)", hugePages)
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRestore)
 	}
 
 	v, err := loadVM(h, args[0])
@@ -206,9 +205,24 @@ func restore(args []string, h Hooks) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before restoring a snapshot", v.Name)
 	}
-	snap := snapDir(v.Name, label)
-	if !util.FileExists(filepath.Join(snap, "vmstate")) {
-		return errs.NotFound("snapshot", v.Name+"/"+label)
+	// Pre-validate everything (flags, snapshot files/metadata, overrides)
+	// before any side effect: root check, host network setup, the
+	// restore-opts file, or the supervisor.
+	params, err := validateRestore(v, label, restoreOptions{
+		memBackend:    memBackend,
+		memPath:       memPath,
+		hugePages:     hugePages,
+		vsockOverride: vsockOverride,
+		resume:        resume,
+		clockRealtime: clockRealtime,
+		trackDirty:    trackDirty,
+		enableDiff:    enableDiff,
+		driveSpecs:    driveOverrides,
+		pmemSpecs:     pmemOverrides,
+		netSpecs:      netOverrides,
+	})
+	if err != nil {
+		return err
 	}
 	if err := util.RequireRoot("snapshot restore"); err != nil {
 		return err
@@ -217,47 +231,6 @@ func restore(args []string, h Hooks) error {
 		if err := h.PrepareRestore(v.Name); err != nil {
 			return err
 		}
-	}
-
-	backendPath := filepath.Join(snap, "mem")
-	if memPath != "" {
-		backendPath = memPath
-	}
-	params := fc.SnapshotLoadParams{
-		SnapshotPath: filepath.Join(snap, "vmstate"),
-		MemBackend: &fc.MemBackend{
-			BackendType: memBackend,
-			BackendPath: backendPath,
-		},
-		EnableDiffSnapshots: enableDiff,
-		TrackDirtyPages:     trackDirty,
-		ResumeVM:            resume,
-		ClockRealtime:       clockRealtime,
-		HugePages:           hugePages,
-	}
-	for _, spec := range driveOverrides {
-		id, p, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || p == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --drive-override %q (want ID=PATH)", spec)
-		}
-		params.DriveOverrides = append(params.DriveOverrides, fc.DriveOverride{DriveID: id, PathOnHost: p})
-	}
-	for _, spec := range pmemOverrides {
-		id, p, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || p == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --pmem-override %q (want ID=PATH)", spec)
-		}
-		params.PmemOverrides = append(params.PmemOverrides, fc.PmemOverride{ID: id, PathOnHost: p})
-	}
-	for _, spec := range netOverrides {
-		id, dev, ok := strings.Cut(spec, "=")
-		if !ok || id == "" || dev == "" {
-			return errs.Fail(errs.ExitUsage, "invalid --network-override %q (want ID=HOSTDEV)", spec)
-		}
-		params.NetworkOverrides = append(params.NetworkOverrides, fc.NetworkOverride{IfaceID: id, HostDevName: dev})
-	}
-	if vsockOverride != "" {
-		params.VsockOverride = &fc.VsockOverride{UDSPath: vsockOverride}
 	}
 	if err := util.WriteJSON(restoreOptsPath(v.Name), &params); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -275,7 +248,7 @@ func restore(args []string, h Hooks) error {
 		return errs.Fail(errs.ExitHost, "cannot start supervisor: %v", err)
 	}
 	go func() { _ = cmd.Wait() }()
-	state.EmitEvent("snapshot", v.Name+"/"+label, "restore", memBackend)
+	state.EmitEvent("snapshot", v.Name+"/"+label, "restore", params.MemBackend.BackendType)
 	util.Outf("%s", v.Name)
 	return nil
 }
@@ -286,12 +259,12 @@ func removeSnap(args []string) error {
 	fs := cli.NewFlags()
 	fs.Str("label,name", &label)
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto snapshot rm NAME --label L [-f]\n")
+	args, err := fs.Parse(args, cli.UsageSnapshotRm)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || label == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot rm NAME --label L")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRm5E9D)
 	}
 	snap := snapDir(args[0], label)
 	if !util.FileExists(snap) {
@@ -308,17 +281,49 @@ func removeSnap(args []string) error {
 	return nil
 }
 
-func prune(h Hooks) error {
+func prune(args []string, h Hooks) error {
+	force := false
+	var filter string
+	for _, a := range args {
+		switch a {
+		case "-f", "--force":
+			force = true
+		default:
+			if filter != "" {
+				return errs.Fail(errs.ExitUsage, cli.UsageSnapshotPrune)
+			}
+			filter = a
+		}
+	}
+	if !force {
+		return errs.Fail(errs.ExitUsage, "snapshot prune deletes snapshots permanently; pass -f to confirm (optionally: koto snapshot prune -f VM)")
+	}
 	count := 0
+	var freed int64
 	for _, vmName := range h.names() {
+		if filter != "" && vmName != filter {
+			continue
+		}
 		dir := filepath.Join(vmDir(vmName), "snapshots")
-		entries, _ := os.ReadDir(dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
-			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			p := filepath.Join(dir, e.Name())
+			_ = filepath.Walk(p, func(_ string, info os.FileInfo, err error) error {
+				if err == nil && !info.IsDir() {
+					freed += info.Size()
+				}
+				return nil
+			})
+			if err := os.RemoveAll(p); err != nil {
+				return errs.Fail(errs.ExitFailed, "prune %s: %v", p, err)
+			}
 			count++
 		}
 	}
-	util.Outf("removed %d snapshots", count)
+	util.Outf("removed %d snapshots (%s reclaimed)", count, util.HumanSize(freed))
 	return nil
 }
 

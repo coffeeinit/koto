@@ -40,10 +40,11 @@ func RemoveInRootfs(root string, remove, keep []string) {
 // EnsureGuestDirs creates the folders that the guest needs at boot without
 // overwriting user symlinks like /init -> /sbin/tini.
 func EnsureGuestDirs(root string) {
-	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root", "workspace"} {
+	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root", "workspace", "var/log", "var/tmp"} {
 		_ = os.MkdirAll(filepath.Join(root, d), 0o755)
 	}
 	_ = os.Chmod(filepath.Join(root, "tmp"), 0o1777)
+	_ = os.Chmod(filepath.Join(root, "var/tmp"), 0o1777)
 }
 
 // PackRootfs installs /koto-init and packs the read-only squashfs (zstd).
@@ -52,18 +53,34 @@ func PackRootfs(rootDir, outFile string) (string, int64, error) {
 	return PackRootfsWithComp(rootDir, outFile, "zstd")
 }
 
-func installGuestInit(rootDir string) error {
-	src := os.Getenv("KOTO_INIT_BIN")
-	if src == "" {
-		cand := filepath.Join(filepath.Dir(util.SelfPath()), "koto-init")
-		if util.FileExists(cand) {
-			src = cand
-		} else if util.FileExists("/usr/local/bin/koto-init") {
-			src = "/usr/local/bin/koto-init"
-		} else {
-			src = util.SelfPath()
-		}
+// guestInitSource resolves the /koto-init binary baked into images.
+func guestInitSource() string {
+	if src := os.Getenv("KOTO_INIT_BIN"); src != "" {
+		return src
 	}
+	cand := filepath.Join(filepath.Dir(util.SelfPath()), "koto-init")
+	if util.FileExists(cand) {
+		return cand
+	}
+	if util.FileExists("/usr/local/bin/koto-init") {
+		return "/usr/local/bin/koto-init"
+	}
+	return util.SelfPath()
+}
+
+// guestInitDigest is the sha256 of the current /koto-init; a pulled
+// image stamped with a different digest was packed by an older koto
+// and is re-packed on pull so guests get the current init.
+func guestInitDigest() string {
+	d, err := util.SHA256File(guestInitSource())
+	if err != nil {
+		return ""
+	}
+	return d
+}
+
+func installGuestInit(rootDir string) error {
+	src := guestInitSource()
 	if err := util.CopyFile(src, filepath.Join(rootDir, "koto-init"), 0o755); err != nil {
 		return errs.Fail(errs.ExitBuild, "install /koto-init: %v", err)
 	}
@@ -84,7 +101,8 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
 	}
-	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet")
+	// -mkfs-time 0: reproducible image timestamp; file mtimes/owners preserved.
+	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet", "-mkfs-time", "0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "mksquashfs: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -99,7 +117,11 @@ func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error)
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return "", 0, err
 	}
-	neededMiB := int(util.DirSize(rootDir)>>20) + 64
+	// Headroom: databases init inside the root (postgres initdb,
+	// mariadb-install-db) need far more than a few MiB; 64MiB made
+	// ext4-inside DBs die with "No space left on device". Sparse
+	// per-VM clones keep the apparent size cheap on disk.
+	neededMiB := int(util.DirSize(rootDir)>>20) + 1024
 	if sizeMiB > neededMiB {
 		neededMiB = sizeMiB
 	}

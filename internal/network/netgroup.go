@@ -9,13 +9,13 @@ import (
 // GroupCmd implements koto network group create|ls|inspect|attach|detach|rm.
 func GroupCmd(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network group <create|ls|inspect|attach|detach|rm>")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroupAb0F)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls", "list":
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network group ls")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroupLs)
 		}
 		var rows []map[string]any
 		for _, g := range ListGroups() {
@@ -26,12 +26,12 @@ func GroupCmd(rest []string, h Hooks) error {
 		var vms []string
 		fs := cli.NewFlags()
 		fs.Slice("vms", &vms)
-		args, err := fs.Parse(args, "usage: koto network group create NAME [--vms VM,...]")
+		args, err := fs.Parse(args, cli.UsageNetworkGroupCreate)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network group create NAME [--vms VM,...]")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroupCreate)
 		}
 		if err := util.ValidName("network group", args[0]); err != nil {
 			return err
@@ -62,7 +62,7 @@ func GroupCmd(rest []string, h Hooks) error {
 		return nil
 	case "inspect":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network group inspect NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroupInspect)
 		}
 		g, err := LoadGroup(args[0])
 		if err != nil {
@@ -71,7 +71,7 @@ func GroupCmd(rest []string, h Hooks) error {
 		return cli.InspectObjects([]any{g}, "")
 	case "attach", "detach":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network group %s NAME VM", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroup, verb)
 		}
 		g, err := LoadGroup(args[0])
 		if err != nil {
@@ -104,7 +104,7 @@ func GroupCmd(rest []string, h Hooks) error {
 		return nil
 	case "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto network group rm NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageNetworkGroupRm)
 		}
 		if _, err := LoadGroup(args[0]); err != nil {
 			return err

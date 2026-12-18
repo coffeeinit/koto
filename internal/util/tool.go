@@ -1,6 +1,7 @@
 package util
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -66,6 +67,25 @@ func PidAlive(pid int) bool {
 		return false
 	}
 	return syscall.Kill(pid, 0) == nil
+}
+
+// PidMatches reports whether pid is alive and its /proc cmdline contains
+// every needle — guards against PID reuse after a supervisor dies.
+func PidMatches(pid int, needles ...string) bool {
+	if !PidAlive(pid) {
+		return false
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return false
+	}
+	cmd := strings.ReplaceAll(string(b), "\x00", " ")
+	for _, n := range needles {
+		if !strings.Contains(cmd, n) {
+			return false
+		}
+	}
+	return true
 }
 
 // SelfPath returns the path of the running koto binary.

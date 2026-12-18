@@ -1,21 +1,21 @@
-VERSION    ?= 1.0.0
+VERSION    ?= 1.0.0-beta
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS    := -s -w -X main.Version=$(VERSION) -X main.BuildTime=$(BUILD_TIME)
 BIN        := bin/koto
 INIT_BIN   := bin/koto-init
 PREFIX     ?= /usr/local/bin
 
-.PHONY: koto koto-init koto-full build-all vet test test-race install clean
+.PHONY: koto koto-init koto-full build-all vet test test-race install clean size
 
 # Host CLI + single-binary fallback /koto-init (CGO_ENABLED=0 for fully static binary).
 koto:
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) .
+	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BIN) .
 
 # Standalone minimal guest PID 1 init binary (kept slim for rootfs images).
 koto-init:
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(INIT_BIN) ./guest
+	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o $(INIT_BIN) ./guest
 
 # Build both host CLI and standalone slim /koto-init.
 koto-full: koto koto-init
@@ -25,8 +25,8 @@ build-all:
 	@mkdir -p dist
 	@for arch in amd64 arm64; do \
 		echo "building linux/$$arch..."; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "$(LDFLAGS)" -o dist/koto-linux-$$arch .; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -ldflags "-s -w" -o dist/koto-init-linux-$$arch ./guest; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o dist/koto-linux-$$arch .; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w" -o dist/koto-init-linux-$$arch ./guest; \
 	done
 	cd dist && sha256sum koto-* > SHA256SUMS
 
@@ -45,3 +45,9 @@ install: koto-full
 
 clean:
 	rm -rf bin dist
+
+# Slim binary report: static, CGO off, -trimpath -buildvcs=false
+# -ldflags "-s -w", zero external Go dependencies (go.mod has none).
+size: koto-full
+	@ls -l $(BIN) $(INIT_BIN)
+	@file $(BIN) $(INIT_BIN) || true

@@ -4,6 +4,7 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/coffeeinit/koto/internal/agentproto"
 	"github.com/coffeeinit/koto/internal/bootcfg"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
@@ -56,6 +58,10 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if !util.FileExists(img.Rootfs()) {
 		return errs.Fail(errs.ExitHost, "rootfs missing for image %s", v.Image)
 	}
+	if v.RootfsFormat != "" && img.RootfsFormat != "" && v.RootfsFormat != img.RootfsFormat {
+		return errs.Fail(errs.ExitFailed, "vm %s expects a %s rootfs (preset %s) but image %s is %s",
+			v.Name, v.RootfsFormat, v.Preset, v.Image, img.RootfsFormat)
+	}
 	for _, m := range v.Mounts {
 		if m.Volume == "" {
 			continue
@@ -82,6 +88,21 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
 			return err
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.Network == "" || e.HostDev == "" {
+				continue
+			}
+			en, err := network.Load(e.Network)
+			if err != nil {
+				return err
+			}
+			if err := network.HostSetup(effectiveVMNetwork(v, en)); err != nil {
+				return err
+			}
+			if err := network.VMNetUp(e.HostDev, en.Bridge); err != nil {
+				return err
+			}
 		}
 		ports, err := network.PortsUp(v.Ports, v.IP, n)
 		if err != nil {
@@ -139,6 +160,54 @@ func bootArgsFor(v *vm.KotoVM, img *image.Image) (string, error) {
 	}), nil
 }
 
+// vmRootfsPath: squashfs images are shared read-only. An ext4 image
+// is writable, so each VM gets its own reflink/sparse copy in its VM
+// dir on first start: writes survive restart, are deleted with the VM
+// (rm/recreate starts fresh), and never pollute the shared image or
+// other VMs. Persistent data belongs on an ext4 volume.
+func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
+	if img.RootfsFormat != "ext4" {
+		return img.Rootfs(), nil
+	}
+	dst := filepath.Join(vm.Dir(v.Name), "rootfs.ext4")
+	if util.FileExists(dst) {
+		return dst, growExt4ToDiskSize(v, dst)
+	}
+	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
+		return "", err
+	}
+	if err := util.CloneFile(img.Rootfs(), dst, 0o600); err != nil {
+		return "", errs.Fail(errs.ExitFailed, "copy ext4 rootfs for vm %s: %v", v.Name, err)
+	}
+	return dst, growExt4ToDiskSize(v, dst)
+}
+
+// ensureVMOverlay creates (once) the per-VM overlay ext4 disk.
+func ensureVMOverlay(v *vm.KotoVM) (string, error) {
+	dst := filepath.Join(vm.Dir(v.Name), "overlay.ext4")
+	if util.FileExists(dst) {
+		return dst, growExt4ToDiskSize(v, dst)
+	}
+	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
+		return "", err
+	}
+	if _, err := util.LookTool("mkfs.ext4"); err != nil {
+		return "", err
+	}
+	// 2GiB apparent, sparse: DBs in overlay need real room.
+	sizeArg := "2048M"
+	if v.DiskSize != "" {
+		if n, perr := util.ParseSize(v.DiskSize); perr == nil && n > 0 {
+			sizeArg = fmt.Sprintf("%d", n/1024) + "K"
+		}
+	}
+	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, sizeArg); err != nil {
+		return "", errs.Fail(errs.ExitFailed, "create overlay disk for vm %s: %v", v.Name, err)
+	}
+	_ = os.Chmod(dst, 0o600)
+	return dst, nil
+}
+
 // buildDrives prepares the config drive and the drive list for one VM.
 func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	user := img.Config.User
@@ -174,6 +243,10 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	} else {
 		dnsServers = v.DNS
 	}
+	rootfsPath, err := vmRootfsPath(v, img)
+	if err != nil {
+		return nil, err
+	}
 	in := bootcfg.ConfigInput{
 		Hostname:        v.Hostname,
 		Command:         image.MergeCommand(&imgCopy, v.Command),
@@ -183,9 +256,14 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		DNS:             dnsServers,
 		DisableDNS:      disableDNS,
 		StopSignal:      stopSig,
-		RootfsPath:      img.Rootfs(),
+		KeepAlive:       !v.AutoRemove,
+		RootfsPath:      rootfsPath,
+		RootfsFormat:    img.RootfsFormat,
+		RootReadWrite:   img.RootfsFormat == "ext4",
 		ConfigDrivePath: vm.ConfigDrive(v.Name),
 		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
+		RootRateLimiter: v.RootRateLimiter,
+		Interfaces:      guestInterfaces(v),
 	}
 	for i, m := range v.Mounts {
 		fsType := m.FSType
@@ -204,8 +282,13 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 			DmbSizeMiB:  m.DmbSizeMiB,
 			PartUUID:    m.PartUUID,
 			RateLimiter: m.RateLimiter,
+			Topology:    m.Topology,
+			IsRoot:      m.IsRoot,
+			Socket:      m.Socket,
 		}
-		if m.Volume != "" {
+		if m.Socket != "" {
+			// vhost-user drive: no backing file to stage or pack.
+		} else if m.Volume != "" {
 			if vol, verr := volume.Load(m.Volume); verr == nil {
 				if mi.FSType == "" {
 					mi.FSType = vol.EffectiveFormat()
@@ -223,10 +306,34 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		}
 		in.Mounts = append(in.Mounts, mi)
 	}
+	if v.WritableOverlay != "" {
+		in.WritableOverlayPath = volume.Path(v.WritableOverlay)
+	} else if img.RootfsFormat != "ext4" {
+		// Docker-container semantics: squashfs writable layer lives
+		// on a per-VM ext4 disk, so writes survive restart and are
+		// deleted with the VM. (Tmpfs upper lost DB data on every
+		// restart.) --writable-overlay VOLUME overrides for data
+		// that must survive vm rm.
+		overlayPath, err := ensureVMOverlay(v)
+		if err != nil {
+			return nil, err
+		}
+		in.WritableOverlayPath = overlayPath
+	}
 	for _, t := range v.Tmpfs {
 		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})
 	}
 	return bootcfg.BuildConfigDrive(in)
+}
+
+func guestInterfaces(v *vm.KotoVM) []agentproto.GuestInterface {
+	var out []agentproto.GuestInterface
+	for _, e := range v.ExtraInterfaces {
+		if e.IP != "" {
+			out = append(out, agentproto.GuestInterface{Name: e.ID, IP: e.IP, Prefix: e.Prefix})
+		}
+	}
+	return out
 }
 
 // Supervise owns one VM: it launches Firecracker, records state, applies the
@@ -283,6 +390,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		_ = vm.Save(v)
 		_ = os.Remove(vm.APIPath(name))
 		_ = os.Remove(vm.VsockPathOf(v))
+		rotateConsoleLog(v)
 		var consoleOffset int64
 		if st, err := os.Stat(vm.ConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
@@ -300,6 +408,30 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			<-copyDone
 			console.Close()
 			return serr
+		}
+		// Firecracker process flags stored by `koto firecracker start`.
+		fcOpts := v.Firecracker
+		if verr := fcOpts.Validate(); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		if restoreLabel != "" && fcOpts != nil && fcOpts.ConfigFile != "" {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return errs.Fail(errs.ExitUsage,
+				"vm %s has a stored --config-file; snapshot restore configures Firecracker over the API instead — clear it with: koto firecracker start %s --config-file= --no-api=false", name, name)
+		}
+
+		// Metrics file: koto owns $KOTO_HOME/vms/<name>/metrics.json;
+		// bootFresh configures it via PUT /metrics before InstanceStart.
+		if merr := vm.PrepareMetricsFile(name); merr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return merr
 		}
 
 		// Pre-build drives so any staged paths exist if launching inside Firecracker jailer chroot
@@ -321,6 +453,15 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 
 		var proc *exec.Cmd
 		var chrootMap map[string]string
+		if jailSpec.Enabled && fcOpts != nil &&
+			(fcOpts.APISock != "" || fcOpts.ConfigFile != "" || fcOpts.LogPath != "" ||
+				fcOpts.MetricsPath != "" || fcOpts.NoAPI || fcOpts.Metadata != "") {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return errs.Fail(errs.ExitUsage,
+				"vm %s uses the jailer: stored --api-sock/--config-file/--log-path/--metrics-path/--no-api/--metadata name host paths Firecracker cannot see inside its chroot; clear them or disable the jailer", name)
+		}
 		if jailSpec.Enabled {
 			jailerBin, jerr := util.LookTool("jailer")
 			if jerr != nil {
@@ -357,11 +498,52 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			}
 			_ = os.Symlink(filepath.Join(chrootRoot, "run", "api.sock"), vm.APIPath(name))
 			_ = os.Symlink(filepath.Join(chrootRoot, "run", "vsock.sock"), vm.VsockPathOf(v))
-			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, jailedSecArgs)
+			// Metrics: Firecracker (as the jailer uid/gid) appends to
+			// /run/metrics.json inside the chroot; the VM metrics path
+			// symlinks to it so `koto vm metrics` reads the same file.
+			jailedMetrics := filepath.Join(chrootRoot, "run", "metrics.json")
+			if mf, merr := os.OpenFile(jailedMetrics, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); merr == nil {
+				mf.Close()
+				if jailSpec.UID > 0 || jailSpec.GID > 0 {
+					_ = os.Chown(jailedMetrics, jailSpec.UID, jailSpec.GID)
+				}
+				_ = os.Remove(vm.MetricsPath(name))
+				_ = os.Symlink(jailedMetrics, vm.MetricsPath(name))
+				if custom := vm.MetricsPathOf(v); custom != vm.MetricsPath(name) {
+					_ = os.MkdirAll(filepath.Dir(custom), 0o700)
+					_ = os.Remove(custom)
+					_ = os.Symlink(jailedMetrics, custom)
+				}
+			}
+			// Logger likewise: Firecracker writes /run/firecracker.log
+			// in the chroot; the configured log_path symlinks to it.
+			if v.Logger != nil {
+				jailedLog := filepath.Join(chrootRoot, "run", "firecracker.log")
+				if lf, lerr := os.OpenFile(jailedLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); lerr == nil {
+					lf.Close()
+					if jailSpec.UID > 0 || jailSpec.GID > 0 {
+						_ = os.Chown(jailedLog, jailSpec.UID, jailSpec.GID)
+					}
+					logPath := vm.LoggerOf(v).LogPath
+					_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
+					_ = os.Remove(logPath)
+					_ = os.Symlink(jailedLog, logPath)
+				}
+			}
+			jArgs := jailer.BuildJailerArgs(fcPath, v.Name, "/run/api.sock", jailSpec, fcOpts.ArgsExtra(jailedSecArgs))
 			proc = exec.Command(jailerBin, jArgs...)
 		} else {
-			fcArgs := append([]string{"--api-sock", vm.APIPath(name)}, seccompArgs...)
-			proc = exec.Command(fcPath, fcArgs...)
+			if fcOpts != nil && fcOpts.APISock != "" && fcOpts.APISock != vm.APIPath(name) {
+				// Firecracker binds the custom socket; symlink Koto's
+				// canonical path to it so every API client keeps working.
+				// Validate already refused a non-socket file there; a stale
+				// socket from a previous run is safe to remove.
+				if st, serr := os.Stat(fcOpts.APISock); serr == nil && st.Mode()&os.ModeSocket != 0 {
+					_ = os.Remove(fcOpts.APISock)
+				}
+				_ = os.Symlink(fcOpts.APISock, vm.APIPath(name))
+			}
+			proc = exec.Command(fcPath, fcOpts.Args(vm.APIPath(name), seccompArgs)...)
 		}
 
 		proc.Stdout, proc.Stderr = pw, pw
@@ -374,12 +556,20 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		v.FCPID = proc.Process.Pid
 		_ = vm.Save(v)
 		client := fc.NewClient(vm.APIPath(name))
-		err = client.WaitReady(5 * time.Second)
+		err = nil
+		if fcOpts == nil || !fcOpts.NoAPI {
+			err = client.WaitReady(5 * time.Second)
+		}
 		if err == nil {
-			if restoreLabel != "" {
+			switch {
+			case restoreLabel != "":
 				err = loadSnapshotWithOpts(client, name, restoreLabel)
 				restoreLabel = ""
-			} else {
+			case fcOpts != nil && fcOpts.ConfigFile != "":
+				// Firecracker configured and started the VM from the
+				// config file; sending Koto's own configuration (and a
+				// second InstanceStart) would be rejected.
+			default:
 				err = bootFresh(client, v, img, drives, chrootMap)
 			}
 		}
@@ -476,7 +666,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
 	return client.LoadSnapshot(params)
 }
 
-// bootFresh configures a new Firecracker v1.19.0-dev VM and starts it.
+// bootFresh configures a new Firecracker v1.19.0 VM and starts it.
 func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootcfg.FCDrive, chrootMap map[string]string) error {
 	mapPath := func(hostPath string) string {
 		if chrootMap == nil || hostPath == "" {
@@ -487,6 +677,26 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 		return hostPath
 	}
+	if v.Logger != nil {
+		logger := vm.LoggerOf(v)
+		logPath := logger.LogPath
+		if chrootMap != nil {
+			logPath = "/run/firecracker.log"
+		}
+		if err := client.PutLogger(fc.Logger{
+			LogPath: logPath, Level: logger.Level, ShowLevel: logger.ShowLevel,
+			ShowLogOrigin: logger.ShowLogOrigin, Module: logger.Module,
+		}); err != nil {
+			return err
+		}
+	}
+	var memBackend *fc.MemBackend
+	if v.MemBackendType != "" {
+		if v.MemBackendType != "SharedMemfd" {
+			return errs.Fail(errs.ExitUsage, "vm %s mem_backend %q: machine-config accepts SharedMemfd only; unset it with: koto vm machine-config set %s --mem-backend=", v.Name, v.MemBackendType, v.Name)
+		}
+		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
+	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
 		VcpuCount:        v.CPUs,
 		MemSizeMiB:       v.MemoryMiB,
@@ -495,6 +705,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		HugePages:        v.HugePages,
 		TrackDirtyPages:  v.TrackDirtyPages,
 		PCIeHotplugPorts: v.PCIeHotplugPorts,
+		MemBackend:       memBackend,
 	}); err != nil {
 		return err
 	}
@@ -504,10 +715,11 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.Enclave != nil && v.Enclave.Enabled {
-		if err := client.PutEnclave(fc.Enclave{
-			Enabled: v.Enclave.Enabled,
-			Config:  v.Enclave.Config,
-		}); err != nil {
+		var enc fc.EnclaveConfig
+		if raw, merr := json.Marshal(v.Enclave.Config); merr == nil {
+			_ = json.Unmarshal(raw, &enc)
+		}
+		if err := client.PutEnclave(enc); err != nil {
 			return err
 		}
 	}
@@ -537,6 +749,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			ImageFormat: d.ImageFormat,
 			DmbSizeMiB:  d.DmbSizeMiB,
 			Topology:    d.Topology,
+			Socket:      d.Socket,
 			RateLimiter: d.RateLimiter,
 		}); err != nil {
 			return err
@@ -544,47 +757,54 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, p := range v.Pmem {
 		if err := client.PutPmem(fc.Pmem{
-			ID:         p.ID,
-			PathOnHost: mapPath(p.PathOnHost),
-			RootDevice: p.RootDevice,
-			ReadOnly:   p.ReadOnly,
+			ID:          p.ID,
+			PathOnHost:  mapPath(p.PathOnHost),
+			RootDevice:  p.RootDevice,
+			ReadOnly:    p.ReadOnly,
+			RateLimiter: p.RateLimiter,
 		}); err != nil {
 			return err
 		}
 	}
 	for _, dev := range v.Passthrough {
-		if err := client.PutDevicePassthrough(fc.DevicePassthrough{
-			ID:         dev.ID,
-			Type:       dev.Type,
-			HostDevice: dev.HostDevice,
-			PCIAddress: dev.PCIAddress,
-			IOMMUGroup: dev.IOMMUGroup,
-			MSIVectors: dev.MSIVectors,
-			BarSizeMiB: dev.BarSizeMiB,
-		}); err != nil {
+		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: dev.ID, SBDF: dev.PCIAddress}); err != nil {
 			return err
 		}
 	}
 	if v.Network != "none" {
 		if err := client.PutNetworkInterface(fc.NetworkInterface{
-			IfaceID:     "eth0",
-			HostDevName: v.TapName(),
-			GuestMAC:    v.MAC,
+			IfaceID:       "eth0",
+			HostDevName:   v.TapName(),
+			GuestMAC:      v.MAC,
+			MTU:           v.Eth0MTU,
+			DmbSizeMiB:    v.Eth0DmbSizeMiB,
+			RxRateLimiter: v.RxRateLimiter,
+			TxRateLimiter: v.TxRateLimiter,
 		}); err != nil {
 			return err
 		}
 	}
-	vsockUDS := vm.VsockPathOf(v)
-	if chrootMap != nil {
-		vsockUDS = "/run/vsock.sock"
+	for _, e := range v.ExtraInterfaces {
+		if err := client.PutNetworkInterface(fc.NetworkInterface{
+			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+			RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
+		}); err != nil {
+			return err
+		}
 	}
-	if err := client.PutVsock(fc.Vsock{
-		VsockID:    "vsock0",
-		GuestCID:   guestCID,
-		UDSPath:    vsockUDS,
-		DmbSizeMiB: v.VsockDmbMiB,
-	}); err != nil {
-		return err
+	if !v.VsockDisabled {
+		vsockUDS := vm.VsockPathOf(v)
+		if chrootMap != nil {
+			vsockUDS = "/run/vsock.sock"
+		}
+		if err := client.PutVsock(fc.Vsock{
+			VsockID:    vm.VsockIDOf(v),
+			GuestCID:   vm.VsockCIDOf(v),
+			UDSPath:    vsockUDS,
+			DmbSizeMiB: v.VsockDmbMiB,
+		}); err != nil {
+			return err
+		}
 	}
 	if v.Balloon != nil {
 		if err := client.PutBalloon(fc.Balloon{
@@ -605,6 +825,13 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}); err != nil {
 			return err
 		}
+		if v.MemoryHotplug.RequestedSizeMiB > 0 {
+			if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
+				RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
+			}); err != nil {
+				return err
+			}
+		}
 	}
 	if v.Entropy != nil && v.Entropy.Enabled {
 		if err := client.PutEntropy(fc.EntropyDevice{RateLimiter: v.Entropy.RateLimiter}); err != nil {
@@ -612,9 +839,15 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.Serial != nil {
+		// Serial rate_limiter is a single TokenBucket on the wire; the
+		// record keeps bandwidth/ops, of which only bandwidth maps.
+		var serialRL *fc.TokenBucket
+		if v.Serial.RateLimiter != nil {
+			serialRL = v.Serial.RateLimiter.Bandwidth
+		}
 		if err := client.PutSerial(fc.SerialConfig{
 			SerialOutPath: v.Serial.OutPath,
-			RateLimiter:   v.Serial.RateLimiter,
+			RateLimiter:   serialRL,
 		}); err != nil {
 			return err
 		}
@@ -633,6 +866,19 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}); err != nil {
 			return err
 		}
+	}
+	// PUT /metrics always: emit_id/properties only exist on this
+	// call, even when a custom --metrics-path named the file as a
+	// process flag.
+	metricsCfg := vm.MetricsOf(v)
+	metricsPath := metricsCfg.MetricsPath
+	if chrootMap != nil {
+		metricsPath = "/run/metrics.json"
+	}
+	if err := client.PutMetrics(fc.Metrics{
+		MetricsPath: metricsPath, EmitID: metricsCfg.EmitID, Properties: metricsCfg.Properties,
+	}); err != nil {
+		return err
 	}
 	return client.PutAction("InstanceStart")
 }
@@ -716,4 +962,54 @@ func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
 		eff.IsolateLocalhost = *v.IsolateLocalhost
 	}
 	return &eff
+}
+
+// growExt4ToDiskSize grows a per-VM ext4 file to --disk-size (never shrinks).
+func growExt4ToDiskSize(v *vm.KotoVM, path string) error {
+	if v.DiskSize == "" {
+		return nil
+	}
+	want, err := util.ParseSize(v.DiskSize)
+	if err != nil || want <= 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --disk-size %q", v.DiskSize)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Size() >= want {
+		return nil
+	}
+	if err := os.Truncate(path, want); err != nil {
+		return errs.Fail(errs.ExitFailed, "grow %s to %s: %v", path, v.DiskSize, err)
+	}
+	if err := util.RunTool("resize2fs", path); err != nil {
+		return errs.Fail(errs.ExitFailed, "resize2fs %s to %s: %v", path, v.DiskSize, err)
+	}
+	return nil
+}
+
+// rotateConsoleLog rotates console.log at start when --log-max-size is set.
+func rotateConsoleLog(v *vm.KotoVM) {
+	if v.LogMaxSize == "" {
+		return
+	}
+	max, err := util.ParseSize(v.LogMaxSize)
+	if err != nil || max <= 0 {
+		return
+	}
+	path := vm.ConsolePath(v.Name)
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < max {
+		return
+	}
+	keep := v.LogKeep
+	if keep == 0 {
+		keep = 3
+	}
+	_ = os.Remove(fmt.Sprintf("%s.%d", path, keep))
+	for i := keep - 1; i >= 1; i-- {
+		_ = os.Rename(fmt.Sprintf("%s.%d", path, i), fmt.Sprintf("%s.%d", path, i+1))
+	}
+	_ = os.Rename(path, path+".1")
 }

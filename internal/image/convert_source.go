@@ -3,6 +3,7 @@ package image
 import (
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ type dockerSaveEntry struct {
 
 // unpackConvertSource resolves an exclusive OCI image (oci-layout dir, oci-archive tar, oci://)
 // or Docker image (docker save tar, docker-archive:, docker://) or registry ref into bundleDir.
-func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, detectedType string, err error) {
+func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressReporter) (inferredTag, detectedType string, err error) {
 	if sourceFormat == "" {
 		sourceFormat = "auto"
 	}
@@ -41,7 +42,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 			return "", "", errs.Fail(errs.ExitUsage, "--source-format docker cannot be used with oci-dir source %s", src)
 		}
 		dir := strings.TrimPrefix(src, "oci-dir:")
-		tag, err := unpackOCILayoutDir(dir, bundleDir)
+		tag, err := unpackOCILayoutDir(dir, bundleDir, rep)
 		return tag, "oci-layout", err
 
 	case strings.HasPrefix(src, "oci-archive:"):
@@ -49,7 +50,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 			return "", "", errs.Fail(errs.ExitUsage, "--source-format docker cannot be used with oci-archive source %s", src)
 		}
 		file := strings.TrimPrefix(src, "oci-archive:")
-		tag, err := unpackArchiveFile(file, "oci", bundleDir)
+		tag, err := unpackArchiveFile(file, "oci", bundleDir, rep)
 		return tag, "oci-archive", err
 
 	case strings.HasPrefix(src, "docker-archive:"):
@@ -57,7 +58,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 			return "", "", errs.Fail(errs.ExitUsage, "--source-format oci exclusively accepts OCI images; cannot load docker-archive %s", src)
 		}
 		file := strings.TrimPrefix(src, "docker-archive:")
-		tag, err := unpackArchiveFile(file, "docker", bundleDir)
+		tag, err := unpackArchiveFile(file, "docker", bundleDir, rep)
 		return tag, "docker-archive", err
 
 	case strings.HasPrefix(src, "oci://"):
@@ -69,7 +70,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 		if rerr != nil {
 			return "", "", rerr
 		}
-		if err := PullOCINative(ref, bundleDir); err != nil {
+		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 			return "", "", err
 		}
 		return ref.String(), "oci-registry", nil
@@ -83,7 +84,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 		if rerr != nil {
 			return "", "", rerr
 		}
-		if err := PullOCINative(ref, bundleDir); err != nil {
+		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 			return "", "", err
 		}
 		return ref.String(), "docker-registry", nil
@@ -96,12 +97,12 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 				if sourceFormat == "docker" {
 					return "", "", errs.Fail(errs.ExitUsage, "%s is an OCI image layout directory, not a Docker image", src)
 				}
-				tag, err := unpackOCILayoutDir(src, bundleDir)
+				tag, err := unpackOCILayoutDir(src, bundleDir, rep)
 				return tag, "oci-layout", err
 			}
 			return "", "", errs.Fail(errs.ExitUsage, "directory %s is not an OCI image layout (missing oci-layout / index.json)", src)
 		}
-		tag, kind, err := unpackArchiveAuto(src, sourceFormat, bundleDir)
+		tag, kind, err := unpackArchiveAuto(src, sourceFormat, bundleDir, rep)
 		return tag, kind, err
 	}
 
@@ -110,14 +111,14 @@ func unpackConvertSource(src, sourceFormat, bundleDir string) (inferredTag, dete
 	if rerr != nil {
 		return "", "", rerr
 	}
-	if err := PullOCINative(ref, bundleDir); err != nil {
+	if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 		return "", "", err
 	}
 	return ref.String(), "registry", nil
 }
 
-func unpackArchiveFile(archivePath, requiredKind, bundleDir string) (string, error) {
-	tag, kind, err := unpackArchiveAuto(archivePath, requiredKind, bundleDir)
+func unpackArchiveFile(archivePath, requiredKind, bundleDir string, rep *progressReporter) (string, error) {
+	tag, kind, err := unpackArchiveAuto(archivePath, requiredKind, bundleDir, rep)
 	if err != nil {
 		return "", err
 	}
@@ -130,7 +131,7 @@ func unpackArchiveFile(archivePath, requiredKind, bundleDir string) (string, err
 	return tag, nil
 }
 
-func unpackArchiveAuto(archivePath, sourceFormat, bundleDir string) (string, string, error) {
+func unpackArchiveAuto(archivePath, sourceFormat, bundleDir string, rep *progressReporter) (string, string, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return "", "", errs.Fail(errs.ExitFailed, "open archive %s: %v", archivePath, err)
@@ -154,21 +155,21 @@ func unpackArchiveAuto(archivePath, sourceFormat, bundleDir string) (string, str
 		if sourceFormat == "docker" {
 			return "", "", errs.Fail(errs.ExitUsage, "%s is an OCI archive, rejected by --source-format docker", archivePath)
 		}
-		tag, err := unpackOCILayoutDir(extractDir, bundleDir)
+		tag, err := unpackOCILayoutDir(extractDir, bundleDir, rep)
 		return tag, "oci-archive", err
 	}
 	if hasDocker {
 		if sourceFormat == "oci" {
 			return "", "", errs.Fail(errs.ExitUsage, "%s is a Docker save archive (manifest.json), rejected by --source-format oci", archivePath)
 		}
-		tag, err := unpackDockerArchiveDir(extractDir, bundleDir)
+		tag, err := unpackDockerArchiveDir(extractDir, bundleDir, rep)
 		return tag, "docker-archive", err
 	}
 	return "", "", errs.Fail(errs.ExitFailed, "%s contains neither an OCI layout (oci-layout + index.json) nor a Docker manifest.json", archivePath)
 }
 
 // unpackOCILayoutDir extracts an OCI Image Layout (oci-layout + index.json + blobs/sha256/...) into bundleDir.
-func unpackOCILayoutDir(layoutDir, bundleDir string) (string, error) {
+func unpackOCILayoutDir(layoutDir, bundleDir string, rep *progressReporter) (string, error) {
 	if !util.FileExists(filepath.Join(layoutDir, "oci-layout")) {
 		return "", errs.Fail(errs.ExitFailed, "OCI layout %s missing oci-layout marker", layoutDir)
 	}
@@ -223,7 +224,7 @@ func unpackOCILayoutDir(layoutDir, bundleDir string) (string, error) {
 		}
 	}
 	for i, layer := range m.Layers {
-		util.Outf("  layer %d/%d  %s (%s)", i+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size))
+		rep.step("layer", i+1, len(m.Layers), fmt.Sprintf("  layer %d/%d  %s (%s)", i+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size)))
 		blobPath, err := ociBlobPath(layoutDir, layer.Digest)
 		if err != nil {
 			return "", err
@@ -236,7 +237,7 @@ func unpackOCILayoutDir(layoutDir, bundleDir string) (string, error) {
 }
 
 // unpackDockerArchiveDir extracts a `docker save` layout (manifest.json + config json + layer tars) into bundleDir.
-func unpackDockerArchiveDir(archDir, bundleDir string) (string, error) {
+func unpackDockerArchiveDir(archDir, bundleDir string, rep *progressReporter) (string, error) {
 	var entries []dockerSaveEntry
 	if err := util.ReadJSON(filepath.Join(archDir, "manifest.json"), &entries); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "read Docker manifest.json: %v", err)
@@ -262,7 +263,7 @@ func unpackDockerArchiveDir(archDir, bundleDir string) (string, error) {
 		if !strings.HasPrefix(layerPath, filepath.Clean(archDir)+string(os.PathSeparator)) {
 			return "", errs.Fail(errs.ExitFailed, "unsafe Docker layer path %q", layerRel)
 		}
-		util.Outf("  layer %d/%d  %s", i+1, len(entry.Layers), layerRel)
+		rep.step("layer", i+1, len(entry.Layers), fmt.Sprintf("  layer %d/%d  %s", i+1, len(entry.Layers), layerRel))
 		if err := extractLayerFile(layerPath, rootfs); err != nil {
 			return "", err
 		}
@@ -322,6 +323,31 @@ func extractLayerFile(path, rootfs string) error {
 	return extractOCITar(r, rootfs)
 }
 
+// extractRootfsFile unpacks a rootfs file of the given format into destDir.
+func extractRootfsFile(path, format, destDir string) error {
+	_ = os.RemoveAll(destDir)
+	if format == "ext4" {
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			return errs.Fail(errs.ExitBuild, "%v", err)
+		}
+		if p, err := util.LookTool("debugfs"); err == nil {
+			if err := util.RunTool(p, "-R", "rdump / "+destDir, path); err == nil {
+				return nil
+			}
+		}
+		return errs.Fail(errs.ExitBuild, "unpack ext4 rootfs %s: debugfs (e2fsprogs) required to convert format; install e2fsprogs or pull without --format", path)
+	}
+	if _, err := util.LookTool("unsquashfs"); err != nil {
+		return err
+	}
+	// unsquashfs creates destDir itself but not its parent
+	// (/var/lib/koto/tmp/packer-XXX must exist first).
+	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
+		return errs.Fail(errs.ExitBuild, "create extract parent: %v", err)
+	}
+	return util.RunTool("unsquashfs", "-d", destDir, "-q", path)
+}
+
 // extractRootfsToDir unpacks an existing Koto image (squashfs or ext4) into destDir for layered builds.
 func extractRootfsToDir(img *Image, destDir string) error {
 	_ = os.RemoveAll(destDir)
@@ -347,6 +373,9 @@ func extractRootfsToDir(img *Image, destDir string) error {
 	}
 	if _, err := util.LookTool("unsquashfs"); err != nil {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
+		return errs.Fail(errs.ExitBuild, "create extract parent: %v", err)
 	}
 	return util.RunTool("unsquashfs", "-d", destDir, "-q", img.Rootfs())
 }

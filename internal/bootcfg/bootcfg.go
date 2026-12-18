@@ -14,7 +14,7 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// FCDrive is a drive entry for the Firecracker v1.19.0-dev API.
+// FCDrive is a drive entry for the Firecracker v1.19.0 API.
 type FCDrive struct {
 	ID          string            `json:"drive_id"`
 	Path        string            `json:"path_on_host"`
@@ -29,6 +29,7 @@ type FCDrive struct {
 	ImageFormat string            `json:"image_format,omitempty"`
 	DmbSizeMiB  int               `json:"dmb_size_mib,omitempty"`
 	Topology    *fc.DriveTopology `json:"topology,omitempty"`
+	Socket      string            `json:"socket,omitempty"`
 	RateLimiter *fc.RateLimiter   `json:"rate_limiter,omitempty"`
 }
 
@@ -57,6 +58,9 @@ type MountInput struct {
 	DmbSizeMiB  int
 	PartUUID    string
 	RateLimiter *fc.RateLimiter
+	Topology    *fc.DriveTopology
+	IsRoot      bool
+	Socket      string // vhost-user-block socket; no backing file
 }
 
 // TmpfsInput describes one memory-backed folder.
@@ -68,23 +72,28 @@ type TmpfsInput struct {
 
 // ConfigInput is everything needed to build the drives and the config drive.
 type ConfigInput struct {
-	Hostname        string
-	Command         []string
-	User            string
-	WorkingDir      string
-	Env             []string
-	DNS             []string
-	DisableDNS      bool
-	StopSignal      string
-	RootfsPath      string
-	RootReadWrite   bool
-	ConfigDrivePath string
-	SeedDir         string
-	Mounts          []MountInput
-	Tmpfs           []TmpfsInput
+	Hostname            string
+	Command             []string
+	User                string
+	WorkingDir          string
+	Env                 []string
+	DNS                 []string
+	DisableDNS          bool
+	StopSignal          string
+	RootfsPath          string
+	RootReadWrite       bool
+	RootfsFormat        string // squashfs | ext4
+	WritableOverlayPath string // ext4 volume file for persistent overlay upper
+	ConfigDrivePath     string
+	SeedDir             string
+	Mounts              []MountInput
+	Tmpfs               []TmpfsInput
+	KeepAlive           bool
+	Interfaces          []agentproto.GuestInterface
+	RootRateLimiter     *fc.RateLimiter
 }
 
-// BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0-dev.
+// BootArgsOptions configures kernel command-line assembly for Firecracker v1.19.0.
 type BootArgsOptions struct {
 	Extra      string
 	IPArg      string
@@ -104,7 +113,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		return nil, err
 	}
 	drives := []FCDrive{
-		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite},
+		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite, RateLimiter: in.RootRateLimiter},
 		{ID: "config", Path: in.ConfigDrivePath, IsReadOnly: true},
 	}
 	dns := in.DNS
@@ -114,13 +123,16 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		dns = DefaultDNS
 	}
 	gc := GuestConfig{
-		Hostname:   in.Hostname,
-		Command:    in.Command,
-		User:       in.User,
-		WorkingDir: in.WorkingDir,
-		Env:        in.Env,
-		DNS:        dns,
-		StopSignal: in.StopSignal,
+		RootfsFormat: in.RootfsFormat,
+		Hostname:     in.Hostname,
+		Command:      in.Command,
+		User:         in.User,
+		WorkingDir:   in.WorkingDir,
+		Env:          in.Env,
+		DNS:          dns,
+		StopSignal:   in.StopSignal,
+		KeepAlive:    in.KeepAlive,
+		Interfaces:   in.Interfaces,
 	}
 	for i, m := range in.Mounts {
 		if i > 23 {
@@ -128,7 +140,9 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		}
 		dev := fmt.Sprintf("/dev/vd%c", 'c'+i)
 		path := m.VolumePath
-		if m.Volume == "" && path == "" {
+		if m.Socket != "" {
+			path = ""
+		} else if m.Volume == "" && path == "" {
 			path = m.ScratchPath
 			mib := (util.DirSize(m.HostPath) >> 20) + 33
 			if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", m.HostPath, path, fmt.Sprintf("%dM", mib)); err != nil {
@@ -143,7 +157,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 				fsType = "ext4"
 			}
 		}
-		ro := m.RO || fsType == "squashfs"
+		ro := m.Socket == "" && (m.RO || fsType == "squashfs")
 		id := m.DriveID
 		if id == "" {
 			id = fmt.Sprintf("vol%d", i)
@@ -151,6 +165,7 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		drives = append(drives, FCDrive{
 			ID:          id,
 			Path:        path,
+			IsRoot:      m.IsRoot,
 			IsReadOnly:  ro,
 			PartUUID:    m.PartUUID,
 			IOEngine:    m.IOEngine,
@@ -161,6 +176,8 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 			ImageFormat: m.ImageFormat,
 			DmbSizeMiB:  m.DmbSizeMiB,
 			RateLimiter: m.RateLimiter,
+			Topology:    m.Topology,
+			Socket:      m.Socket,
 		})
 		if m.Dest != "" && fsType != "raw" {
 			gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: ro, FSType: fsType})
@@ -168,6 +185,14 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 	}
 	for _, t := range in.Tmpfs {
 		gc.Mounts = append(gc.Mounts, GuestMount{Device: "tmpfs", Path: t.Path, FSType: "tmpfs", SizeBytes: t.SizeBytes, Mode: t.Mode})
+	}
+	if in.RootfsFormat != "ext4" {
+		gc.Mounts = append(gc.Mounts, DefaultWritableTmpfs(gc.Mounts)...)
+	}
+	if in.WritableOverlayPath != "" {
+		dev := fmt.Sprintf("/dev/vd%c", 'c'+len(in.Mounts))
+		drives = append(drives, FCDrive{ID: "overlay", Path: in.WritableOverlayPath, IsReadOnly: false})
+		gc.WritableOverlayDevice = dev
 	}
 	_ = os.RemoveAll(in.SeedDir)
 	if err := os.MkdirAll(in.SeedDir, 0o700); err != nil {
@@ -192,7 +217,7 @@ func BootArgs(extra, ipArg string) string {
 	return BuildBootArgs(BootArgsOptions{Extra: extra, IPArg: ipArg})
 }
 
-// BuildBootArgs constructs kernel boot args respecting Firecracker 1.19.0-dev PCIe hotplug and init options.
+// BuildBootArgs constructs kernel boot args respecting Firecracker 1.19.0 PCIe hotplug and init options.
 func BuildBootArgs(opts BootArgsOptions) string {
 	parts := []string{"console=ttyS0", "reboot=k", "panic=1"}
 	if !opts.PCIEnabled {
@@ -226,4 +251,27 @@ func IPArg(ip, gateway, mask, hostname string) string {
 		return ""
 	}
 	return fmt.Sprintf(" ip=%s::%s:%s:%s:eth0:off", ip, gateway, mask, hostname)
+}
+
+// DefaultWritableTmpfs returns tmpfs mounts guaranteeing writable
+// /tmp, /run, /var/log, /var/tmp, /var/cache on a read-only squashfs root,
+// skipping paths the user already mounted.
+func DefaultWritableTmpfs(existing []GuestMount) []GuestMount {
+	taken := map[string]bool{}
+	for _, m := range existing {
+		taken[m.Path] = true
+	}
+	var out []GuestMount
+	for _, d := range []TmpfsInput{
+		{Path: "/tmp", SizeBytes: 256 << 20, Mode: "1777"},
+		{Path: "/run", SizeBytes: 64 << 20, Mode: "0755"},
+		{Path: "/var/log", SizeBytes: 64 << 20, Mode: "0755"},
+		{Path: "/var/tmp", SizeBytes: 128 << 20, Mode: "1777"},
+		{Path: "/var/cache", SizeBytes: 128 << 20, Mode: "0755"},
+	} {
+		if !taken[d.Path] {
+			out = append(out, GuestMount{Device: "tmpfs", Path: d.Path, FSType: "tmpfs", SizeBytes: d.SizeBytes, Mode: d.Mode})
+		}
+	}
+	return out
 }

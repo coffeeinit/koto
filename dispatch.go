@@ -33,6 +33,40 @@ func dispatch(argv []string) error {
 		return nil
 	}
 	cmd, rest := argv[0], argv[1:]
+	// Every command answers --help/-h the Docker way: print its help
+	// from the central help file and exit 0, whatever the handler does.
+	if len(rest) > 0 && (rest[0] == "--help" || rest[0] == "-h") {
+		if u, ok := cli.UsageByCmd[cmd]; ok {
+			fmt.Print(u)
+			if len(u) == 0 || u[len(u)-1] != '\n' {
+				fmt.Println()
+			}
+			return nil
+		}
+	}
+	// Group subcommands answer --help/-h too (koto vm balloon show
+	// --help), instead of treating it as a VM name. Only for noun
+	// groups, so workload args (run/exec IMAGE --help) are untouched.
+	switch cmd {
+	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
+		"volume", "image", "registry", "compose", "jailer", "system",
+		"kernel", "agent", "port", "cpu-template", "manifest", "node",
+		"preset", "profile", "security", "os":
+		for _, a := range rest {
+			if a == "--" {
+				break
+			}
+			if a == "--help" || a == "-h" {
+				if u, ok := cli.UsageByCmd[cmd]; ok {
+					fmt.Print(u)
+					if len(u) == 0 || u[len(u)-1] != '\n' {
+						fmt.Println()
+					}
+					return nil
+				}
+			}
+		}
+	}
 	c := vmCmds()
 	switch cmd {
 	// help and version
@@ -44,6 +78,8 @@ func dispatch(argv []string) error {
 		return host.InfoCmd(rest)
 	case "doctor":
 		return host.DoctorCmd(rest)
+	case "node":
+		return host.NodeCmd(rest)
 	case "host":
 		if len(rest) > 0 && rest[0] == "top" {
 			return guestagent.CmdTop(rest[1:])
@@ -127,6 +163,18 @@ func dispatch(argv []string) error {
 		return image.PullCmd(rest)
 	case "convert":
 		return image.ConvertCmd(rest)
+	case "manifest":
+		return image.ManifestCmd(rest)
+	case "search":
+		return image.RegistryGroup(append([]string{"search"}, rest...))
+	case "history":
+		return image.ImageGroup(append([]string{"history"}, rest...), imageDeps())
+	case "commit":
+		return vm.VMGroup(append([]string{"commit"}, rest...), c)
+	case "export":
+		return image.ImageGroup(append([]string{"export"}, rest...), imageDeps())
+	case "import":
+		return image.LoadCmd(rest)
 	case "registry":
 		return image.RegistryGroup(rest)
 	case "login":
@@ -156,7 +204,7 @@ func dispatch(argv []string) error {
 	case "metrics":
 		return metricsGroup(rest)
 	case "snapshot-editor":
-		return errs.NotBuilt("koto snapshot-editor", "Requires the Firecracker snapshot-editor companion tool.")
+		return misc.SnapshotEditorCmd(rest)
 
 	// declarative manifests, presets and compose
 	case "apply":
@@ -187,8 +235,27 @@ func dispatch(argv []string) error {
 		return misc.InitCmd(rest)
 	case "completion":
 		return misc.CompletionCmd(rest)
-	case "install", "uninstall", "upgrade", "debug":
-		return misc.NotBuiltCmd(cmd)
+	case "install":
+		return misc.InstallCmd(rest)
+	case "uninstall":
+		return misc.UninstallCmd(rest)
+	case "upgrade":
+		return misc.UpgradeCmd(rest)
+	case "debug":
+		return debugCmd(rest)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", cmd)
+}
+
+// debugCmd implements koto debug NAME [COMMAND...]: toolbox shell in a
+// running VM via the guest agent, without changing its image.
+func debugCmd(rest []string) error {
+	if len(rest) == 0 {
+		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["debug"])
+	}
+	argv := rest[1:]
+	if len(argv) == 0 {
+		argv = []string{"sh", "-c", "command -v bash >/dev/null && exec bash || exec sh"}
+	}
+	return guestagent.CmdExec(append([]string{rest[0]}, argv...))
 }

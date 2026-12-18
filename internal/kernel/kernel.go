@@ -65,12 +65,12 @@ func Group(rest []string) error {
 	switch verb {
 	case "add":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel add PATH")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelAdd)
 		}
 		return install("kernel-"+util.RandSuffix(6), args[0], "")
 	case "rm":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel rm NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelRm)
 		}
 		return remove(args[0], true)
 	case "ls", "list":
@@ -80,17 +80,17 @@ func Group(rest []string) error {
 		fs := cli.NewFlags()
 		fs.Str("file", &file)
 		fs.Str("version", &version)
-		args, err := fs.Parse(args, "usage: koto kernel install NAME --file PATH [--version V]\n")
+		args, err := fs.Parse(args, cli.UsageKernelInstallFdc3)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 || file == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel install NAME --file PATH [--version V]")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelInstall)
 		}
 		return install(args[0], file, version)
 	case "inspect":
 		if len(args) == 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel inspect NAME...")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelInspect)
 		}
 		var objs []any
 		for _, a := range args {
@@ -105,7 +105,7 @@ func Group(rest []string) error {
 		return verify(args)
 	case "use":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel use NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelUse)
 		}
 		k, err := Load(args[0])
 		if err != nil {
@@ -122,12 +122,12 @@ func Group(rest []string) error {
 		var force bool
 		fs := cli.NewFlags()
 		fs.Bool("f,force", &force)
-		args, err := fs.Parse(args, "usage: koto kernel remove NAME [-f]\n")
+		args, err := fs.Parse(args, cli.UsageKernelRemove)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto kernel remove NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageKernelRemove9289)
 		}
 		return remove(args[0], force)
 	case "-h", "--help", "help":
@@ -141,7 +141,7 @@ func ls(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto kernel ls\n")
+	args, err := fs.Parse(args, cli.UsageKernelLs)
 	if err != nil {
 		return err
 	}
@@ -168,12 +168,27 @@ func install(name, file, version string) error {
 	if !util.FileExists(file) {
 		return errs.NotFound("kernel file", file)
 	}
-	dst := filepath.Join(dirOf(name), "vmlinux")
-	if err := util.CopyFile(file, dst, 0o600); err != nil {
+	// One physical vmlinux per digest: if the same kernel is already
+	// stored under another name, hardlink to it instead of copying.
+	// Every VM references the shared path; the jailer hardlinks it
+	// into the chroot, so N VMs still mean one kernel file on disk.
+	digest, err := util.SHA256File(file)
+	if err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	digest, err := util.SHA256File(dst)
-	if err != nil {
+	dst := filepath.Join(dirOf(name), "vmlinux")
+	src := file
+	for _, k := range List() {
+		if k.Digest == digest && k.Name != name && util.FileExists(k.Path) {
+			src = k.Path
+			break
+		}
+	}
+	if src == file {
+		if err := util.CloneFile(file, dst, 0o600); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+	} else if err := util.LinkOrClone(src, dst, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	k := &Kernel{Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}
@@ -188,7 +203,7 @@ func install(name, file, version string) error {
 // verify checks the digest and the ELF header of one kernel.
 func verify(args []string) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto kernel verify NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageKernelVerify)
 	}
 	k, err := Load(args[0])
 	if err != nil {

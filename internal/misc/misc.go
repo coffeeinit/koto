@@ -4,6 +4,7 @@ package misc
 
 import (
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 
 	"github.com/coffeeinit/koto/internal/config"
@@ -19,7 +20,7 @@ func InitCmd(rest []string) error {
 	for _, arg := range rest {
 		switch arg {
 		case "-h", "--help":
-			return errs.Fail(errs.ExitUsage, "usage: koto init [--simple|--full|--compose]")
+			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		case "--simple":
 			mode = "simple"
 		case "--full":
@@ -27,7 +28,7 @@ func InitCmd(rest []string) error {
 		case "--compose":
 			mode = "compose"
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto init [--simple|--full|--compose]")
+			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		}
 	}
 	path := "koto.yml"
@@ -53,6 +54,8 @@ memory: 256MiB
 cpu_template: None
 tmpfs:
   - /tmp:size=64M,mode=1777
+# Jailer is on by default for new VMs when a usable binary is present;
+# true requires it (fail if unavailable), false opts out.
 jailer: true
 seccomp: advanced
 isolate_localhost: true
@@ -66,6 +69,7 @@ defaults:
   cpus: 1
   memory: 256MiB
   cpu_template: C3
+  # Jailer defaults on for new VMs when usable; true requires it, false opts out.
   jailer: true
   seccomp: advanced
   isolate_localhost: true
@@ -138,12 +142,12 @@ func CompletionCmd(rest []string) error {
 	if len(rest) == 1 {
 		shell = rest[0]
 	} else if len(rest) > 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
+		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
-	const cmds = "run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
+	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
 	case "bash":
-		fmt.Printf(`# koto v1.0.0 bash completion
+		fmt.Printf(`# koto v1.0.0-beta bash completion
 _koto_completions() {
   local cur prev
   cur="${COMP_WORDS[COMP_CWORD]}"
@@ -158,20 +162,20 @@ _koto_completions() {
     network) COMPREPLY=( $(compgen -W "create ls inspect connect disconnect update policy dns route prune rm ip nat firewall" -- "${cur}") ) ;;
     jailer) COMPREPLY=( $(compgen -W "status verify config cgroups limits netns inspect logs cleanup start stop" -- "${cur}") ) ;;
     security) COMPREPLY=( $(compgen -W "check profile" -- "${cur}") ) ;;
-    cpu-template) COMPREPLY=( $(compgen -W "list show init validate" -- "${cur}") ) ;;
+    cpu-template) COMPREPLY=( $(compgen -W "list show init validate helper" -- "${cur}") ) ;;
     snapshot) COMPREPLY=( $(compgen -W "create ls inspect restore export import prune rm" -- "${cur}") ) ;;
     registry) COMPREPLY=( $(compgen -W "ls add inspect login logout rm search" -- "${cur}") ) ;;
     kernel) COMPREPLY=( $(compgen -W "ls install inspect verify use remove" -- "${cur}") ) ;;
     build) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --strip --label --no-cache" -- "${cur}") ) ;;
     convert) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --size --comp --source-format --kernel --strip --label" -- "${cur}") ) ;;
-    run|create) COMPREPLY=( $(compgen -W "-d --name -f --file --pull --cpus --memory --cpu-template --cpu-config -p -v --tmpfs --network --dns --egress --egress-allow --egress-deny --inbound-allow --allow-localhost --jailer --seccomp --seccomp-filter -e -w -u --rm" -- "${cur}") ) ;;
+    run|create) COMPREPLY=( $(compgen -W "-d --name -f --file --pull --cpus --memory --cpu-template --cpu-config -p -v --tmpfs --network --dns --egress --egress-allow --egress-deny --inbound-allow --allow-localhost --jailer --no-jailer --seccomp --seccomp-filter -e -w -u --rm" -- "${cur}") ) ;;
   esac
 }
 complete -F _koto_completions koto
 `, cmds)
 	case "zsh":
 		fmt.Printf(`#compdef koto
-# koto v1.0.0 zsh completion
+# koto v1.0.0-beta zsh completion
 _koto() {
   local -a subcmds
   subcmds=(%s)
@@ -184,25 +188,14 @@ _koto() {
 compdef _koto koto
 `, cmds)
 	case "fish":
-		fmt.Printf("# koto v1.0.0 fish completion\ncomplete -c koto -f\n")
+		fmt.Printf("# koto v1.0.0-beta fish completion\ncomplete -c koto -f\n")
 		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "pull", "push", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "registry", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
 			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
 		}
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto completion bash|zsh|fish")
+		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
 	return nil
-}
-
-// NotBuiltCmd is for commands that are specified but not built (install, uninstall, upgrade, debug).
-func NotBuiltCmd(name string) error {
-	switch name {
-	case "install", "uninstall", "upgrade":
-		return errs.NotBuilt("koto "+name, "Host setup is manual for now: koto doctor lists what is missing.")
-	case "debug":
-		return errs.NotBuilt("koto debug", "Toolbox shell without changing the image. koto exec works today.")
-	}
-	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", name)
 }
 
 // LoginCmd implements koto login [REGISTRY]. With no name it uses the configured registry.
@@ -214,7 +207,7 @@ func LoginCmd(rest []string) error {
 	case 1:
 		registry = rest[0]
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto login [REGISTRY]")
+		return errs.Fail(errs.ExitUsage, cli.UsageLogin)
 	}
 	if registry == "" {
 		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add, or run koto login REGISTRY")
@@ -224,6 +217,9 @@ func LoginCmd(rest []string) error {
 
 // LogoutCmd implements koto logout [REGISTRY]. With no name it clears every saved token.
 func LogoutCmd(rest []string) error {
+	if len(rest) > 1 || (len(rest) == 1 && len(rest[0]) > 0 && rest[0][0] == '-') {
+		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["logout"])
+	}
 	tokens := state.LoadTokens()
 	if len(rest) == 0 {
 		if len(tokens) == 0 {

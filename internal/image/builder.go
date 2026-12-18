@@ -26,6 +26,7 @@ type BuildStep struct {
 type BuildOptions struct {
 	SizeMiB      int
 	SquashfsComp string
+	Progress     *progressReporter
 }
 
 // ParseBuildSteps parses ordered Koto YAML step strings (e.g. "RUN ...", "COPY a b", "SYMLINK tgt link").
@@ -140,6 +141,13 @@ func StepsFromLegacyYML(y *KotoYML) []BuildStep {
 // buildLocal executes a Koto YAML image recipe step-by-step using Koto's own rootfs engine
 // (no external Docker/Buildah daemon or Dockerfile required), printing Step 1/N .. N/N output.
 func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, steps []BuildStep, labels, stripPaths, keepPaths []string, y *KotoYML, opts BuildOptions) error {
+	rep := opts.Progress
+	if rep == nil {
+		rep = humanReporter("build")
+	}
+	if rep.image == "" {
+		rep.image = ref.String()
+	}
 	if fsFormat == "ext4" {
 		if _, err := util.LookTool("mkfs.ext4"); err != nil {
 			return err
@@ -164,7 +172,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	totalSteps := len(steps) + 2
 
 	for _, st := range steps {
-		util.Outf("Step %d/%d : %s", st.Number, totalSteps, st.Raw)
+		rep.step("step", st.Number, totalSteps, fmt.Sprintf("Step %d/%d : %s", st.Number, totalSteps, st.Raw))
 		switch st.Instruction {
 		case "FROM":
 			fields := strings.Fields(st.Args)
@@ -182,7 +190,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 				}
 				break
 			}
-			baseImg, err := resolveOrPullBase(baseName)
+			baseImg, err := resolveOrPullBase(baseName, rep)
 			if err != nil {
 				return err
 			}
@@ -219,7 +227,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 					return errs.Fail(errs.ExitBuild, "copy %s: %v", sRel, err)
 				}
 				if info.IsDir() {
-					if err := util.CopyTree(srcAbs, dstAbs); err != nil {
+					if err := copyContextDir(contextDir, srcAbs, dstAbs, loadKotoIgnore(contextDir)); err != nil {
 						return errs.Fail(errs.ExitBuild, "copy dir: %v", err)
 					}
 				} else {
@@ -272,6 +280,10 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			// Run the build command inside the chroot.
 			cmd := exec.Command("chroot", rootDir, "/bin/sh", "-c", shellCmd)
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if rep.json {
+				// Keep stdout pure NDJSON; guest build output goes to stderr.
+				cmd.Stdout = os.Stderr
+			}
 			runErr := cmd.Run()
 
 			// Restore the original resolver file.
@@ -342,7 +354,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	}
 	EnsureGuestDirs(rootDir)
 
-	util.Outf("Step %d/%d : INSTALL /koto-init (preserving any /init symlink)", len(steps)+1, totalSteps)
+	rep.step("step", len(steps)+1, totalSteps, fmt.Sprintf("Step %d/%d : INSTALL /koto-init (preserving any /init symlink)", len(steps)+1, totalSteps))
 	history = append(history, HistoryStep{Step: "install /koto-init", Size: 0})
 
 	var outRootfs, stepLabel string
@@ -350,7 +362,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	var size int64
 	var err error
 	if fsFormat == "ext4" {
-		util.Outf("Step %d/%d : PACK rootfs.ext4", totalSteps, totalSteps)
+		rep.step("pack", totalSteps, totalSteps, fmt.Sprintf("Step %d/%d : PACK rootfs.ext4", totalSteps, totalSteps))
 		outRootfs = filepath.Join(tmp, "rootfs.ext4")
 		digest, size, err = PackRootfsExt4(rootDir, outRootfs, opts.SizeMiB)
 		stepLabel = "pack ext4"
@@ -359,7 +371,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		if comp == "" {
 			comp = "zstd"
 		}
-		util.Outf("Step %d/%d : PACK rootfs.squashfs (%s)", totalSteps, totalSteps, comp)
+		rep.step("pack", totalSteps, totalSteps, fmt.Sprintf("Step %d/%d : PACK rootfs.squashfs (%s)", totalSteps, totalSteps, comp))
 		outRootfs = filepath.Join(tmp, "rootfs.squashfs")
 		digest, size, err = PackRootfsWithComp(rootDir, outRootfs, comp)
 		stepLabel = "pack squashfs (" + comp + ")"
@@ -380,28 +392,30 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		ID: util.ShortDigest(digest), Digest: digest, Size: size,
 		Kernel: kernelRef, RootfsFormat: fsFormat,
 		Created: util.NowStamp(), Config: ic, History: history, Layers: history,
+		GuestInitDigest: guestInitDigest(),
 	}
 	_ = os.RemoveAll(img.Dir())
 	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	if err := util.CopyFile(outRootfs, img.Rootfs(), 0o600); err != nil {
+	if err := StoreRootfs(outRootfs, img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if err := SaveImage(img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "build", "koto.yml")
-	util.Outf("Successfully built %s (%s)  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))
+	rep.emit(formatEvent("build", fsFormat, digest, size,
+		fmt.Sprintf("Successfully built %s (%s)  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))))
 	return nil
 }
 
-func resolveOrPullBase(baseName string) (*Image, error) {
+func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, error) {
 	if strings.HasPrefix(baseName, "oci://") || strings.HasPrefix(baseName, "docker://") ||
 		strings.HasPrefix(baseName, "oci-archive:") || strings.HasPrefix(baseName, "docker-archive:") ||
 		strings.HasPrefix(baseName, "oci-dir:") {
 		tmpTag := "koto-base-" + util.RandSuffix(6) + ":latest"
-		if err := convertSingleSource(baseName, nil, nil, convertOptions{TargetTag: tmpTag}); err != nil {
+		if err := convertSingleSource(baseName, nil, nil, convertOptions{TargetTag: tmpTag, progress: rep}); err != nil {
 			return nil, errs.Fail(errs.ExitBuild, "convert base %s: %v", baseName, err)
 		}
 		return ResolveImage(tmpTag)
@@ -414,8 +428,12 @@ func resolveOrPullBase(baseName string) (*Image, error) {
 			return baseImg, nil
 		}
 	}
-	util.Outf(" ---> base image %s not cached locally; pulling via OCI v2...", baseName)
-	if perr := PullCmd([]string{baseName}); perr != nil {
+	rep.stage("base-image", "progress", " ---> base image "+baseName+" not cached locally; pulling via OCI v2...")
+	pullArgs := []string{baseName}
+	if rep != nil && rep.json {
+		pullArgs = []string{"--json", baseName}
+	}
+	if perr := PullCmd(pullArgs); perr != nil {
 		return nil, errs.Fail(errs.ExitBuild, "base image %s not found locally and pull failed: %v", baseName, perr)
 	}
 	if baseImg, err := ResolveImage(baseName); err == nil {

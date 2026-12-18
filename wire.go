@@ -14,6 +14,14 @@ import (
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
+func init() {
+	vm.GrowFSHook = guestagent.GrowFS
+	// Packer exec steps run in a throwaway builder microVM on KVM
+	// hosts (labelled chroot fallback otherwise; KOTO_BUILDER_VM=0
+	// opts out). See internal/image/builder_isolation.go.
+	image.BuilderVMHook = supervisor.ExecutePackerPlanInBuilderVM
+}
+
 // vmCmds gives the VM package the functions that live in other packages.
 // It is the only place where those packages are joined to the vm package.
 func vmCmds() vm.Cmds {
@@ -50,7 +58,7 @@ func snapshotHooks() snapshot.Hooks {
 			}
 			return &snapshot.VMInfo{
 				Name: v.Name, State: v.State, Image: v.Image,
-				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP,
+				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP, Passthrough: len(v.Passthrough),
 			}, nil
 		},
 		Names: func() []string {
@@ -153,4 +161,3 @@ func securityHooks() security.Hooks {
 
 // keep errs referenced for future wiring helpers
 var _ = errs.ExitOK
-

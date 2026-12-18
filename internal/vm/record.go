@@ -4,7 +4,9 @@ package vm
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,22 +23,25 @@ import (
 
 // VMMount is one volume or host folder attached to a VM.
 type VMMount struct {
-	DriveID     string          `json:"DriveID,omitempty"`
-	Volume      string          `json:"Volume,omitempty"`   // koto volume name
-	HostPath    string          `json:"HostPath,omitempty"` // host folder, packed at start
-	PathOnHost  string          `json:"PathOnHost,omitempty"`
-	Dest        string          `json:"Dest"`
-	FSType      string          `json:"FSType,omitempty"` // ext4 | squashfs | raw
-	RO          bool            `json:"RO,omitempty"`
-	IOEngine    string          `json:"IOEngine,omitempty"`
-	CacheType   string          `json:"CacheType,omitempty"`
-	NumQueues   int             `json:"NumQueues,omitempty"`
-	BlkSize     int             `json:"BlkSize,omitempty"`
-	Discard     bool            `json:"Discard,omitempty"`
-	ImageFormat string          `json:"ImageFormat,omitempty"`
-	DmbSizeMiB  int             `json:"DmbSizeMiB,omitempty"`
-	PartUUID    string          `json:"PartUUID,omitempty"`
-	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
+	DriveID     string            `json:"DriveID,omitempty"`
+	Volume      string            `json:"Volume,omitempty"`   // koto volume name
+	HostPath    string            `json:"HostPath,omitempty"` // host folder, packed at start
+	PathOnHost  string            `json:"PathOnHost,omitempty"`
+	Dest        string            `json:"Dest"`
+	FSType      string            `json:"FSType,omitempty"` // ext4 | squashfs | raw
+	RO          bool              `json:"RO,omitempty"`
+	IOEngine    string            `json:"IOEngine,omitempty"`
+	CacheType   string            `json:"CacheType,omitempty"`
+	NumQueues   int               `json:"NumQueues,omitempty"`
+	BlkSize     int               `json:"BlkSize,omitempty"`
+	Discard     bool              `json:"Discard,omitempty"`
+	ImageFormat string            `json:"ImageFormat,omitempty"`
+	DmbSizeMiB  int               `json:"DmbSizeMiB,omitempty"`
+	PartUUID    string            `json:"PartUUID,omitempty"`
+	RateLimiter *fc.RateLimiter   `json:"RateLimiter,omitempty"`
+	Topology    *fc.DriveTopology `json:"Topology,omitempty"`
+	IsRoot      bool              `json:"IsRoot,omitempty"`
+	Socket      string            `json:"Socket,omitempty"` // vhost-user-block socket (instead of PathOnHost)
 }
 
 // TmpfsMount is a memory-backed folder inside the guest.
@@ -46,15 +51,16 @@ type TmpfsMount struct {
 	Mode      string `json:"Mode,omitempty"`
 }
 
-// VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0-dev).
+// VMPmemConfig stores a virtio-pmem backing device (Firecracker 1.19.0).
 type VMPmemConfig struct {
-	ID         string `json:"ID"`
-	PathOnHost string `json:"PathOnHost"`
-	RootDevice bool   `json:"RootDevice,omitempty"`
-	ReadOnly   bool   `json:"ReadOnly,omitempty"`
+	ID          string          `json:"ID"`
+	PathOnHost  string          `json:"PathOnHost"`
+	RootDevice  bool            `json:"RootDevice,omitempty"`
+	ReadOnly    bool            `json:"ReadOnly,omitempty"`
+	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
 }
 
-// VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0-dev).
+// VMPassthroughConfig stores a PCIe/VFIO device-passthrough device (Firecracker 1.19.0).
 type VMPassthroughConfig struct {
 	ID         string `json:"ID"`
 	Type       string `json:"Type,omitempty"`
@@ -76,9 +82,26 @@ type BalloonConfig struct {
 
 // MemoryHotplugConfig stores virtio-mem hotplug bounds persisted on the VM record.
 type MemoryHotplugConfig struct {
-	TotalSizeMiB int `json:"TotalSizeMiB"`
-	SlotSizeMiB  int `json:"SlotSizeMiB,omitempty"`
-	BlockSizeMiB int `json:"BlockSizeMiB,omitempty"`
+	TotalSizeMiB     int `json:"TotalSizeMiB"`
+	SlotSizeMiB      int `json:"SlotSizeMiB,omitempty"`
+	BlockSizeMiB     int `json:"BlockSizeMiB,omitempty"`
+	RequestedSizeMiB int `json:"RequestedSizeMiB,omitempty"`
+}
+
+// LoggerConfig stores Firecracker PUT /logger settings persisted on the VM record.
+type LoggerConfig struct {
+	LogPath       string `json:"LogPath,omitempty"`
+	Level         string `json:"Level,omitempty"` // Error|Warning|Info|Debug|Trace|Off
+	ShowLevel     bool   `json:"ShowLevel,omitempty"`
+	ShowLogOrigin bool   `json:"ShowLogOrigin,omitempty"`
+	Module        string `json:"Module,omitempty"`
+}
+
+// MetricsConfig stores Firecracker PUT /metrics settings persisted on the VM record.
+type MetricsConfig struct {
+	MetricsPath string            `json:"MetricsPath,omitempty"`
+	EmitID      bool              `json:"EmitID,omitempty"`
+	Properties  map[string]string `json:"Properties,omitempty"`
 }
 
 // EntropyConfig stores virtio-rng settings persisted on the VM record.
@@ -103,14 +126,21 @@ type MMDSConfig struct {
 	DisableHostGet bool     `json:"DisableHostGet,omitempty"`
 }
 
-// EnclaveConfig stores Firecracker enclave configuration (v1.19.0-dev).
+// EnclaveConfig stores Firecracker enclave configuration (v1.19.0).
 type EnclaveConfig struct {
 	Enabled bool           `json:"Enabled"`
 	Config  map[string]any `json:"Config,omitempty"`
 }
 
 // KotoVM is the record of one microVM. The JSON names are part of the v1 contract.
+// RecordSchemaVersion is the vm.json schema version. Records without
+// it (pre-freeze) are version 0 and read as-is; a record newer than
+// this build understands is refused, never silently mangled. See
+// docs/COMPATIBILITY.md.
+const RecordSchemaVersion = 1
+
 type KotoVM struct {
+	SchemaVersion    int                   `json:"schema_version,omitempty"`
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
@@ -123,6 +153,8 @@ type KotoVM struct {
 	HugePages        string                `json:"HugePages,omitempty"`
 	TrackDirtyPages  bool                  `json:"TrackDirtyPages,omitempty"`
 	PCIeHotplugPorts int                   `json:"PCIeHotplugPorts,omitempty"`
+	MemBackendType   string                `json:"MemBackendType,omitempty"` // SharedMemfd only (machine-config)
+	MemBackendPath   string                `json:"MemBackendPath,omitempty"`
 	Env              []string              `json:"Env,omitempty"`
 	Command          []string              `json:"Command,omitempty"`
 	Entrypoint       []string              `json:"Entrypoint,omitempty"`
@@ -136,15 +168,30 @@ type KotoVM struct {
 	Initrd           string                `json:"Initrd,omitempty"`
 	BootArgs         string                `json:"BootArgs,omitempty"`
 	InitPath         string                `json:"InitPath,omitempty"`
+	VsockID          string                `json:"VsockID,omitempty"`
 	VsockPath        string                `json:"VsockPath,omitempty"`
+	VsockCID         int                   `json:"VsockCID,omitempty"`
+	VsockDisabled    bool                  `json:"VsockDisabled,omitempty"`
+	ExtraInterfaces  []VMInterface         `json:"ExtraInterfaces,omitempty"`
 	VsockDmbMiB      int                   `json:"VsockDmbMiB,omitempty"`
 	HealthCheck      string                `json:"HealthCheck,omitempty"`
+	Liveness         string                `json:"Liveness,omitempty"`
+	Readiness        string                `json:"Readiness,omitempty"`
+	StartupProbe     string                `json:"StartupProbe,omitempty"`
+	Autostart        bool                  `json:"Autostart,omitempty"`
+	CPUSet           string                `json:"CPUSet,omitempty"`
+	CPUShares        int                   `json:"CPUShares,omitempty"`
+	DiskSize         string                `json:"DiskSize,omitempty"`
+	LogMaxSize       string                `json:"LogMaxSize,omitempty"`
+	LogKeep          int                   `json:"LogKeep,omitempty"`
 	Protected        bool                  `json:"Protected,omitempty"`
 	Locked           bool                  `json:"Locked,omitempty"`
 	Preset           string                `json:"Preset,omitempty"`
+	RootfsFormat     string                `json:"RootfsFormat,omitempty"` // expected rootfs format from a preset: squashfs|ext4
 	Ports            []network.PortMap     `json:"Ports,omitempty"`
 	Mounts           []VMMount             `json:"Mounts,omitempty"`
 	Tmpfs            []TmpfsMount          `json:"Tmpfs,omitempty"`
+	WritableOverlay  string                `json:"WritableOverlay,omitempty"` // ext4 volume name for persistent overlay upper
 	Pmem             []VMPmemConfig        `json:"Pmem,omitempty"`
 	Passthrough      []VMPassthroughConfig `json:"Passthrough,omitempty"`
 	Balloon          *BalloonConfig        `json:"Balloon,omitempty"`
@@ -154,8 +201,16 @@ type KotoVM struct {
 	MMDS             *MMDSConfig           `json:"MMDS,omitempty"`
 	Enclave          *EnclaveConfig        `json:"Enclave,omitempty"`
 	Jailer           *jailer.Spec          `json:"Jailer,omitempty"`
-	SeccompMode      string                `json:"SeccompMode,omitempty"`   // advanced | basic | off
-	SeccompFilter    string                `json:"SeccompFilter,omitempty"` // path to custom filter JSON/BPF
+	SeccompMode      string                `json:"SeccompMode,omitempty"`     // advanced | basic | off
+	SeccompFilter    string                `json:"SeccompFilter,omitempty"`   // path to custom filter JSON/BPF
+	Firecracker      *fc.StartOptions      `json:"Firecracker,omitempty"`     // koto firecracker start process flags
+	RootRateLimiter  *fc.RateLimiter       `json:"RootRateLimiter,omitempty"` // root drive rate_limiter
+	RxRateLimiter    *fc.RateLimiter       `json:"RxRateLimiter,omitempty"`   // eth0 rx_rate_limiter
+	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"`   // eth0 tx_rate_limiter
+	Eth0MTU          int                   `json:"Eth0MTU,omitempty"`         // eth0 mtu
+	Eth0DmbSizeMiB   int                   `json:"Eth0DmbSizeMiB,omitempty"`  // eth0 dmb_size_mib
+	Logger           *LoggerConfig         `json:"Logger,omitempty"`
+	Metrics          *MetricsConfig        `json:"Metrics,omitempty"`
 	Network          string                `json:"Network"`
 	IP               string                `json:"IP,omitempty"`
 	MAC              string                `json:"MAC,omitempty"`
@@ -188,6 +243,37 @@ func ConsolePath(name string) string { return filepath.Join(Dir(name), "console.
 // APIPath returns the Firecracker API socket path.
 func APIPath(name string) string { return filepath.Join(Dir(name), "api.sock") }
 
+// VMInterface is an extra network interface persisted on the VM record.
+type VMInterface struct {
+	ID            string          `json:"ID"`
+	HostDev       string          `json:"HostDev"`
+	Network       string          `json:"Network,omitempty"`
+	IP            string          `json:"IP,omitempty"`
+	Prefix        int             `json:"Prefix,omitempty"`
+	MAC           string          `json:"MAC,omitempty"`
+	MTU           int             `json:"MTU,omitempty"`
+	Queues        int             `json:"Queues,omitempty"`
+	DmbSizeMiB    int             `json:"DmbSizeMiB,omitempty"`
+	RxRateLimiter *fc.RateLimiter `json:"RxRateLimiter,omitempty"`
+	TxRateLimiter *fc.RateLimiter `json:"TxRateLimiter,omitempty"`
+}
+
+// VsockIDOf returns the vsock device id (default vsock0).
+func VsockIDOf(v *KotoVM) string {
+	if v.VsockID != "" {
+		return v.VsockID
+	}
+	return "vsock0"
+}
+
+// VsockCIDOf returns the guest vsock CID (default 3).
+func VsockCIDOf(v *KotoVM) int {
+	if v.VsockCID >= 3 {
+		return v.VsockCID
+	}
+	return 3
+}
+
 // VsockPathOf returns the vsock socket path of a VM.
 func VsockPathOf(v *KotoVM) string {
 	if v.VsockPath != "" {
@@ -199,6 +285,58 @@ func VsockPathOf(v *KotoVM) string {
 // ConfigDrive returns the path of the config drive image.
 func ConfigDrive(name string) string { return filepath.Join(Dir(name), "config.ext4") }
 
+// LogPath returns the default Firecracker logger file of a VM.
+func LogPath(name string) string { return filepath.Join(Dir(name), "firecracker.log") }
+
+// LoggerOf returns the effective logger config: the stored config with
+// defaults filled in (log path in the VM dir, level Info).
+func LoggerOf(v *KotoVM) LoggerConfig {
+	out := LoggerConfig{LogPath: LogPath(v.Name), Level: "Info"}
+	if v.Logger != nil {
+		out = *v.Logger
+		if out.LogPath == "" {
+			out.LogPath = LogPath(v.Name)
+		}
+		if out.Level == "" {
+			out.Level = "Info"
+		}
+	}
+	return out
+}
+
+// MetricsOf returns the effective metrics config: the stored config with
+// the metrics path defaulted to the file the VM actually uses.
+func MetricsOf(v *KotoVM) MetricsConfig {
+	out := MetricsConfig{MetricsPath: MetricsPathOf(v)}
+	if v.Metrics != nil {
+		out.EmitID = v.Metrics.EmitID
+		out.Properties = v.Metrics.Properties
+		if v.Metrics.MetricsPath != "" {
+			out.MetricsPath = v.Metrics.MetricsPath
+		}
+	}
+	return out
+}
+
+// MetricsPath returns the Firecracker metrics file of a VM. The
+// supervisor configures it via PUT /metrics before InstanceStart;
+// Firecracker appends one JSON record per flush. It is the file
+// `koto vm metrics` and `koto metrics firecracker` read.
+func MetricsPath(name string) string { return filepath.Join(Dir(name), "metrics.json") }
+
+// MetricsPathOf returns the metrics file a VM actually uses: a custom
+// --metrics-path stored by `koto firecracker start` wins over the
+// koto-managed default.
+func MetricsPathOf(v *KotoVM) string {
+	if v.Metrics != nil && v.Metrics.MetricsPath != "" {
+		return v.Metrics.MetricsPath
+	}
+	if v.Firecracker != nil && v.Firecracker.MetricsPath != "" {
+		return v.Firecracker.MetricsPath
+	}
+	return MetricsPath(v.Name)
+}
+
 // SupLogPath returns the path of the supervisor log.
 func SupLogPath(name string) string { return filepath.Join(Dir(name), "supervisor.log") }
 
@@ -208,10 +346,21 @@ func SnapDir(name, label string) string {
 }
 
 // ReadRecord reads vm.json without the state refresh. The supervisor uses it.
+// A missing record is NotFound; a present but unreadable/corrupt record is a
+// distinct failure, so `ps`/`rm` never silently pretend a broken VM is gone.
 func ReadRecord(name string) (*KotoVM, error) {
 	var v KotoVM
 	if err := util.ReadJSON(JSONPath(name), &v); err != nil {
-		return nil, errs.NotFound("vm", name)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errs.NotFound("vm", name)
+		}
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record is unreadable or corrupt (%s): %v", name, JSONPath(name), err)
+	}
+	if v.Name != name {
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record is corrupt: it names vm %q (%s)", name, v.Name, JSONPath(name))
+	}
+	if v.SchemaVersion > RecordSchemaVersion {
+		return nil, errs.Fail(errs.ExitFailed, "vm %q record schema_version %d is newer than this koto understands (%d); upgrade koto", name, v.SchemaVersion, RecordSchemaVersion)
 	}
 	return &v, nil
 }
@@ -231,7 +380,7 @@ func Load(name string) (*KotoVM, error) {
 
 // Refresh sets the state to exited when the supervisor process is gone.
 func (v *KotoVM) Refresh() {
-	if (v.State == "running" || v.State == "paused") && !util.PidAlive(v.PID) {
+	if (v.State == "running" || v.State == "paused") && !util.PidMatches(v.PID, "supervisor", v.Name) {
 		v.State = "exited"
 		v.FCPID = 0
 		if v.ExitCode == nil {
@@ -245,8 +394,11 @@ func (v *KotoVM) Refresh() {
 	}
 }
 
-// Save writes vm.json.
-func Save(v *KotoVM) error { return util.WriteJSON(JSONPath(v.Name), v) }
+// Save writes vm.json, stamping the current schema version.
+func Save(v *KotoVM) error {
+	v.SchemaVersion = RecordSchemaVersion
+	return util.WriteJSON(JSONPath(v.Name), v)
+}
 
 // List returns every VM record, sorted by name.
 func List() []*KotoVM {
@@ -257,7 +409,10 @@ func List() []*KotoVM {
 			continue
 		}
 		var v KotoVM
-		if util.ReadJSON(JSONPath(e.Name()), &v) == nil {
+		// Skip corrupt records and records whose name does not match their
+		// folder: acting on them would touch another VM's folder. Load(name)
+		// surfaces the corruption for a named VM.
+		if util.ReadJSON(JSONPath(e.Name()), &v) == nil && v.Name == e.Name() {
 			v.Refresh()
 			out = append(out, &v)
 		}
@@ -268,8 +423,14 @@ func List() []*KotoVM {
 
 // TapName returns the host tap device name for a VM (at most 15 characters).
 // TapName returns a deterministic, unique host TAP name (15 characters max).
-func (v *KotoVM) TapName() string {
-	sum := sha256.Sum256([]byte(v.Name))
+func (v *KotoVM) TapName() string { return TapNameFor(v.Name, 0) }
+
+// TapNameFor returns the tap for eth<idx> (0 = primary).
+func TapNameFor(name string, idx int) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s#%d", name, idx)))
+	if idx == 0 {
+		sum = sha256.Sum256([]byte(name))
+	}
 	return "kt-" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -324,8 +485,23 @@ func RestartableNames() []string {
 
 // CleanupVM removes the host resources and the folder of a stopped VM.
 func CleanupVM(v *KotoVM) {
+	if v == nil {
+		return
+	}
 	v.Ports = network.PortsDown(v.Ports)
-	if v.Network != "none" {
+	for _, e := range v.ExtraInterfaces {
+		if e.HostDev != "" {
+			network.VMNetDown(e.HostDev)
+		}
+		if e.Network != "" {
+			if n, err := network.Load(e.Network); err == nil {
+				n.Members = util.RemoveString(n.Members, v.Name)
+				delete(n.Aliases, v.Name)
+				_ = network.Save(n)
+			}
+		}
+	}
+	if v.Network != "" && v.Network != "none" {
 		network.VMNetDown(v.TapName())
 		if n, err := network.Load(v.Network); err == nil {
 			n.Members = util.RemoveString(n.Members, v.Name)

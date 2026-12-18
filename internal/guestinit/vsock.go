@@ -90,13 +90,19 @@ func handleAgentConn(f *os.File, cfg agentproto.GuestConfig, wl *workloadState) 
 		if req.Op == "shutdown" {
 			sig = ""
 		}
+		if req.Op == "shutdown" && wl.pidValue() <= 0 {
+			send(agentproto.Msg{Type: "ok"})
+			syscall.Sync()
+			powerOff()
+			return
+		}
 		if err := wl.signal(sig); err != nil {
 			send(agentproto.Msg{Type: "error", Message: err.Error()})
 		} else {
 			send(agentproto.Msg{Type: "ok"})
 		}
 	case "exec":
-		agentExec(send, req, cfg)
+		agentExec(send, dec, req, cfg)
 	case "stats":
 		send(agentproto.Msg{Type: "result", Stats: collectGuestStats()})
 	case "top":
@@ -138,13 +144,19 @@ func handleAgentConn(f *os.File, cfg agentproto.GuestConfig, wl *workloadState) 
 			data = data[n:]
 		}
 		send(agentproto.Msg{Type: "eof"})
+	case "grow-fs":
+		if err := growFS(req.Path); err != nil {
+			send(agentproto.Msg{Type: "error", Message: err.Error()})
+		} else {
+			send(agentproto.Msg{Type: "ok"})
+		}
 	default:
 		send(agentproto.Msg{Type: "error", Message: "unknown op " + req.Op})
 	}
 }
 
 // agentExec runs one command for the host and streams its output back.
-func agentExec(send func(agentproto.Msg), req agentproto.Msg, cfg agentproto.GuestConfig) {
+func agentExec(send func(agentproto.Msg), dec *json.Decoder, req agentproto.Msg, cfg agentproto.GuestConfig) {
 	if len(req.Argv) == 0 {
 		send(agentproto.Msg{Type: "error", Message: "empty command"})
 		return
@@ -157,6 +169,22 @@ func agentExec(send func(agentproto.Msg), req agentproto.Msg, cfg agentproto.Gue
 	}
 	if cmd.Dir == "" {
 		cmd.Dir = "/"
+	}
+	if req.User != "" {
+		if err := setCmdUser(cmd, req.User); err != nil {
+			send(agentproto.Msg{Type: "error", Message: err.Error()})
+			return
+		}
+	}
+	var stdinW interface{ Write([]byte) (int, error) }
+	var stdinC interface{ Close() error }
+	if req.Stdin || req.TTY {
+		pipe, err := cmd.StdinPipe()
+		if err != nil {
+			send(agentproto.Msg{Type: "error", Message: err.Error()})
+			return
+		}
+		stdinW, stdinC = pipe, pipe
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -171,6 +199,26 @@ func agentExec(send func(agentproto.Msg), req agentproto.Msg, cfg agentproto.Gue
 	if err := cmd.Start(); err != nil {
 		send(agentproto.Msg{Type: "error", Message: err.Error()})
 		return
+	}
+	if stdinW != nil {
+		go func() {
+			defer stdinC.Close()
+			for {
+				var m agentproto.Msg
+				if err := dec.Decode(&m); err != nil {
+					return
+				}
+				if m.Type == "stdin-eof" {
+					return
+				}
+				if m.Type == "stdin" {
+					data, _ := base64.StdEncoding.DecodeString(m.Data)
+					if _, err := stdinW.Write(data); err != nil {
+						return
+					}
+				}
+			}
+		}()
 	}
 	ch := registerWaiter(cmd.Process.Pid)
 	var wg sync.WaitGroup

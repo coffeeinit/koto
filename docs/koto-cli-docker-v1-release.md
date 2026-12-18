@@ -1,8 +1,8 @@
 # Koto CLI — Docker-Style Command Reference (Release 1)
 
 **Release:** v1
-**Target runtime:** Firecracker v1.19.0-dev
-**Status:** Planned. No command is implemented.
+**Target runtime:** Firecracker v1.19.0
+**Status:** Implemented in large part; verification in progress (2026-12-18). Most commands exist in code; a command counts as implemented only when its tests pass (Appendix D). KVM/Firecracker 1.19 e2e verification is pending on a KVM host — do not call this GA until §30 passes there.
 **Scope:** Single-host Firecracker microVM runtime.
 
 Koto provides a Docker-style CLI for managing Firecracker microVMs.
@@ -42,7 +42,7 @@ Kubernetes-style resources and multi-node scheduling are reserved for v2.
 | Tag | Meaning |
 |---|---|
 | `[agent]` | Requires the Koto guest agent. |
-| `[verify]` | Requires validation against the pinned Firecracker v1.19.0-dev binary. |
+| `[verify]` | Requires validation against the pinned Firecracker v1.19.0 binary. |
 | `[host]` | Runs on the host. |
 | `[runtime]` | Controls the Firecracker process or VM. |
 
@@ -332,9 +332,9 @@ Koto must validate:
 - Balloon configuration.
 - Serial output.
 - Entropy device.
-- Enclave configuration (1.19.0-dev).
-- Pmem devices (1.19.0-dev).
-- PCI device passthrough (1.19.0-dev).
+- Enclave configuration (1.19.0).
+- Pmem devices (1.19.0).
+- PCI device passthrough (1.19.0).
 
 Configuration changes must be checked against the Firecracker API's runtime mutability rules.
 
@@ -392,7 +392,7 @@ koto vm drive io-engine set <vm> <drive-id>
 koto vm drive rate-limit set <vm> <drive-id>
 koto vm drive rate-limit rm <vm> <drive-id>
 
-# 1.19.0-dev drive fields
+# 1.19.0 drive fields
 koto vm drive num-queues set <vm> <drive-id> <n>
 koto vm drive blk-size set <vm> <drive-id> <n>
 koto vm drive discard set <vm> <drive-id> [--on|--off]
@@ -497,16 +497,22 @@ koto vm network-interface rate-limit rm <vm> <iface-id>
 
 ### Network rate limits
 
-The `rate-limit set` command accepts:
+The `rate-limit set` command accepts token-bucket flags per direction:
 
 ```text
---rx-bw <bytes-per-second>
---tx-bw <bytes-per-second>
+--rx-bw <bytes> [--rx-refill <ms>] [--rx-burst <bytes>] [--rx-ops <n>] [--rx-ops-refill <ms>]
+--tx-bw <bytes> [--tx-refill <ms>] [--tx-burst <bytes>] [--tx-ops <n>] [--tx-ops-refill <ms>]
 ```
 
+`--rx-bw`/`--tx-bw` alone mean bytes per second (refill defaults to 1000ms).
 At least one direction is required.
 
 Changing one direction must leave the other direction unchanged.
+
+Drive and pmem rate limits use the same buckets without a direction:
+`--bw-size`, `--bw-refill`, `--one-time-burst`, `--ops-size`, `--ops-refill`
+(`--bw-bytes` remains as an alias of `--bw-size`). Rate limits are stored on
+the VM record, re-applied at boot, and PATCHed live when the VM is running.
 
 ### Firewall rules
 
@@ -561,7 +567,7 @@ Vsock is a transport. The Koto guest-agent protocol runs over it.
 
 MMDS provides metadata to the guest. Koto manages the metadata content and its configuration.
 
-`koto vm mmds config set` accepts `--disable-host-get` (1.19.0-dev) to block `GET /mmds` from the host.
+`koto vm mmds config set` accepts `--disable-host-get` (1.19.0) to block `GET /mmds` from the host.
 
 ---
 
@@ -598,7 +604,7 @@ A VM snapshot and a volume backup are different operations.
 
 Snapshot compatibility must be checked before restore.
 
-### `koto snapshot restore` flags (1.19.0-dev)
+### `koto snapshot restore` flags (1.19.0)
 
 ```text
 --resume                    resume the VM after load
@@ -801,7 +807,7 @@ koto vm action <vm> <FlushMetrics|InstanceStart|SendCtrlAltDel>
 
 The command names above are proposed Koto interfaces.
 
-Every action must be checked against the exact Firecracker v1.19.0-dev API.
+Every action must be checked against the exact Firecracker v1.19.0 API.
 
 ---
 
@@ -817,6 +823,16 @@ koto firecracker seccomp inspect <vm>
 ```
 
 Koto manages the Firecracker process.
+
+`koto firecracker start <vm>` accepts the Firecracker process flags in §27.
+They are stored on the VM record and reused by later starts; passing an empty
+value clears one. `--level` is the Firecracker *logger* level
+(Error|Warning|Info|Debug|Trace|Off) and requires `--log-path`.
+`--config-file` makes Firecracker configure and start the VM itself (Koto
+sends no API configuration); `--no-api` requires `--config-file`. A custom
+`--api-sock` is symlinked to the VM's canonical socket path. Host-path flags
+(`--api-sock`, `--config-file`, `--log-path`, `--metrics-path`, `--no-api`)
+are rejected for jailer VMs, whose Firecracker cannot see host paths.
 
 It must track:
 
@@ -897,6 +913,15 @@ Compose is an alias layer for declarative Koto resources.
 
 It does not provide Kubernetes-style scheduling.
 
+Compose fidelity rules: `${VAR}` interpolation, `env_file`, long-syntax
+ports/volumes, `depends_on` conditions, `deploy.resources.limits`,
+`container_name`, `healthcheck.test`, and service-name arguments
+(`compose up|ps|logs|start|stop|restart|rm|top [SERVICE...]`) are supported.
+A key Koto cannot honour (e.g. `privileged`, `build.dockerfile`, multiple
+networks per service) is an error, never silently ignored; `x-*` extension
+keys are allowed. Named volumes are created on `up`; networks must already
+exist (`koto network create`).
+
 ---
 
 # 22. Docker aliases
@@ -943,7 +968,7 @@ Aliases must call canonical commands. They must not implement a second copy of t
 
 This table maps proposed Koto commands to Firecracker resources.
 
-It is a coverage checklist. Every row must pass integration tests against the pinned 1.19.0-dev binary before the corresponding command is marked implemented.
+It is a coverage checklist. Every row must pass integration tests against the pinned 1.19.0 binary before the corresponding command is marked implemented.
 
 | Firecracker resource | Koto command | Validation |
 |---|---|---|
@@ -1008,8 +1033,8 @@ Do not map these operations directly to Firecracker API endpoints.
 | `koto vm history` | Not defined in v1 |
 | `koto create` | Docker alias for `koto vm create` |
 | `koto apply` | Declarative resource creation and update |
-| `koto vm enclave` | Nitro Enclave configuration (1.19.0-dev `/enclave` endpoint) |
-| `koto vm device-passthrough` | PCI device passthrough via the 1.19.0-dev `/device-passthrough/{id}` endpoint — not a generic VFIO passthrough interface |
+| `koto vm enclave` | Nitro Enclave configuration (1.19.0 `/enclave` endpoint) |
+| `koto vm device-passthrough` | PCI device passthrough via the 1.19.0 `/device-passthrough/{id}` endpoint — not a generic VFIO passthrough interface |
 
 ---
 
@@ -1173,8 +1198,8 @@ Flags are part of the command interface. They are not separate commands.
 | `koto vm metrics export <name>` | `-o` |
 | `koto vm mmds config set <vm>` | `--ipv4`, `--version`, `--disable-host-get` |
 | `koto vm mmds set <vm>` | `-f` |
-| `koto vm network-interface add <vm>` | `--host-dev`, `--mac`, `--mtu`, `--queues`, `--dmb-size` |
-| `koto vm network-interface rate-limit set <vm> <iface-id>` | `--rx-bw`, `--tx-bw` |
+| `koto vm network-interface add <vm>` | `--host-dev`, `--mac`, `--mtu`, `--dmb-size` |
+| `koto vm network-interface rate-limit set <vm> <iface-id>` | `--rx-bw`, `--rx-refill`, `--rx-burst`, `--rx-ops`, `--rx-ops-refill`, `--tx-bw`, `--tx-refill`, `--tx-burst`, `--tx-ops`, `--tx-ops-refill` |
 | `koto vm network-interface rm <vm> <iface-id>` | `--force` |
 | `koto vm pmem add <vm>` | `--id`, `--path`, `--root`, `--readonly` |
 | `koto vm pmem rm <vm> <id>` | `--force` |
@@ -1197,20 +1222,20 @@ Do not silently ignore unsupported flags.
 
 # 28. Firecracker release verification
 
-Target release: Firecracker v1.19.0-dev.
+Target release: Firecracker v1.19.0.
 
 The implementation must use the matching API schema.
 
-The 1.19.0-dev Swagger is the source of truth. Each `[verify]` item below clears once its integration test passes against the pinned binary.
+The 1.19.0 Swagger is the source of truth. Each `[verify]` item below clears once its integration test passes against the pinned binary.
 
 | Feature | Requirement |
 |---|---|
-| Machine configuration | Verify request and response schema (`pcie_hotplug_ports` is 1.19.0-dev) |
+| Machine configuration | Verify request and response schema (`pcie_hotplug_ports` is 1.19.0) |
 | CPU configuration | Verify endpoint and supported templates |
 | Drive updates | Verify mutable fields |
 | Network updates | Verify mutable fields |
 | Vsock | Verify configuration and lifecycle |
-| MMDS | Verify metadata and version configuration (`disable_host_get` is 1.19.0-dev) |
+| MMDS | Verify metadata and version configuration (`disable_host_get` is 1.19.0) |
 | Balloon | Verify endpoint and guest support (hinting/statistics) |
 | Entropy | Verify availability |
 | Serial | Verify configuration (rate_limiter) |
@@ -1218,7 +1243,7 @@ The 1.19.0-dev Swagger is the source of truth. Each `[verify]` item below clears
 | Enclave | Verify endpoint and CPU pool behavior |
 | Pmem | Verify endpoint and hot-unplug |
 | Device passthrough | Verify endpoint and hot-unplug |
-| Snapshots | Verify create and restore formats (SharedMemfd backend is 1.19.0-dev) |
+| Snapshots | Verify create and restore formats (SharedMemfd backend is 1.19.0) |
 | Metrics | Verify flush operation |
 | Jailer | Verify command-line options |
 | Companion tools | Verify binary availability |
@@ -1305,7 +1330,7 @@ Mark uncertain operations `[verify]` until the exact binary and schema pass test
 - Prune.
 - Diagnostics.
 
-## P7 — 1.19.0-dev features
+## P7 — 1.19.0 features
 
 - Enclave configuration.
 - Pmem devices.
@@ -1407,7 +1432,7 @@ These features require separate designs and release decisions.
 
 # 32. Release compatibility policy
 
-Koto v1 targets Firecracker v1.19.0-dev.
+Koto v1 targets Firecracker v1.19.0.
 
 Koto must:
 
@@ -1521,7 +1546,7 @@ Do not implement the entire command list before this workflow works.
 | `koto snapshot create` | Snapshot schema (`snapshot_type`, `sync_snapshot_files`) |
 | `koto snapshot restore` | Restore schema (`SharedMemfd`, overrides) |
 
-All verification runs against the pinned Firecracker v1.19.0-dev binary. An item stays `[verify]` until its integration test passes.
+All verification runs against the pinned Firecracker v1.19.0 binary. An item stays `[verify]` until its integration test passes.
 
 # Appendix C — Internal Go package layout
 

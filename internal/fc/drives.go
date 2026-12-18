@@ -15,19 +15,21 @@ type RateLimiter struct {
 	Ops       *TokenBucket `json:"ops,omitempty"`
 }
 
-// DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0-dev.
+// DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0.
+// DriveTopology maps swagger BlockTopology.
 type DriveTopology struct {
-	LogicalBlockSize  int `json:"logical_block_size,omitempty"`
-	PhysicalBlockSize int `json:"physical_block_size,omitempty"`
-	OptIOSize         int `json:"opt_io_size,omitempty"`
+	PhysicalBlockExp int `json:"physical_block_exp,omitempty"`
+	AlignmentOffset  int `json:"alignment_offset,omitempty"`
+	MinIOSize        int `json:"min_io_size,omitempty"`
+	OptIOSize        int `json:"opt_io_size,omitempty"`
 }
 
-// Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0-dev).
+// Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0).
 type Drive struct {
 	DriveID     string         `json:"drive_id"`
-	PathOnHost  string         `json:"path_on_host"`
+	PathOnHost  string         `json:"path_on_host,omitempty"` // omitted for socket (vhost-user) drives
 	IsRoot      bool           `json:"is_root_device"`
-	IsReadOnly  bool           `json:"is_read_only"`
+	IsReadOnly  bool           `json:"is_read_only,omitempty"` // omitted for socket (vhost-user) drives
 	PartUUID    string         `json:"partuuid,omitempty"`
 	IOEngine    string         `json:"io_engine,omitempty"`    // Sync|Async
 	CacheType   string         `json:"cache_type,omitempty"`   // Unsafe|Writeback
@@ -37,6 +39,7 @@ type Drive struct {
 	ImageFormat string         `json:"image_format,omitempty"` // Raw|Vmdk
 	DmbSizeMiB  int            `json:"dmb_size_mib,omitempty"` // bounce-buffer MiB
 	Topology    *DriveTopology `json:"topology,omitempty"`
+	Socket      string         `json:"socket,omitempty"` // vhost-user-block socket path
 	RateLimiter *RateLimiter   `json:"rate_limiter,omitempty"`
 }
 
@@ -55,11 +58,7 @@ func (c *Client) PatchDrive(p DrivePatch) error {
 	return c.Do("PATCH", "/drives/"+url.PathEscape(p.DriveID), p)
 }
 
-// DeleteDrive hot-unplugs a drive in Firecracker 1.19.0-dev (requires PCIe hotplug ports).
+// DeleteDrive hot-unplugs a drive in Firecracker 1.19.0 (requires PCIe hotplug ports).
 func (c *Client) DeleteDrive(driveID string, force bool) error {
-	path := "/drives/" + url.PathEscape(driveID)
-	if force {
-		path += "?force=true"
-	}
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", "/drives/"+url.PathEscape(driveID), UnplugParams{Force: force})
 }

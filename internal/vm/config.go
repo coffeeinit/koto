@@ -13,14 +13,155 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/util"
 )
+
+// printJSON prints one JSON object (the swagger shape of a config
+// resource), matching what the live Firecracker GET returns.
+func printJSON(v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	fmt.Println(string(data))
+	return nil
+}
+
+// rlJSON renders a rate limiter compactly for ls lines ("null" when unset).
+func rlJSON(rl *fc.RateLimiter) string {
+	if rl == nil {
+		return "null"
+	}
+	data, _ := json.Marshal(rl)
+	return string(data)
+}
+
+// parseBurst parses a one_time_burst size; "0" clears the burst.
+func parseBurst(s string) (int64, error) {
+	if s == "0" {
+		return 0, nil
+	}
+	return util.ParseSize(s)
+}
+
+func balloonShape(v *KotoVM) map[string]any {
+	b := BalloonConfig{}
+	if v.Balloon != nil {
+		b = *v.Balloon
+	}
+	return map[string]any{
+		"amount_mib": b.TargetMiB, "deflate_on_oom": b.DeflateOnOOM,
+		"stats_polling_interval_s": b.StatsPollingIntervalS,
+		"free_page_reporting":      b.FreePageReporting,
+		"free_page_hinting":        b.FreePageHinting,
+	}
+}
+
+func fcBalloon(v *KotoVM) fc.Balloon {
+	b := BalloonConfig{}
+	if v.Balloon != nil {
+		b = *v.Balloon
+	}
+	return fc.Balloon{
+		AmountMiB: b.TargetMiB, DeflateOnOOM: b.DeflateOnOOM,
+		StatsPollingIntervalS: b.StatsPollingIntervalS,
+		FreePageReporting:     b.FreePageReporting,
+		FreePageHinting:       b.FreePageHinting,
+	}
+}
+
+func enclaveShape(v *KotoVM) map[string]any {
+	var cfg fc.EnclaveConfig
+	if v.Enclave != nil && v.Enclave.Config != nil {
+		if raw, err := json.Marshal(v.Enclave.Config); err == nil {
+			_ = json.Unmarshal(raw, &cfg)
+		}
+	}
+	cpuIDs := cfg.CPUIDs
+	if cpuIDs == nil {
+		cpuIDs = []int{}
+	}
+	numa := cfg.NumaNodes
+	if numa == nil {
+		numa = []fc.EnclaveNumaNode{}
+	}
+	return map[string]any{
+		"cpu_ids": cpuIDs, "debug_mode": cfg.DebugMode, "direct_mode": cfg.DirectMode,
+		"cpu_overcommit": cfg.CPUOvercommit, "cpu_accounting": cfg.CPUAccounting,
+		"hotplug_mode": cfg.HotplugMode, "numa_nodes": numa,
+	}
+}
+
+func cpuConfigShape(v *KotoVM) map[string]any {
+	var cfg fc.CpuConfig
+	if v.CustomCPUConfig != nil {
+		cfg = *v.CustomCPUConfig
+	}
+	orEmpty := func(s []string) []string {
+		if s == nil {
+			return []string{}
+		}
+		return s
+	}
+	cpuid := cfg.CpuidModifiers
+	if cpuid == nil {
+		cpuid = []fc.CpuidLeafModifier{}
+	}
+	msr := cfg.MsrModifiers
+	if msr == nil {
+		msr = []fc.MsrModifier{}
+	}
+	reg := cfg.RegModifiers
+	if reg == nil {
+		reg = []fc.ArmRegisterModifier{}
+	}
+	vcpu := cfg.VcpuFeatures
+	if vcpu == nil {
+		vcpu = []fc.VcpuFeatures{}
+	}
+	return map[string]any{
+		"kvm_capabilities": orEmpty(cfg.KvmCapabilities),
+		"cpuid_modifiers":  cpuid, "msr_modifiers": msr,
+		"reg_modifiers": reg, "vcpu_features": vcpu,
+	}
+}
+
+func loggerShape(v *KotoVM) map[string]any {
+	l := LoggerOf(v)
+	return map[string]any{
+		"log_path": l.LogPath, "level": l.Level, "show_level": l.ShowLevel,
+		"show_log_origin": l.ShowLogOrigin, "module": l.Module,
+	}
+}
+
+func fcLogger(v *KotoVM) fc.Logger {
+	l := LoggerOf(v)
+	return fc.Logger{
+		LogPath: l.LogPath, Level: l.Level, ShowLevel: l.ShowLevel,
+		ShowLogOrigin: l.ShowLogOrigin, Module: l.Module,
+	}
+}
+
+func metricsShape(v *KotoVM) map[string]any {
+	m := MetricsOf(v)
+	props := m.Properties
+	if props == nil {
+		props = map[string]string{}
+	}
+	return map[string]any{
+		"metrics_path": m.MetricsPath, "emit_id": m.EmitID, "properties": props,
+	}
+}
+
+func fcMetrics(v *KotoVM) fc.Metrics {
+	m := MetricsOf(v)
+	return fc.Metrics{MetricsPath: m.MetricsPath, EmitID: m.EmitID, Properties: m.Properties}
+}
 
 // InstanceInfoCmd implements koto vm instance-info NAME via Firecracker GET /.
 func InstanceInfoCmd(rest []string) error {
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm instance-info NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmInstanceInfo)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -28,9 +169,10 @@ func InstanceInfoCmd(rest []string) error {
 	}
 	if v.State == "running" || v.State == "paused" {
 		info, err := fc.NewClient(APIPath(v.Name)).GetInstanceInfo()
-		if err == nil {
-			return cli.InspectObjects([]any{info}, "")
+		if err != nil {
+			return err
 		}
+		return cli.InspectObjects([]any{info}, "")
 	}
 	return cli.InspectObjects([]any{fc.InstanceInfo{
 		ID:         v.Name,
@@ -40,63 +182,6 @@ func InstanceInfoCmd(rest []string) error {
 	}}, "")
 }
 
-// MetricsCmd implements koto vm metrics NAME [-o FILE] and koto vm metrics-export.
-func MetricsCmd(rest []string, export bool) error {
-	var output string
-	var watch bool
-	var interval int
-	fs := cli.NewFlags()
-	fs.Bool("watch", &watch)
-	fs.Int("interval", &interval)
-	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, "usage: koto vm metrics NAME [--interval SECONDS] [--watch]")
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm metrics NAME")
-	}
-	v, err := Load(args[0])
-	if err != nil {
-		return err
-	}
-	line := fmt.Sprintf("CPU=%d MemoryMiB=%d State=%s IP=%s", v.CPUs, v.MemoryMiB, v.State, v.IP)
-	if export && output != "" {
-		if err := os.WriteFile(output, []byte(line+"\n"), 0o600); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		util.Outf("%s", output)
-		return nil
-	}
-	util.Outf("%s", line)
-	return nil
-}
-
-// DiffCmd implements koto vm diff NAME. It is not built: the rootfs is read-only.
-func DiffCmd(rest []string) error {
-	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm diff NAME")
-	}
-	if _, err := Load(rest[0]); err != nil {
-		return err
-	}
-	return errs.NotBuilt("koto vm diff", "The rootfs is read-only and the runtime does not retain a writable-root overlay to compare.")
-}
-
-// CommitCmd implements koto vm commit NAME IMAGE. It is not built for the same reason as diff.
-func CommitCmd(rest []string) error {
-	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm commit NAME IMAGE")
-	}
-	if _, err := Load(rest[0]); err != nil {
-		return err
-	}
-	if _, err := image.ParseImageRef(rest[1]); err != nil {
-		return err
-	}
-	return errs.NotBuilt("koto vm commit", "The rootfs is read-only and the runtime does not retain a writable-root overlay to commit.")
-}
-
 // ResizeCmd implements koto vm resize NAME --cpus N --memory MiB (also koto vm update).
 func ResizeCmd(rest []string) error {
 	var cpus int
@@ -104,12 +189,12 @@ func ResizeCmd(rest []string) error {
 	fs := cli.NewFlags()
 	fs.Int("cpus", &cpus)
 	fs.Str("memory", &memory)
-	args, err := fs.Parse(rest, "usage: koto vm resize NAME --cpus N --memory MiB")
+	args, err := fs.Parse(rest, cli.UsageVmResize)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm resize NAME --cpus N --memory MiB")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmResize)
 	}
 	v, err := Load(args[0])
 	if err != nil {
@@ -119,8 +204,8 @@ func ResizeCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before resizing it", v.Name)
 	}
 	if cpus > 0 {
-		if cpus > 32 {
-			return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..32)", cpus)
+		if cpus > 64 {
+			return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
 		}
 		v.CPUs = cpus
 	}
@@ -143,7 +228,7 @@ func ResizeCmd(rest []string) error {
 // BootSourceCmd implements koto vm boot-source show|set.
 func BootSourceCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm boot-source <show|set> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmBootSource)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -152,57 +237,66 @@ func BootSourceCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		data, err := client.Get("/boot-source")
-		if err != nil {
-			return err
-		}
-		fmt.Print(string(data))
-		return nil
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
+		return printJSON(map[string]any{
+			"kernel_image_path": KernelPathFor(v),
+			"boot_args":         v.BootArgs,
+			"initrd_path":       v.Initrd,
+		})
 	case "set":
 		var kernel, argsText, initrd string
 		fs := cli.NewFlags()
 		fs.Str("kernel", &kernel)
 		fs.Str("args", &argsText)
 		fs.Str("initrd", &initrd)
-		args, err := fs.Parse(rest[2:], "usage: koto vm boot-source set VM --kernel PATH [--args ARGS] [--initrd PATH]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmBootSourceSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || kernel == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm boot-source set VM --kernel PATH [--args ARGS] [--initrd PATH]")
+		if len(args) != 0 || !fs.Seen("kernel,args,initrd") {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBootSourceSet)
 		}
-		v.Kernel = kernel
-		if argsText != "" {
-			v.BootArgs = argsText
+		if fs.Seen("kernel") && kernel == "" {
+			return errs.Fail(errs.ExitUsage, "--kernel must not be empty")
 		}
-		if initrd != "" {
-			v.Initrd = initrd
-		}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		if fs.Seen("kernel") {
+			v.Kernel = kernel
+		}
+		if fs.Seen("args") {
+			v.BootArgs = argsText
+		}
+		if fs.Seen("initrd") {
+			v.Initrd = initrd
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutBootSource(fc.BootSource{
-				KernelImagePath: kernel,
-				BootArgs:        argsText,
-				InitrdPath:      initrd,
+				KernelImagePath: KernelPathFor(v),
+				BootArgs:        v.BootArgs,
+				InitrdPath:      v.Initrd,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm boot-source <show|set> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmBootSource)
 	}
 }
 
-// MachineConfigCmd implements koto vm machine-config show|set|patch (Firecracker v1.19.0-dev).
+// MachineConfigCmd implements koto vm machine-config show|set|patch (Firecracker v1.19.0).
 func MachineConfigCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm machine-config <show|set|patch>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfig8A46)
 	}
 	verb := rest[0]
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm machine-config %s VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfig, verb)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -210,28 +304,58 @@ func MachineConfigCmd(rest []string) error {
 	}
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
-	case "show":
+	case "show", "get":
+		jsonOut := false
+		for _, a := range rest[2:] {
+			if a == "--json" || a == "json" {
+				jsonOut = true
+			} else if a != "-o" {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfig, verb)
+			}
+		}
+		// Full swagger MachineConfiguration with defaults explicit.
+		cfg := map[string]any{
+			"vcpu_count": v.CPUs, "mem_size_mib": v.MemoryMiB, "smt": v.SMT,
+			"cpu_template":       orDefault(v.CPUTemplate, "None"),
+			"huge_pages":         orDefault(v.HugePages, "None"),
+			"track_dirty_pages":  v.TrackDirtyPages,
+			"pcie_hotplug_ports": v.PCIeHotplugPorts,
+			"mem_backend":        memBackendOf(v),
+		}
 		if v.State == "running" || v.State == "paused" {
 			data, err := client.Get("/machine-config")
 			if err != nil {
 				return err
 			}
-			fmt.Print(string(data))
+			var live map[string]any
+			if json.Unmarshal(data, &live) == nil {
+				for k, val := range live {
+					cfg[k] = val
+				}
+			}
+		}
+		if jsonOut {
+			data, _ := json.MarshalIndent(cfg, "", "  ")
+			fmt.Println(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{fc.MachineConfiguration{
-			VcpuCount:        v.CPUs,
-			MemSizeMiB:       v.MemoryMiB,
-			SMT:              v.SMT,
-			CPUTemplate:      v.CPUTemplate,
-			HugePages:        v.HugePages,
-			TrackDirtyPages:  v.TrackDirtyPages,
-			PCIeHotplugPorts: v.PCIeHotplugPorts,
-		}}, "")
+		mb := "null"
+		if b := memBackendOf(v); b != nil {
+			mb = b.BackendType + ":" + b.BackendPath
+		}
+		util.Outf("vcpu_count          %v", cfg["vcpu_count"])
+		util.Outf("mem_size_mib        %v", cfg["mem_size_mib"])
+		util.Outf("smt                 %v", cfg["smt"])
+		util.Outf("cpu_template        %v", cfg["cpu_template"])
+		util.Outf("huge_pages          %v", cfg["huge_pages"])
+		util.Outf("track_dirty_pages   %v", cfg["track_dirty_pages"])
+		util.Outf("pcie_hotplug_ports  %v", cfg["pcie_hotplug_ports"])
+		util.Outf("mem_backend         %s", mb)
+		return nil
 	case "set":
 		var cpus, memMiB, pciePorts int
 		var smt, trackDirty bool
-		var cpuTemplate, hugePages, memStr string
+		var cpuTemplate, hugePages, memStr, memBackend string
 		pciePorts = -1
 		fs := cli.NewFlags()
 		fs.Int("vcpus", &cpus)
@@ -242,12 +366,13 @@ func MachineConfigCmd(rest []string) error {
 		fs.Str("huge-pages,hugepages", &hugePages)
 		fs.Bool("track-dirty-pages", &trackDirty)
 		fs.Int("pcie-hotplug-ports", &pciePorts)
-		args, err := fs.Parse(rest[2:], "usage: koto vm machine-config set VM [--vcpus N] [--memory MiB] [--smt] [--cpu-template T] [--huge-pages H] [--track-dirty-pages] [--pcie-hotplug-ports N]")
+		fs.Str("mem-backend", &memBackend)
+		args, err := fs.Parse(rest[2:], cli.UsageVmMachineConfigSet)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm machine-config set VM [flags]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfigSetBb82)
 		}
 		if memStr != "" {
 			memMiB, err = util.ParseMemory(memStr)
@@ -264,6 +389,23 @@ func MachineConfigCmd(rest []string) error {
 		if pciePorts >= 0 && pciePorts > 31 {
 			return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pciePorts)
 		}
+		var memBackendType, memBackendPath string
+		clearMemBackend := fs.Seen("mem-backend") &&
+			(memBackend == "" || strings.EqualFold(memBackend, "none"))
+		if memBackend != "" && !clearMemBackend {
+			typ, path, ok := strings.Cut(memBackend, ":")
+			if typ == "File" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q: machine-config accepts SharedMemfd:/path only (File is a snapshot-load backend)", memBackend)
+			}
+			if !ok || typ != "SharedMemfd" || path == "" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want SharedMemfd:/path, or --mem-backend= to unset)", memBackend)
+			}
+			memBackendType, memBackendPath = typ, path
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		patch := fc.MachineConfigPatch{}
 		if cpus > 0 {
 			v.CPUs = cpus
@@ -273,8 +415,8 @@ func MachineConfigCmd(rest []string) error {
 			v.MemoryMiB = memMiB
 			patch.MemSizeMiB = &memMiB
 		}
-		if smt {
-			v.SMT = true
+		if fs.Seen("smt") {
+			v.SMT = smt
 			patch.SMT = &smt
 		}
 		if cpuTemplate != "" {
@@ -285,19 +427,36 @@ func MachineConfigCmd(rest []string) error {
 			v.HugePages = hugePages
 			patch.HugePages = &hugePages
 		}
-		if trackDirty {
-			v.TrackDirtyPages = true
+		if fs.Seen("track-dirty-pages") {
+			v.TrackDirtyPages = trackDirty
 			patch.TrackDirtyPages = &trackDirty
 		}
 		if pciePorts >= 0 {
 			v.PCIeHotplugPorts = pciePorts
 			patch.PCIeHotplugPorts = &pciePorts
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
+		if clearMemBackend {
+			v.MemBackendType, v.MemBackendPath = "", ""
+		} else if memBackend != "" {
+			v.MemBackendType, v.MemBackendPath = memBackendType, memBackendPath
+			patch.MemBackend = &fc.MemBackend{BackendType: memBackendType, BackendPath: memBackendPath}
 		}
-		if v.State == "running" || v.State == "paused" {
+		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			if clearMemBackend {
+				// Clearing needs an explicit null; the typed patch
+				// omits a nil mem_backend.
+				raw, _ := json.Marshal(patch)
+				body := map[string]any{}
+				_ = json.Unmarshal(raw, &body)
+				body["mem_backend"] = nil
+				return client.Do("PATCH", "/machine-config", body)
+			}
 			return client.PatchMachineConfig(patch)
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -305,31 +464,122 @@ func MachineConfigCmd(rest []string) error {
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
-		args, err := fs.Parse(rest[2:], "usage: koto vm machine-config patch VM -f FILE")
+		args, err := fs.Parse(rest[2:], cli.UsageVmMachineConfigPatch)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || file == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm machine-config patch VM -f FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfigPatch)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		var body fc.MachineConfigPatch
-		if err := json.Unmarshal(data, &body); err != nil {
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid machine config: %v", err)
 		}
-		return client.PatchMachineConfig(body)
+		var rawBody map[string]json.RawMessage
+		_ = json.Unmarshal(data, &rawBody)
+		_, clearMemBackend := rawBody["mem_backend"]
+		clearMemBackend = clearMemBackend && body.MemBackend == nil
+		// Validate merged config, persist to record (applied pre-boot on
+		// next start via supervisor), live API via recordBeforeAPI rollback.
+		// PATCH /machine-config is pre-boot only: live VM API rejects and
+		// record rolls back, never claims a change the VM refused.
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if body.VcpuCount != nil {
+			v.CPUs = *body.VcpuCount
+		}
+		if body.MemSizeMiB != nil {
+			v.MemoryMiB = *body.MemSizeMiB
+		}
+		if body.SMT != nil {
+			v.SMT = *body.SMT
+		}
+		if body.CPUTemplate != nil {
+			v.CPUTemplate = *body.CPUTemplate
+		}
+		if body.HugePages != nil {
+			v.HugePages = *body.HugePages
+		}
+		if body.TrackDirtyPages != nil {
+			v.TrackDirtyPages = *body.TrackDirtyPages
+		}
+		if body.PCIeHotplugPorts != nil {
+			v.PCIeHotplugPorts = *body.PCIeHotplugPorts
+		}
+		if body.MemBackend != nil {
+			if body.MemBackend.BackendType != "SharedMemfd" || body.MemBackend.BackendPath == "" {
+				return errs.Fail(errs.ExitUsage, "invalid mem_backend: machine-config accepts SharedMemfd with backend_path only")
+			}
+			v.MemBackendType, v.MemBackendPath = body.MemBackend.BackendType, body.MemBackend.BackendPath
+		} else if clearMemBackend {
+			v.MemBackendType, v.MemBackendPath = "", ""
+		}
+		if v.CPUs < 1 || v.CPUs > 64 {
+			return errs.Fail(errs.ExitUsage, "invalid vcpu_count %d (1..64)", v.CPUs)
+		}
+		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		}
+		if v.MemoryMiB < 16 {
+			return errs.Fail(errs.ExitUsage, "invalid mem_size_mib %d (min 16)", v.MemoryMiB)
+		}
+		if v.CPUTemplate != "" && !fc.IsValidCPUTemplate(v.CPUTemplate) {
+			return errs.Fail(errs.ExitUsage, "invalid cpu_template %q", v.CPUTemplate)
+		}
+		if v.HugePages != "" && !fc.IsValidHugePages(v.HugePages) {
+			return errs.Fail(errs.ExitUsage, "invalid huge_pages %q", v.HugePages)
+		}
+		if v.HugePages == "2M" && v.MemoryMiB%2 != 0 {
+			return errs.Fail(errs.ExitUsage, "huge_pages 2M requires even mem_size_mib")
+		}
+		if v.PCIeHotplugPorts < 0 || v.PCIeHotplugPorts > 31 {
+			return errs.Fail(errs.ExitUsage, "invalid pcie_hotplug_ports %d (0..31)", v.PCIeHotplugPorts)
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			if clearMemBackend {
+				raw, _ := json.Marshal(body)
+				m := map[string]any{}
+				_ = json.Unmarshal(raw, &m)
+				m["mem_backend"] = nil
+				return client.Do("PATCH", "/machine-config", m)
+			}
+			return client.PatchMachineConfig(body)
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown vm machine-config command %q", verb)
 	}
 }
 
-// CPUConfigCmd implements koto vm cpu-config show|set (Firecracker v1.19.0-dev).
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
+
+func memBackendOf(v *KotoVM) *fc.MemBackend {
+	if v.MemBackendType == "" {
+		return nil
+	}
+	return &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
+}
+
+// CPUConfigCmd implements koto vm cpu-config show|set (Firecracker v1.19.0).
 func CPUConfigCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm cpu-config <show|set> VM [-f FILE | TEMPLATE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmCpuConfig)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -338,24 +588,14 @@ func CPUConfigCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
-			data, err := client.Get("/cpu-config")
-			if err != nil {
-				return err
-			}
-			fmt.Print(string(data))
-			return nil
-		}
-		if v.CustomCPUConfig != nil {
-			return cli.InspectObjects([]any{v.CustomCPUConfig}, "")
-		}
-		util.Outf("%s", v.CPUTemplate)
-		return nil
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
+		return printJSON(cpuConfigShape(v))
 	case "set":
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
-		args, err := fs.Parse(rest[2:], "usage: koto vm cpu-config set VM [-f FILE | TEMPLATE]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmCpuConfigSet)
 		if err != nil {
 			return err
 		}
@@ -368,46 +608,52 @@ func CPUConfigCmd(rest []string) error {
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				return errs.Fail(errs.ExitUsage, "invalid cpu-config json: %v", err)
 			}
-			v.CustomCPUConfig = &cfg
-			if err := saveOrFail(v); err != nil {
+			orig, err := cloneVM(v)
+			if err != nil {
 				return err
 			}
-			if v.State == "running" || v.State == "paused" {
+			v.CustomCPUConfig = &cfg
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return client.PutCpuConfig(cfg)
+			}); err != nil {
+				return err
 			}
 			util.Outf("%s", v.Name)
 			return nil
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm cpu-config set VM [-f FILE | TEMPLATE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmCpuConfigSet)
 		}
 		template := args[0]
 		if !fc.IsValidCPUTemplate(template) {
 			return errs.Fail(errs.ExitUsage, "invalid CPU template %q (valid: %s)", template, strings.Join(fc.ValidCPUTemplates, ", "))
 		}
-		v.CPUTemplate = template
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.CPUTemplate = template
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PatchMachineConfig(fc.MachineConfigPatch{CPUTemplate: &template})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", template)
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto vm cpu-config <show|set> VM")
+	return errs.Fail(errs.ExitUsage, cli.UsageVmCpuConfig5368)
 }
 
-// BalloonCmd implements koto vm balloon show|set|statistics|hinting|reporting (Firecracker v1.19.0-dev).
+// BalloonCmd implements koto vm balloon show|set|statistics|hinting|reporting (Firecracker v1.19.0).
 func BalloonCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm balloon <show|set|statistics|hinting|reporting> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmBalloon)
 	}
 	verb := rest[0]
 	// Handle "balloon hinting <status|start|stop> VM" and "balloon reporting <enable|disable> VM"
 	if verb == "hinting" {
 		if len(rest) < 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm balloon hinting <status|start|stop> VM [--ack-count N]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonHinting)
 		}
 		sub, vmName := rest[1], rest[2]
 		v, err := Load(vmName)
@@ -424,36 +670,50 @@ func BalloonCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		case "start":
-			var ack int
+			var ack bool
 			fs := cli.NewFlags()
-			fs.Int("ack-count", &ack)
-			if _, err := fs.Parse(rest[3:], "usage: koto vm balloon hinting start VM [--ack-count N]"); err != nil {
+			fs.Bool("acknowledge-on-stop,ack-count", &ack)
+			if _, err := fs.Parse(rest[3:], cli.UsageVmBalloonHintingStart); err != nil {
 				return err
 			}
 			var req *fc.BalloonHintingStart
-			if ack > 0 {
-				req = &fc.BalloonHintingStart{AcknowledgeCount: ack}
+			if ack {
+				req = &fc.BalloonHintingStart{AcknowledgeOnStop: true}
 			}
+			var orig *KotoVM
 			if v.Balloon != nil {
+				var err error
+				if orig, err = cloneVM(v); err != nil {
+					return err
+				}
 				v.Balloon.FreePageHinting = true
-				_ = saveOrFail(v)
 			}
-			return client.StartBalloonHinting(req)
+			return recordBeforeAPI(v, orig, true, func() error {
+				return client.StartBalloonHinting(req)
+			})
 		case "stop":
+			var orig *KotoVM
 			if v.Balloon != nil {
+				var err error
+				if orig, err = cloneVM(v); err != nil {
+					return err
+				}
 				v.Balloon.FreePageHinting = false
-				_ = saveOrFail(v)
 			}
-			return client.StopBalloonHinting()
+			return recordBeforeAPI(v, orig, true, client.StopBalloonHinting)
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto vm balloon hinting <status|start|stop> VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonHintingF61D)
 		}
 	}
 	if verb == "reporting" {
 		if len(rest) != 3 || (rest[1] != "enable" && rest[1] != "disable") {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm balloon reporting <enable|disable> VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonReporting)
 		}
 		v, err := Load(rest[2])
+		if err != nil {
+			return err
+		}
+		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
@@ -461,17 +721,10 @@ func BalloonCmd(rest []string) error {
 			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 		}
 		v.Balloon.FreePageReporting = rest[1] == "enable"
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutBalloon(fcBalloon(v))
+		}); err != nil {
 			return err
-		}
-		if v.State == "running" || v.State == "paused" {
-			return fc.NewClient(APIPath(v.Name)).PutBalloon(fc.Balloon{
-				AmountMiB:             v.Balloon.TargetMiB,
-				DeflateOnOOM:          v.Balloon.DeflateOnOOM,
-				StatsPollingIntervalS: v.Balloon.StatsPollingIntervalS,
-				FreePageReporting:     v.Balloon.FreePageReporting,
-				FreePageHinting:       v.Balloon.FreePageHinting,
-			})
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -491,51 +744,127 @@ func BalloonCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Balloon}, "")
+		return printJSON(balloonShape(v))
 	}
 	switch verb {
+	case "resize":
+		var target int
+		fs := cli.NewFlags()
+		fs.Int("target", &target)
+		fs.Int("amount-mib", &target)
+		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonResize)
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 && !fs.Seen("target,amount-mib") {
+			n, err := strconv.Atoi(args[0])
+			if err != nil {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+			}
+			target = n
+		} else if len(args) != 0 || !fs.Seen("target,amount-mib") {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+		}
+		if target < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonResize)
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if v.Balloon == nil {
+			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+		}
+		v.Balloon.TargetMiB = target
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	case "set":
 		var target, statsPolling int
 		var deflateOnOOM, reporting, hinting bool
-		deflateOnOOM = true
 		fs := cli.NewFlags()
 		fs.Int("target", &target)
 		fs.Int("amount-mib", &target)
 		fs.Bool("deflate-on-oom", &deflateOnOOM)
-		fs.Int("stats-polling", &statsPolling)
+		fs.Int("stats-polling,stats-polling-interval-s,interval", &statsPolling)
 		fs.Bool("free-page-reporting", &reporting)
 		fs.Bool("free-page-hinting", &hinting)
-		args, err := fs.Parse(rest[2:], "usage: koto vm balloon set VM --target MiB [--deflate-on-oom] [--stats-polling S] [--free-page-reporting] [--free-page-hinting]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || target < 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm balloon set VM --target MiB")
+		if len(args) != 0 || target < 0 || statsPolling < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonSet8471)
 		}
-		v.Balloon = &BalloonConfig{
-			TargetMiB:             target,
-			DeflateOnOOM:          deflateOnOOM,
-			StatsPollingIntervalS: statsPolling,
-			FreePageReporting:     reporting,
-			FreePageHinting:       hinting,
-		}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target}); err != nil {
-				return client.PutBalloon(fc.Balloon{
-					AmountMiB:             target,
-					DeflateOnOOM:          deflateOnOOM,
-					StatsPollingIntervalS: statsPolling,
-					FreePageReporting:     reporting,
-					FreePageHinting:       hinting,
-				})
-			}
+		// Merge onto the stored config: flags not given keep their
+		// stored value, so the full config below is what boot and a
+		// live PUT both apply.
+		if v.Balloon == nil {
+			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+		}
+		if fs.Seen("target,amount-mib") {
+			v.Balloon.TargetMiB = target
+		}
+		if fs.Seen("deflate-on-oom") {
+			v.Balloon.DeflateOnOOM = deflateOnOOM
+		}
+		if fs.Seen("stats-polling,stats-polling-interval-s,interval") {
+			v.Balloon.StatsPollingIntervalS = statsPolling
+		}
+		if fs.Seen("free-page-reporting") {
+			v.Balloon.FreePageReporting = reporting
+		}
+		if fs.Seen("free-page-hinting") {
+			v.Balloon.FreePageHinting = hinting
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			// Live: PUT the full balloon config so every field
+			// (amount, deflate, stats interval, reporting, hinting)
+			// is applied, not just the amount a PATCH carries.
+			return client.PutBalloon(fcBalloon(v))
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	case "statistics", "stats":
+		var interval int
+		fs := cli.NewFlags()
+		fs.Int("interval,stats-polling-interval-s", &interval)
+		args, err := fs.Parse(rest[2:], cli.UsageVmBalloonStatistics)
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || interval < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonStatistics)
+		}
+		if fs.Seen("interval,stats-polling-interval-s") {
+			orig, err := cloneVM(v)
+			if err != nil {
+				return err
+			}
+			if v.Balloon == nil {
+				v.Balloon = &BalloonConfig{DeflateOnOOM: true}
+			}
+			v.Balloon.StatsPollingIntervalS = interval
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+				return client.PatchBalloonStats(fc.BalloonStatsUpdate{StatsPollingIntervalS: interval})
+			}); err != nil {
+				return err
+			}
+			if !isLive(v) {
+				util.Outf("%s", v.Name)
+				return nil
+			}
+		}
 		data, err := client.GetBalloonStats()
 		if err != nil {
 			return err
@@ -543,14 +872,14 @@ func BalloonCmd(rest []string) error {
 		fmt.Print(string(data))
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm balloon <show|set|statistics|hinting|reporting> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmBalloon)
 	}
 }
 
-// EntropyCmd implements koto vm entropy show|set VM (Firecracker v1.19.0-dev).
+// EntropyCmd implements koto vm entropy show|set VM (Firecracker v1.19.0).
 func EntropyCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm entropy <show|set> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmEntropy)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -559,74 +888,129 @@ func EntropyCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
-			data, err := client.GetEntropy()
+		// No swagger GET for this resource (PUT-only in 1.19.0):
+		// print the stored shape, live or stopped.
+		var rl *fc.RateLimiter
+		if v.Entropy != nil && v.Entropy.Enabled {
+			rl = v.Entropy.RateLimiter
+		}
+		return printJSON(map[string]any{"rate_limiter": rl})
+	case "set":
+		var disable bool
+		var bwStr, bwBurstStr, opsStr, opsBurstStr string
+		var bwRefill, opsRefill int
+		fs := cli.NewFlags()
+		fs.Bool("disable", &disable)
+		fs.Str("bw-bytes,bw-size,bw", &bwStr)
+		fs.Str("bw-burst,one-time-burst,burst", &bwBurstStr)
+		fs.Int("bw-refill,refill", &bwRefill)
+		fs.Str("ops-per-sec,ops-size,ops", &opsStr)
+		fs.Str("ops-burst", &opsBurstStr)
+		fs.Int("ops-refill", &opsRefill)
+		args, err := fs.Parse(rest[2:], cli.UsageVmEntropySet)
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmEntropySet)
+		}
+		if disable {
+			orig, err := cloneVM(v)
 			if err != nil {
 				return err
 			}
-			fmt.Print(string(data))
+			v.Entropy = &EntropyConfig{Enabled: false}
+			return recordBeforeAPI(v, orig, false, nil)
+		}
+		// Merge onto the stored limiter: a lone --bw-refill/--bw-burst
+		// updates the stored bucket instead of being dropped.
+		var rl *fc.RateLimiter
+		if v.Entropy != nil && v.Entropy.RateLimiter != nil {
+			raw, _ := json.Marshal(v.Entropy.RateLimiter)
+			rl = &fc.RateLimiter{}
+			_ = json.Unmarshal(raw, rl)
+		}
+		bucket := func(dst **fc.TokenBucket, sizeStr, burstStr string, refill int, sizeSeen, burstSeen, refillSeen bool, sizeFlag string) error {
+			if !sizeSeen && !burstSeen && !refillSeen {
+				return nil
+			}
+			if *dst == nil {
+				if !sizeSeen {
+					return errs.Fail(errs.ExitUsage, "--%s is required to define this bucket (burst/refill alone do not)", sizeFlag)
+				}
+				*dst = &fc.TokenBucket{RefillTime: 1000}
+			}
+			if sizeSeen {
+				sz, err := util.ParseSize(sizeStr)
+				if err != nil || sz < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --%s %q", sizeFlag, sizeStr)
+				}
+				(*dst).Size = sz
+			}
+			if burstSeen {
+				burst, err := parseBurst(burstStr)
+				if err != nil || burst < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid burst %q", burstStr)
+				}
+				(*dst).OneTimeBurst = burst
+			}
+			if refillSeen {
+				if refill < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid refill %d (want positive milliseconds)", refill)
+				}
+				(*dst).RefillTime = int64(refill)
+			}
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Entropy}, "")
-	case "set":
-		var bwSize, bwRefill, opsSize, opsRefill int64
-		var disable bool
-		fs := cli.NewFlags()
-		fs.Int("bw-size", new(int)) // optional alias parsed via string flags below
-		fs.Str("bw", new(string))
-		fs.Bool("disable", &disable)
-		// parse exact numeric limits via Str flags to support int64 cleanly
-		var bwStr, opsStr string
-		fs.Str("bw-bytes", &bwStr)
-		fs.Str("ops-per-sec", &opsStr)
-		args, err := fs.Parse(rest[2:], "usage: koto vm entropy set VM [--bw-bytes SIZE] [--ops-per-sec N] [--disable]")
+		anyBucket := fs.Seen("bw-bytes,bw-size,bw,bw-burst,one-time-burst,burst,bw-refill,refill,ops-per-sec,ops-size,ops,ops-burst,ops-refill")
+		if anyBucket && rl == nil {
+			rl = &fc.RateLimiter{}
+		}
+		if rl != nil {
+			if err := bucket(&rl.Bandwidth, bwStr, bwBurstStr, bwRefill,
+				fs.Seen("bw-bytes,bw-size,bw"), fs.Seen("bw-burst,one-time-burst,burst"),
+				fs.Seen("bw-refill,refill"), "bw-bytes"); err != nil {
+				return err
+			}
+			// Ops size is a plain count, not a byte size.
+			if fs.Seen("ops-per-sec,ops-size,ops") {
+				ops, err := strconv.ParseInt(opsStr, 10, 64)
+				if err != nil || ops < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --ops-per-sec %q", opsStr)
+				}
+				if rl.Ops == nil {
+					rl.Ops = &fc.TokenBucket{RefillTime: 1000}
+				}
+				rl.Ops.Size = ops
+			}
+			if err := bucket(&rl.Ops, "", opsBurstStr, opsRefill,
+				false, fs.Seen("ops-burst"), fs.Seen("ops-refill"), "ops-per-sec"); err != nil {
+				return err
+			}
+			if rl.Bandwidth == nil && rl.Ops == nil {
+				rl = nil
+			}
+		}
+		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm entropy set VM [--bw-bytes SIZE] [--ops-per-sec N] [--disable]")
-		}
-		if disable {
-			v.Entropy = &EntropyConfig{Enabled: false}
-			return saveOrFail(v)
-		}
-		var rl *fc.RateLimiter
-		if bwStr != "" {
-			sz, err := util.ParseSize(bwStr)
-			if err != nil || sz < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-			}
-			bwSize, bwRefill = sz, 1000
-			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: bwSize, RefillTime: bwRefill}}
-		}
-		if opsStr != "" {
-			ops, err := strconv.ParseInt(opsStr, 10, 64)
-			if err != nil || ops < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --ops-per-sec %q", opsStr)
-			}
-			opsSize, opsRefill = ops, 1000
-			if rl == nil {
-				rl = &fc.RateLimiter{}
-			}
-			rl.Ops = &fc.TokenBucket{Size: opsSize, RefillTime: opsRefill}
-		}
 		v.Entropy = &EntropyConfig{Enabled: true, RateLimiter: rl}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" || v.State == "paused" {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutEntropy(fc.EntropyDevice{RateLimiter: rl})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto vm entropy <show|set> VM")
+	return errs.Fail(errs.ExitUsage, cli.UsageVmEntropy)
 }
 
-// SerialCmd implements koto vm serial show|set VM (Firecracker v1.19.0-dev).
+// SerialCmd implements koto vm serial show|set VM (Firecracker v1.19.0).
 func SerialCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm serial <show|set> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmSerial)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -634,49 +1018,110 @@ func SerialCmd(rest []string) error {
 	}
 	switch rest[0] {
 	case "show":
-		if v.Serial != nil && v.Serial.OutPath != "" {
-			util.Outf("%s", v.Serial.OutPath)
-		} else {
-			util.Outf("%s", ConsolePath(v.Name))
+		outPath := ConsolePath(v.Name)
+		var bucket *fc.TokenBucket
+		if v.Serial != nil {
+			if v.Serial.OutPath != "" {
+				outPath = v.Serial.OutPath
+			}
+			if v.Serial.RateLimiter != nil {
+				bucket = v.Serial.RateLimiter.Bandwidth
+			}
 		}
-		return nil
+		return printJSON(map[string]any{
+			"serial_out_path": outPath,
+			"rate_limiter":    bucket,
+		})
 	case "set":
-		var outPath, bwStr string
+		var outPath, bwStr, bwBurstStr string
+		var bwRefill, opsSize, opsRefill int
+		var opsBurstStr string
 		fs := cli.NewFlags()
 		fs.Str("out-path", &outPath)
-		fs.Str("bw-bytes", &bwStr)
-		args, err := fs.Parse(rest[2:], "usage: koto vm serial set VM [--out-path PATH] [--bw-bytes SIZE]")
+		fs.Str("bw-bytes,bw-size,bw", &bwStr)
+		fs.Str("bw-burst,one-time-burst,burst", &bwBurstStr)
+		fs.Int("bw-refill,refill", &bwRefill)
+		// Registered only so they can be rejected clearly: the serial
+		// rate_limiter is a single TokenBucket, there is no ops bucket.
+		fs.Int("ops-size,ops-per-sec,ops", &opsSize)
+		fs.Int("ops-refill", &opsRefill)
+		fs.Str("ops-burst", &opsBurstStr)
+		args, err := fs.Parse(rest[2:], cli.UsageVmSerialSet)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm serial set VM [--out-path PATH] [--bw-bytes SIZE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmSerialSet)
 		}
-		var rl *fc.RateLimiter
-		if bwStr != "" {
-			sz, err := util.ParseSize(bwStr)
-			if err != nil || sz < 1 {
-				return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
+		if fs.Seen("ops-size,ops-per-sec,ops,ops-refill,ops-burst") {
+			return errs.Fail(errs.ExitUsage, "serial rate_limiter is a single token bucket; --ops-* flags have no serial equivalent (use --bw-bytes/--bw-burst/--bw-refill)")
+		}
+		// Merge onto the stored config.
+		serial := SerialConfig{}
+		if v.Serial != nil {
+			serial = *v.Serial
+		}
+		if fs.Seen("out-path") {
+			serial.OutPath = outPath
+		}
+		var bucket *fc.TokenBucket
+		if serial.RateLimiter != nil && serial.RateLimiter.Bandwidth != nil {
+			b := *serial.RateLimiter.Bandwidth
+			bucket = &b
+		}
+		if fs.Seen("bw-bytes,bw-size,bw,bw-burst,one-time-burst,burst,bw-refill,refill") {
+			if bucket == nil {
+				if !fs.Seen("bw-bytes,bw-size,bw") {
+					return errs.Fail(errs.ExitUsage, "--bw-bytes is required to define the serial bucket (burst/refill alone do not)")
+				}
+				bucket = &fc.TokenBucket{RefillTime: 1000}
 			}
-			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}}
+			if fs.Seen("bw-bytes,bw-size,bw") {
+				sz, err := util.ParseSize(bwStr)
+				if err != nil || sz < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
+				}
+				bucket.Size = sz
+			}
+			if fs.Seen("bw-burst,one-time-burst,burst") {
+				burst, err := parseBurst(bwBurstStr)
+				if err != nil || burst < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-burst %q", bwBurstStr)
+				}
+				bucket.OneTimeBurst = burst
+			}
+			if fs.Seen("bw-refill,refill") {
+				if bwRefill < 1 {
+					return errs.Fail(errs.ExitUsage, "invalid --bw-refill %d (want positive milliseconds)", bwRefill)
+				}
+				bucket.RefillTime = int64(bwRefill)
+			}
 		}
-		v.Serial = &SerialConfig{OutPath: outPath, RateLimiter: rl}
-		if err := saveOrFail(v); err != nil {
+		if bucket != nil {
+			serial.RateLimiter = &fc.RateLimiter{Bandwidth: bucket}
+		} else {
+			serial.RateLimiter = nil
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: outPath, RateLimiter: rl})
+		v.Serial = &serial
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: serial.OutPath, RateLimiter: bucket})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto vm serial <show|set> VM")
+	return errs.Fail(errs.ExitUsage, cli.UsageVmSerial)
 }
 
-// HotplugCmd implements koto vm hotplug-memory show|set|resize (Firecracker v1.19.0-dev).
+// HotplugCmd implements koto vm hotplug-memory show|set|resize (Firecracker v1.19.0).
 func HotplugCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory <show|set|resize> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemory)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -685,7 +1130,7 @@ func HotplugCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch rest[0] {
 	case "show":
-		if v.State == "running" || v.State == "paused" {
+		if isLive(v) {
 			data, err := client.GetHotplugMemory()
 			if err != nil {
 				return err
@@ -693,32 +1138,70 @@ func HotplugCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.MemoryHotplug}, "")
+		h := MemoryHotplugConfig{}
+		if v.MemoryHotplug != nil {
+			h = *v.MemoryHotplug
+		}
+		return printJSON(map[string]any{
+			"total_size_mib": h.TotalSizeMiB, "slot_size_mib": h.SlotSizeMiB,
+			"block_size_mib": h.BlockSizeMiB, "plugged_size_mib": 0,
+			"requested_size_mib": h.RequestedSizeMiB,
+		})
 	case "set":
-		var size, totalSize, slotSize, blockSize int
+		var size, totalSize, slotSize, blockSize, requested int
 		fs := cli.NewFlags()
 		fs.Int("size", &size)
 		fs.Int("total-size", &totalSize)
 		fs.Int("slot-size", &slotSize)
 		fs.Int("block-size", &blockSize)
-		args, err := fs.Parse(rest[2:], "usage: koto vm hotplug-memory set VM --total-size MiB [--slot-size MiB] [--block-size MiB]")
+		fs.Int("requested-size", &requested)
+		args, err := fs.Parse(rest[2:], cli.UsageVmHotplugMemorySet)
 		if err != nil {
 			return err
 		}
-		if totalSize == 0 {
-			totalSize = size
+		if len(args) != 0 || requested < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
 		}
-		if len(args) != 0 || totalSize <= 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory set VM --total-size MiB")
-		}
-		v.MemoryHotplug = &MemoryHotplugConfig{TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize}
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			return client.PutHotplugMemory(fc.HotplugMemory{
-				TotalSizeMiB: totalSize, SlotSizeMiB: slotSize, BlockSizeMiB: blockSize,
-			})
+		if v.MemoryHotplug == nil {
+			v.MemoryHotplug = &MemoryHotplugConfig{}
+		}
+		if fs.Seen("total-size") {
+			v.MemoryHotplug.TotalSizeMiB = totalSize
+		} else if fs.Seen("size") {
+			v.MemoryHotplug.TotalSizeMiB = size
+		}
+		if fs.Seen("slot-size") {
+			v.MemoryHotplug.SlotSizeMiB = slotSize
+		}
+		if fs.Seen("block-size") {
+			v.MemoryHotplug.BlockSizeMiB = blockSize
+		}
+		if fs.Seen("requested-size") {
+			v.MemoryHotplug.RequestedSizeMiB = requested
+		}
+		if v.MemoryHotplug.TotalSizeMiB <= 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
+		}
+		if v.MemoryHotplug.RequestedSizeMiB > v.MemoryHotplug.TotalSizeMiB {
+			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", v.MemoryHotplug.RequestedSizeMiB, v.MemoryHotplug.TotalSizeMiB)
+		}
+		h := *v.MemoryHotplug
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			if err := client.PutHotplugMemory(fc.HotplugMemory{
+				TotalSizeMiB: h.TotalSizeMiB, SlotSizeMiB: h.SlotSizeMiB, BlockSizeMiB: h.BlockSizeMiB,
+			}); err != nil {
+				return err
+			}
+			if fs.Seen("requested-size") {
+				return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: h.RequestedSizeMiB})
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -726,22 +1209,54 @@ func HotplugCmd(rest []string) error {
 		var requested int
 		fs := cli.NewFlags()
 		fs.Int("requested-size,size", &requested)
-		args, err := fs.Parse(rest[2:], "usage: koto vm hotplug-memory resize VM --requested-size MiB")
+		args, err := fs.Parse(rest[2:], cli.UsageVmHotplugMemoryResize)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || requested < 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory resize VM --requested-size MiB")
+		if len(args) != 0 || !fs.Seen("requested-size,size") || requested < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemoryResize)
 		}
-		return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: requested})
+		if v.MemoryHotplug == nil {
+			if !isLive(v) {
+				return errs.Fail(errs.ExitFailed, "vm %s has no hotplug memory configured; set it first: koto vm hotplug-memory set %s --total-size MiB", v.Name, v.Name)
+			}
+			// Populate the record from the live status so the
+			// requested size persists with its bounds.
+			data, err := client.GetHotplugMemory()
+			if err != nil {
+				return err
+			}
+			var st fc.MemoryHotplugStatus
+			if err := json.Unmarshal(data, &st); err != nil {
+				return errs.Fail(errs.ExitFailed, "hotplug status: %v", err)
+			}
+			v.MemoryHotplug = &MemoryHotplugConfig{
+				TotalSizeMiB: st.TotalSizeMiB, SlotSizeMiB: st.SlotSizeMiB, BlockSizeMiB: st.BlockSizeMiB,
+			}
+		}
+		if v.MemoryHotplug.TotalSizeMiB > 0 && requested > v.MemoryHotplug.TotalSizeMiB {
+			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", requested, v.MemoryHotplug.TotalSizeMiB)
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		v.MemoryHotplug.RequestedSizeMiB = requested
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: requested})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto vm hotplug-memory <show|set|resize> VM")
+	return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemory)
 }
 
-// EnclaveCmd implements koto vm enclave show|set (Firecracker v1.19.0-dev).
+// EnclaveCmd implements koto vm enclave show|set (Firecracker v1.19.0).
 func EnclaveCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm enclave <show|set> VM [--enabled] [-f FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmEnclave)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -758,21 +1273,27 @@ func EnclaveCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		}
-		return cli.InspectObjects([]any{v.Enclave}, "")
+		return printJSON(enclaveShape(v))
 	case "set":
-		var enabled bool
-		var file string
+		var enabled, debugMode, directMode, overcommit, accounting bool
+		var file, cpuIDs, hotplugMode string
 		fs := cli.NewFlags()
 		fs.Bool("enabled", &enabled)
 		fs.Str("f,file", &file)
-		args, err := fs.Parse(rest[2:], "usage: koto vm enclave set VM [--enabled] [-f FILE]")
+		fs.Str("cpu-ids", &cpuIDs)
+		fs.Bool("debug-mode", &debugMode)
+		fs.Bool("direct-mode", &directMode)
+		fs.Bool("cpu-overcommit", &overcommit)
+		fs.Bool("cpu-accounting", &accounting)
+		fs.Str("hotplug-mode", &hotplugMode)
+		args, err := fs.Parse(rest[2:], cli.UsageVmEnclaveSet)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm enclave set VM [--enabled] [-f FILE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmEnclaveSet)
 		}
-		var cfg map[string]any
+		var cfg fc.EnclaveConfig
 		if file != "" {
 			data, err := os.ReadFile(file)
 			if err != nil {
@@ -783,55 +1304,89 @@ func EnclaveCmd(rest []string) error {
 			}
 			enabled = true
 		}
-		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfg}
-		if err := saveOrFail(v); err != nil {
+		if cpuIDs != "" {
+			for _, part := range strings.Split(cpuIDs, ",") {
+				n, err := strconv.Atoi(strings.TrimSpace(part))
+				if err != nil || n < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid --cpu-ids %q (want comma list, e.g. 0,1,2)", cpuIDs)
+				}
+				cfg.CPUIDs = append(cfg.CPUIDs, n)
+			}
+			enabled = true
+		}
+		if debugMode || directMode || overcommit || accounting || hotplugMode != "" {
+			cfg.DebugMode, cfg.DirectMode = debugMode, directMode
+			cfg.CPUOvercommit, cfg.CPUAccounting = overcommit, accounting
+			if hotplugMode != "" {
+				hotplug, err := strconv.ParseBool(hotplugMode)
+				if err != nil {
+					return errs.Fail(errs.ExitUsage, "invalid --hotplug-mode %q (want true|false)", hotplugMode)
+				}
+				cfg.HotplugMode = hotplug
+			}
+			enabled = true
+		}
+		raw, _ := json.Marshal(cfg)
+		var cfgMap map[string]any
+		_ = json.Unmarshal(raw, &cfgMap)
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			return client.PutEnclave(fc.Enclave{Enabled: enabled, Config: cfg})
+		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfgMap}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PutEnclave(cfg)
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm enclave <show|set> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmEnclave1413)
 	}
 }
 
-// PmemCmd implements koto vm pmem ls|add|inspect|rm|rate-limit (Firecracker v1.19.0-dev).
+// PmemCmd implements koto vm pmem ls|add|inspect|rm|rate-limit (Firecracker v1.19.0).
 func PmemCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm pmem <ls|add|inspect|rm|rate-limit> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmPmem5D6E)
 	}
 	verb := rest[0]
 	if verb == "rate-limit" {
-		if len(rest) < 4 || rest[1] != "set" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm pmem rate-limit set VM ID --bw-bytes SIZE")
+		if len(rest) >= 2 && rest[1] == "rm" {
+			if len(rest) != 4 {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRateLimitRm)
+			}
+			v, err := Load(rest[2])
+			if err != nil {
+				return err
+			}
+			return applyPmemRateLimit(v, rest[3], nil)
 		}
-		var bwStr string
+		if len(rest) < 4 || rest[1] != "set" {
+			return errs.Fail(errs.ExitUsage, "%s", usagePmemRateLimitSet)
+		}
 		fs := cli.NewFlags()
-		fs.Str("bw-bytes", &bwStr)
-		args, err := fs.Parse(rest[2:], "usage: koto vm pmem rate-limit set VM ID --bw-bytes SIZE")
+		rlFlags := registerDriveRateLimitFlags(fs)
+		args, err := fs.Parse(rest[2:], usagePmemRateLimitSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 2 || bwStr == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm pmem rate-limit set VM ID --bw-bytes SIZE")
+		if len(args) != 2 {
+			return errs.Fail(errs.ExitUsage, "%s", usagePmemRateLimitSet)
+		}
+		rl, err := rlFlags.build()
+		if err != nil {
+			return err
 		}
 		v, err := Load(args[0])
 		if err != nil {
 			return err
 		}
-		sz, err := util.ParseSize(bwStr)
-		if err != nil || sz < 1 {
-			return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
-		}
-		return fc.NewClient(APIPath(v.Name)).PatchPmem(fc.PmemPatch{
-			ID:          args[1],
-			RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}},
-		})
+		return applyPmemRateLimit(v, args[1], rl)
 	}
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm pmem %s VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmPmem, verb)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -841,7 +1396,8 @@ func PmemCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		for _, p := range v.Pmem {
-			util.Outf("%s\t%s\tro=%v\troot=%v", p.ID, p.PathOnHost, p.ReadOnly, p.RootDevice)
+			util.Outf("%s\t%s\tread_only=%v\troot_device=%v\trate_limiter=%s",
+				p.ID, p.PathOnHost, p.ReadOnly, p.RootDevice, rlJSON(p.RateLimiter))
 		}
 		return nil
 	case "add":
@@ -852,26 +1408,34 @@ func PmemCmd(rest []string) error {
 		fs.Str("path", &pathOnHost)
 		fs.Bool("ro,read-only", &ro)
 		fs.Bool("root,root-device", &rootDev)
-		args, err := fs.Parse(rest[2:], "usage: koto vm pmem add VM --id ID --path FILE [--read-only] [--root]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmPmemAdd)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || id == "" || pathOnHost == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm pmem add VM --id ID --path FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemAdd93Eb)
+		}
+		for _, existing := range v.Pmem {
+			if existing.ID == id {
+				return errs.Fail(errs.ExitFailed, "pmem %q already exists on vm %s", id, v.Name)
+			}
 		}
 		p := VMPmemConfig{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev}
-		v.Pmem = append(v.Pmem, p)
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		v.Pmem = append(v.Pmem, p)
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutPmem(fc.Pmem{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", id)
 		return nil
 	case "inspect":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm pmem inspect VM ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemInspect)
 		}
 		for _, p := range v.Pmem {
 			if p.ID == rest[2] {
@@ -883,12 +1447,12 @@ func PmemCmd(rest []string) error {
 		var force bool
 		fs := cli.NewFlags()
 		fs.Bool("f,force", &force)
-		args, err := fs.Parse(rest[2:], "usage: koto vm pmem rm VM ID [--force]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmPmemRm)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm pmem rm VM ID [--force]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRm)
 		}
 		id := args[0]
 		kept := make([]VMPmemConfig, 0, len(v.Pmem))
@@ -903,26 +1467,27 @@ func PmemCmd(rest []string) error {
 		if !found {
 			return errs.NotFound("pmem", id)
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := client.DeletePmem(id, force); err != nil {
-				return err
-			}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
 		}
 		v.Pmem = kept
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.DeletePmem(id, force)
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", id)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm pmem <ls|add|inspect|rm|rate-limit> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmPmem5D6E)
 	}
 }
 
-// DevicePassthroughCmd implements koto vm device-passthrough ls|add|inspect|rm (Firecracker v1.19.0-dev).
+// DevicePassthroughCmd implements koto vm device-passthrough ls|add|inspect|rm (Firecracker v1.19.0).
 func DevicePassthroughCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough <ls|add|inspect|rm> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthrough)
 	}
 	verb := rest[0]
 	v, err := Load(rest[1])
@@ -933,7 +1498,8 @@ func DevicePassthroughCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		for _, d := range v.Passthrough {
-			util.Outf("%s\t%s\t%s\t%s", d.ID, d.Type, d.HostDevice, d.PCIAddress)
+			util.Outf("%s\tsbdf=%s\ttype=%s\thost_device=%s\tpci_address=%s\tiommu_group=%s\tmsi_vectors=%d\tbar_size_mib=%d",
+				d.ID, d.PCIAddress, d.Type, d.HostDevice, d.PCIAddress, d.IOMMUGroup, d.MSIVectors, d.BarSizeMiB)
 		}
 		return nil
 	case "add":
@@ -947,32 +1513,37 @@ func DevicePassthroughCmd(rest []string) error {
 		fs.Str("iommu-group", &iommuGroup)
 		fs.Int("msi-vectors", &msi)
 		fs.Int("bar-size-mib,dmb-size", &barMiB)
-		args, err := fs.Parse(rest[2:], "usage: koto vm device-passthrough add VM --id ID [--host-device PATH] [--pci-address BDF]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmDevicePassthroughAdd)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || id == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough add VM --id ID")
+		if len(args) != 0 || id == "" || pciAddr == "" {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughAdd4757)
+		}
+		for _, existing := range v.Passthrough {
+			if existing.ID == id {
+				return errs.Fail(errs.ExitFailed, "device-passthrough %q already exists on vm %s", id, v.Name)
+			}
 		}
 		dev := VMPassthroughConfig{
 			ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
 			IOMMUGroup: iommuGroup, MSIVectors: msi, BarSizeMiB: barMiB,
 		}
-		v.Passthrough = append(v.Passthrough, dev)
-		if err := saveOrFail(v); err != nil {
+		orig, err := cloneVM(v)
+		if err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
-			return client.PutDevicePassthrough(fc.DevicePassthrough{
-				ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
-				IOMMUGroup: iommuGroup, MSIVectors: msi, BarSizeMiB: barMiB,
-			})
+		v.Passthrough = append(v.Passthrough, dev)
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PutDevicePassthrough(fc.DevicePassthrough{ID: id, SBDF: pciAddr})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", id)
 		return nil
 	case "inspect":
 		if len(rest) != 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough inspect VM ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughInspect)
 		}
 		for _, d := range v.Passthrough {
 			if d.ID == rest[2] {
@@ -984,12 +1555,12 @@ func DevicePassthroughCmd(rest []string) error {
 		var force bool
 		fs := cli.NewFlags()
 		fs.Bool("f,force", &force)
-		args, err := fs.Parse(rest[2:], "usage: koto vm device-passthrough rm VM ID [--force]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmDevicePassthroughRm)
 		if err != nil {
 			return err
 		}
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough rm VM ID [--force]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughRm)
 		}
 		id := args[0]
 		kept := make([]VMPassthroughConfig, 0, len(v.Passthrough))
@@ -1004,57 +1575,113 @@ func DevicePassthroughCmd(rest []string) error {
 		if !found {
 			return errs.NotFound("device-passthrough", id)
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := client.DeleteDevicePassthrough(id, force); err != nil {
-				return err
-			}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
 		}
 		v.Passthrough = kept
-		if err := saveOrFail(v); err != nil {
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.DeleteDevicePassthrough(id, force)
+		}); err != nil {
 			return err
 		}
 		util.Outf("%s", id)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm device-passthrough <ls|add|inspect|rm> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthrough)
 	}
 }
 
-// LoggerCmd implements koto vm logger set VM --level LEVEL.
+// LoggerCmd implements koto vm logger show|set VM [flags]. Every
+// PUT /logger field is persisted on the record, shown by show, applied
+// live when running, and re-applied by the supervisor at boot.
 func LoggerCmd(rest []string) error {
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm logger set VM --level LEVEL")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet30D1)
 	}
-	v, err := Load(rest[1])
+	verb, vmName, flagArgs := rest[0], rest[1], rest[2:]
+	if verb != "show" && verb != "set" {
+		// Legacy form: koto vm logger VM --level LEVEL
+		verb, vmName, flagArgs = "set", rest[0], rest[1:]
+	}
+	v, err := Load(vmName)
 	if err != nil {
 		return err
 	}
-	var level, logPath string
+	if verb == "show" {
+		if len(flagArgs) != 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerShow)
+		}
+		return printJSON(loggerShape(v))
+	}
+	var level, logPath, module string
+	var showLevel, showLogOrigin bool
 	fs := cli.NewFlags()
 	fs.Str("level", &level)
 	fs.Str("log-path", &logPath)
-	args, err := fs.Parse(rest[2:], "usage: koto vm logger set VM --level LEVEL [--log-path PATH]")
+	fs.Bool("show-level", &showLevel)
+	fs.Bool("show-log-origin", &showLogOrigin)
+	fs.Str("module", &module)
+	args, err := fs.Parse(flagArgs, cli.UsageVmLoggerSet)
 	if err != nil {
 		return err
 	}
-	if len(args) != 0 || level == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm logger set VM --level LEVEL")
+	if len(args) == 1 && level == "" {
+		level = args[0]
+		args = nil
 	}
-	if logPath == "" {
-		logPath = SupLogPath(v.Name)
+	if len(args) != 0 {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet0647)
 	}
-	return fc.NewClient(APIPath(v.Name)).PutLogger(fc.Logger{LogPath: logPath, Level: level})
+	if level != "" {
+		switch level {
+		case "Error", "Warning", "Info", "Debug", "Trace", "Off":
+		default:
+			return errs.Fail(errs.ExitUsage, "invalid logger level %q (Error, Warning, Info, Debug, Trace or Off)", level)
+		}
+	}
+	if !fs.Seen("level,log-path,show-level,show-log-origin,module") && level == "" {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmLoggerSet0647)
+	}
+	orig, err := cloneVM(v)
+	if err != nil {
+		return err
+	}
+	cfg := LoggerOf(v)
+	if level != "" {
+		cfg.Level = level
+	}
+	if fs.Seen("log-path") {
+		cfg.LogPath = logPath // "" resets to the VM-dir default at use
+	}
+	if fs.Seen("show-level") {
+		cfg.ShowLevel = showLevel
+	}
+	if fs.Seen("show-log-origin") {
+		cfg.ShowLogOrigin = showLogOrigin
+	}
+	if fs.Seen("module") {
+		cfg.Module = module
+	}
+	v.Logger = &cfg
+	if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+		return fc.NewClient(APIPath(v.Name)).PutLogger(fcLogger(v))
+	}); err != nil {
+		return err
+	}
+	util.Outf("%s", v.Name)
+	return nil
 }
 
-// MMDSCmd implements koto vm mmds show|inspect|enable|disable|version|set|patch|get|config (Firecracker v1.19.0-dev).
+// MMDSCmd implements koto vm mmds show|inspect|enable|disable|version|set|patch|get|config (Firecracker v1.19.0).
 func MMDSCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm mmds <show|inspect|enable|disable|version|set|patch|get|config>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsDce9)
 	}
 	verb := rest[0]
 	if verb == "config" {
 		if len(rest) < 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds config <show|set> VM [flags]")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsConfig)
 		}
 		sub, vmName := rest[1], rest[2]
 		v, err := Load(vmName)
@@ -1063,7 +1690,19 @@ func MMDSCmd(rest []string) error {
 		}
 		switch sub {
 		case "show":
-			return cli.InspectObjects([]any{v.MMDS}, "")
+			m := MMDSConfig{}
+			if v.MMDS != nil {
+				m = *v.MMDS
+			}
+			ifaces := m.Interfaces
+			if ifaces == nil {
+				ifaces = []string{}
+			}
+			return printJSON(map[string]any{
+				"version": m.Version, "ipv4_address": m.IPv4Address,
+				"network_interfaces": ifaces, "imds_compat": m.ImdsCompat,
+				"disable_host_get": m.DisableHostGet, "enabled": m.Enabled,
+			})
 		case "set":
 			var ver, ipv4 string
 			var imdsCompat, disableHostGet bool
@@ -1074,12 +1713,16 @@ func MMDSCmd(rest []string) error {
 			fs.Bool("imds-compat", &imdsCompat)
 			fs.Bool("disable-host-get", &disableHostGet)
 			fs.Slice("iface", &ifaces)
-			args, err := fs.Parse(rest[3:], "usage: koto vm mmds config set VM [--version V1|V2] [--ipv4 ADDR] [--imds-compat] [--disable-host-get] [--iface ID]")
+			args, err := fs.Parse(rest[3:], cli.UsageVmMmdsConfigSet)
 			if err != nil {
 				return err
 			}
 			if len(args) != 0 {
-				return errs.Fail(errs.ExitUsage, "usage: koto vm mmds config set VM [flags]")
+				return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsConfigSet5046)
+			}
+			orig, err := cloneVM(v)
+			if err != nil {
+				return err
 			}
 			if v.MMDS == nil {
 				v.MMDS = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254"}
@@ -1091,21 +1734,18 @@ func MMDSCmd(rest []string) error {
 			if ipv4 != "" {
 				v.MMDS.IPv4Address = ipv4
 			}
-			if imdsCompat {
-				v.MMDS.ImdsCompat = true
+			if fs.Seen("imds-compat") {
+				v.MMDS.ImdsCompat = imdsCompat
 			}
-			if disableHostGet {
-				v.MMDS.DisableHostGet = true
+			if fs.Seen("disable-host-get") {
+				v.MMDS.DisableHostGet = disableHostGet
 			}
 			if len(ifaces) > 0 {
 				v.MMDS.Interfaces = ifaces
 			} else if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 				v.MMDS.Interfaces = []string{"eth0"}
 			}
-			if err := saveOrFail(v); err != nil {
-				return err
-			}
-			if v.State == "running" || v.State == "paused" {
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 					Version:           v.MMDS.Version,
 					IPv4Address:       v.MMDS.IPv4Address,
@@ -1113,33 +1753,40 @@ func MMDSCmd(rest []string) error {
 					ImdsCompat:        v.MMDS.ImdsCompat,
 					DisableHostGet:    v.MMDS.DisableHostGet,
 				})
+			}); err != nil {
+				return err
 			}
 			util.Outf("%s", v.Name)
 			return nil
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds config <show|set> VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsConfigAa33)
 		}
 	}
 	if verb == "version" {
 		if len(rest) != 4 || rest[1] != "set" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds version set VM <V1|V2>")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsVersionSet)
+		}
+		version := strings.ToUpper(rest[3])
+		if version != "V1" && version != "V2" {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsVersionSet)
 		}
 		v, err := Load(rest[2])
+		if err != nil {
+			return err
+		}
+		orig, err := cloneVM(v)
 		if err != nil {
 			return err
 		}
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{Enabled: true}
 		}
-		v.MMDS.Version = strings.ToUpper(rest[3])
-		if err := saveOrFail(v); err != nil {
-			return err
+		v.MMDS.Version = version
+		ifaces := v.MMDS.Interfaces
+		if len(ifaces) == 0 && v.Network != "none" {
+			ifaces = []string{"eth0"}
 		}
-		if v.State == "running" || v.State == "paused" {
-			ifaces := v.MMDS.Interfaces
-			if len(ifaces) == 0 && v.Network != "none" {
-				ifaces = []string{"eth0"}
-			}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 				Version:           v.MMDS.Version,
 				IPv4Address:       v.MMDS.IPv4Address,
@@ -1147,13 +1794,15 @@ func MMDSCmd(rest []string) error {
 				ImdsCompat:        v.MMDS.ImdsCompat,
 				DisableHostGet:    v.MMDS.DisableHostGet,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.MMDS.Version)
 		return nil
 	}
 
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm mmds %s VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsDdd5, verb)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -1162,6 +1811,10 @@ func MMDSCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
 	case "enable":
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
 		if v.MMDS == nil {
 			v.MMDS = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254"}
 		} else {
@@ -1170,10 +1823,8 @@ func MMDSCmd(rest []string) error {
 		if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 			v.MMDS.Interfaces = []string{"eth0"}
 		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		if v.State == "running" {
+		// Live only when running (not paused), as before.
+		if err := recordBeforeAPI(v, orig, v.State == "running", func() error {
 			return client.PutMMDSConfig(fc.MmdsConfig{
 				Version:           v.MMDS.Version,
 				IPv4Address:       v.MMDS.IPv4Address,
@@ -1181,21 +1832,44 @@ func MMDSCmd(rest []string) error {
 				ImdsCompat:        v.MMDS.ImdsCompat,
 				DisableHostGet:    v.MMDS.DisableHostGet,
 			})
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 		return nil
 	case "disable":
-		return errs.NotBuilt("koto vm mmds disable", "Firecracker MMDS cannot be turned off on a running VM once configured.")
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if v.MMDS == nil {
+			v.MMDS = &MMDSConfig{}
+		}
+		v.MMDS.Enabled = false
+		// Firecracker has no MMDS off switch: clear the data now,
+		// persisted Enabled=false stops re-apply on next boot. If the
+		// clear fails the record rolls back to Enabled=true.
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return client.PutMMDS(map[string]any{})
+		}); err != nil {
+			return err
+		}
+		if isLive(v) {
+			util.Outf("%s (mmds data cleared; fully off after restart)", v.Name)
+			return nil
+		}
+		util.Outf("%s", v.Name)
+		return nil
 	case "set", "patch":
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
-		args, err := fs.Parse(rest[2:], "usage: koto vm mmds "+verb+" VM -f FILE")
+		args, err := fs.Parse(rest[2:], cli.UsageVmMmds+verb+" VM -f FILE")
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || file == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm mmds %s VM -f FILE", verb)
+			return errs.Fail(errs.ExitUsage, cli.UsageVmMmds55C6, verb)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -1217,14 +1891,14 @@ func MMDSCmd(rest []string) error {
 		fmt.Print(string(data))
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto vm mmds <show|inspect|enable|disable|version|set|patch|get|config>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmMmdsDce9)
 	}
 }
 
 // APICmd implements koto vm api raw VM METHOD PATH [--allow-write] [-f FILE].
 func APICmd(rest []string) error {
 	if len(rest) < 4 || rest[0] != "raw" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm api raw VM METHOD PATH [--allow-write] [-f FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmApiRaw)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -1236,7 +1910,7 @@ func APICmd(rest []string) error {
 	fs := cli.NewFlags()
 	fs.Bool("allow-write", &allowedWrite)
 	fs.Str("f,file", &file)
-	if _, err := fs.Parse(rest[4:], "usage: koto vm api raw VM METHOD PATH [--allow-write] [-f FILE]"); err != nil {
+	if _, err := fs.Parse(rest[4:], cli.UsageVmApiRaw); err != nil {
 		return err
 	}
 	if method != "GET" && !allowedWrite {
@@ -1267,7 +1941,7 @@ func APICmd(rest []string) error {
 // ActionCmd implements koto vm action VM FlushMetrics|InstanceStart|SendCtrlAltDel.
 func ActionCmd(rest []string) error {
 	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm action VM <FlushMetrics|InstanceStart|SendCtrlAltDel>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmAction)
 	}
 	v, err := Load(rest[0])
 	if err != nil {
@@ -1287,15 +1961,16 @@ func ConfigCmd(rest []string) error {
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		var next KotoVM
-		if err := json.Unmarshal(data, &next); err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+		next, err := decodeVMConfig(data)
+		if err != nil {
+			return err
 		}
+		_ = next
 		util.Outf("valid")
 		return nil
 	}
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm config <show|diff|export|apply|validate> VM")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmConfig)
 	}
 	verb, name := rest[0], rest[1]
 	v, err := Load(name)
@@ -1303,6 +1978,23 @@ func ConfigCmd(rest []string) error {
 		return err
 	}
 	switch verb {
+	case "full":
+		// GET /vm/config: the live FullVmConfiguration from Firecracker.
+		if v.State != "running" && v.State != "paused" {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s; full config needs a running VM (use vm config show for the stored record)", v.Name, v.State)
+		}
+		data, err := fc.NewClient(APIPath(v.Name)).Get("/vm/config")
+		if err != nil {
+			return err
+		}
+		var raw any
+		if json.Unmarshal(data, &raw) != nil {
+			fmt.Print(string(data))
+			return nil
+		}
+		out, _ := json.MarshalIndent(raw, "", "  ")
+		fmt.Println(string(out))
+		return nil
 	case "show":
 		data, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {
@@ -1315,12 +2007,12 @@ func ConfigCmd(rest []string) error {
 		var output string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
-		args, err := fs.Parse(rest[2:], "usage: koto vm config export VM -o FILE")
+		args, err := fs.Parse(rest[2:], cli.UsageVmConfigExport)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || output == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm config export VM -o FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmConfigExport)
 		}
 		data, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {
@@ -1334,24 +2026,38 @@ func ConfigCmd(rest []string) error {
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
-		args, err := fs.Parse(rest[2:], "usage: koto vm config apply VM -f FILE")
+		args, err := fs.Parse(rest[2:], cli.UsageVmConfigApply)
 		if err != nil {
 			return err
 		}
 		if len(args) != 0 || file == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm config apply VM -f FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmConfigApply)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		var next KotoVM
-		if err := json.Unmarshal(data, &next); err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+		if v.State == "running" || v.State == "paused" {
+			return errs.Fail(errs.ExitFailed, "stop vm %s before applying config", v.Name)
 		}
-		next.Name = v.Name
-		next.State = v.State
-		if err := Save(&next); err != nil {
+		next, err := decodeVMConfig(data)
+		if err != nil {
+			return err
+		}
+		// Preserve identity/runtime fields the file must not wipe.
+		next.Name, next.State = v.Name, v.State
+		next.IP, next.MAC, next.PID, next.FCPID = v.IP, v.MAC, v.PID, v.FCPID
+		next.CreatedAt = v.CreatedAt
+		if len(next.Mounts) == 0 {
+			next.Mounts = v.Mounts
+		}
+		if next.Image == "" {
+			next.Image = v.Image
+		}
+		if next.Network == "" {
+			next.Network = v.Network
+		}
+		if err := Save(next); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		util.Outf("%s", v.Name)
@@ -1361,20 +2067,38 @@ func ConfigCmd(rest []string) error {
 	return nil
 }
 
-// NetworkInterfaceCmd implements koto vm network-interface ls|add|rm|mac|rate-limit (Firecracker v1.19.0-dev).
+// NetworkInterfaceCmd implements koto vm network-interface ls|add|set|rm|mac|rate-limit (Firecracker v1.19.0).
 func NetworkInterfaceCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface <ls|add|rm|mac|rate-limit>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceD0F8)
 	}
 	verb := rest[0]
 	if verb == "rate-limit" {
 		if len(rest) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimit)
 		}
 		return networkRateLimit(rest[1:])
 	}
+	if verb == "mac" && len(rest) == 5 && rest[1] == "set" {
+		v, err := Load(rest[2])
+		if err != nil {
+			return err
+		}
+		if rest[3] != "eth0" {
+			return errs.Fail(errs.ExitUsage, "mac set only supports eth0 (got %q); extra interfaces set MAC at add time", rest[3])
+		}
+		if _, err := net.ParseMAC(rest[4]); err != nil {
+			return errs.Fail(errs.ExitUsage, "invalid MAC %q", rest[4])
+		}
+		v.MAC = rest[4]
+		if err := saveOrFail(v); err != nil {
+			return err
+		}
+		util.Outf("%s %s", rest[3], v.MAC)
+		return nil
+	}
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface %s VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterface, verb)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
@@ -1382,36 +2106,209 @@ func NetworkInterfaceCmd(rest []string) error {
 	}
 	switch verb {
 	case "ls", "list":
-		util.Outf("eth0 %s %s", v.MAC, v.IP)
+		util.Outf("eth0 %s %s host_dev_name=%s guest_mac=%s mtu=%d dmb_size_mib=%d rx_rate_limiter=%s tx_rate_limiter=%s",
+			v.MAC, v.IP, v.TapName(), v.MAC, v.Eth0MTU, v.Eth0DmbSizeMiB,
+			rlJSON(v.RxRateLimiter), rlJSON(v.TxRateLimiter))
+		for _, e := range v.ExtraInterfaces {
+			util.Outf("%s %s %s host_dev_name=%s guest_mac=%s ip=%s mtu=%d dmb_size_mib=%d rx_rate_limiter=%s tx_rate_limiter=%s",
+				e.ID, e.MAC, e.HostDev, e.HostDev, e.MAC, e.IP, e.MTU, e.DmbSizeMiB,
+				rlJSON(e.RxRateLimiter), rlJSON(e.TxRateLimiter))
+		}
+	case "set":
+		// koto vm network-interface set VM IFACE-ID [--mtu N]
+		//   [--dmb-size-mib N] [--mac MAC] [--host-dev TAP]
+		// eth0 mtu/dmb persist on the record and apply at boot;
+		// extra interfaces likewise (live: full PUT).
+		if len(rest) < 3 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceSet)
+		}
+		ifaceID := rest[2]
+		var hostDev, mac string
+		var mtu, dmb int
+		fs := cli.NewFlags()
+		fs.Str("host-dev", &hostDev)
+		fs.Str("mac", &mac)
+		fs.Int("mtu", &mtu)
+		fs.Int("dmb-size-mib,dmb-size", &dmb)
+		rlFlags := registerNetRateLimitFlags(fs)
+		args, err := fs.Parse(rest[3:], cli.UsageVmNetworkInterfaceSet)
+		if err != nil {
+			return err
+		}
+		if len(args) != 0 || mtu < 0 || dmb < 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceSet)
+		}
+		if mtu != 0 && (mtu < 68 || mtu > 65535) {
+			return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535)", mtu)
+		}
+		if mac != "" {
+			if _, err := net.ParseMAC(mac); err != nil {
+				return errs.Fail(errs.ExitUsage, "invalid --mac %q", mac)
+			}
+		}
+		var rx, tx *fc.RateLimiter
+		if rlFlags.seen() {
+			if rx, tx, err = rlFlags.build(); err != nil {
+				return err
+			}
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		var put fc.NetworkInterface
+		if ifaceID == "eth0" {
+			if fs.Seen("mtu") {
+				v.Eth0MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				v.Eth0DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				v.MAC = mac
+			}
+			if rx != nil {
+				v.RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.TxRateLimiter = tx
+			}
+			put = fc.NetworkInterface{
+				IfaceID: "eth0", HostDevName: v.TapName(), GuestMAC: v.MAC,
+				MTU: v.Eth0MTU, DmbSizeMiB: v.Eth0DmbSizeMiB,
+				RxRateLimiter: v.RxRateLimiter, TxRateLimiter: v.TxRateLimiter,
+			}
+		} else {
+			idx := -1
+			for i, e := range v.ExtraInterfaces {
+				if e.ID == ifaceID {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return errs.NotFound("network interface", ifaceID)
+			}
+			e := &v.ExtraInterfaces[idx]
+			if fs.Seen("mtu") {
+				e.MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				e.DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				e.MAC = mac
+			}
+			if hostDev != "" {
+				e.HostDev = hostDev
+			}
+			if rx != nil {
+				e.RxRateLimiter = rx
+			}
+			if tx != nil {
+				e.TxRateLimiter = tx
+			}
+			put = fc.NetworkInterface{
+				IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC,
+				MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+				RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
+			}
+		}
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", ifaceID)
 	case "add":
 		var id, hostDev, mac string
-		var mtu, queues, dmb int
+		var mtu, dmb int
 		fs := cli.NewFlags()
 		fs.Str("id", &id)
 		fs.Str("host-dev", &hostDev)
 		fs.Str("mac", &mac)
 		fs.Int("mtu", &mtu)
-		fs.Int("queues", &queues)
 		fs.Int("dmb-size-mib,dmb-size", &dmb)
-		if _, err := fs.Parse(rest[2:], "usage: koto vm network-interface add VM [--id ID --host-dev TAP --mac MAC]"); err != nil {
+		rlFlags := registerNetRateLimitFlags(fs)
+		if _, err := fs.Parse(rest[2:], cli.UsageVmNetworkInterfaceAdd); err != nil {
 			return err
 		}
-		if id != "" && hostDev != "" && (v.State == "running" || v.State == "paused") {
-			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
-				IfaceID:     id,
-				HostDevName: hostDev,
-				GuestMAC:    mac,
-				MTU:         mtu,
-				Queues:      queues,
-				DmbSizeMiB:  dmb,
-			})
+		if id == "" || (hostDev == "" && id != "eth0") {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceAdd)
 		}
-		util.Outf("%s", v.MAC)
+		if mtu < 0 || dmb < 0 || (mtu != 0 && (mtu < 68 || mtu > 65535)) {
+			return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535) or --dmb-size-mib %d", mtu, dmb)
+		}
+		if mac != "" {
+			if _, err := net.ParseMAC(mac); err != nil {
+				return errs.Fail(errs.ExitUsage, "invalid --mac %q", mac)
+			}
+		}
+		var rx, tx *fc.RateLimiter
+		if rlFlags.seen() {
+			var err error
+			if rx, tx, err = rlFlags.build(); err != nil {
+				return err
+			}
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		if id == "eth0" {
+			// Configuring the primary interface: mtu/dmb/mac and
+			// limiters persist and apply at boot.
+			if fs.Seen("mtu") {
+				v.Eth0MTU = mtu
+			}
+			if fs.Seen("dmb-size-mib,dmb-size") {
+				v.Eth0DmbSizeMiB = dmb
+			}
+			if mac != "" {
+				v.MAC = mac
+			}
+			if rx != nil {
+				v.RxRateLimiter = rx
+			}
+			if tx != nil {
+				v.TxRateLimiter = tx
+			}
+			put := fc.NetworkInterface{
+				IfaceID: "eth0", HostDevName: v.TapName(), GuestMAC: v.MAC,
+				MTU: v.Eth0MTU, DmbSizeMiB: v.Eth0DmbSizeMiB,
+				RxRateLimiter: v.RxRateLimiter, TxRateLimiter: v.TxRateLimiter,
+			}
+			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+				return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
+			}); err != nil {
+				return err
+			}
+			util.Outf("%s", id)
+			return nil
+		}
+		for _, e := range v.ExtraInterfaces {
+			if e.ID == id {
+				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
+			}
+		}
+		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{
+			ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, DmbSizeMiB: dmb,
+			RxRateLimiter: rx, TxRateLimiter: tx,
+		})
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
+				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, DmbSizeMiB: dmb,
+				RxRateLimiter: rx, TxRateLimiter: tx,
+			})
+		}); err != nil {
+			return err
+		}
+		util.Outf("%s", id)
 	case "rm":
 		var force bool
 		fs := cli.NewFlags()
 		fs.Bool("f,force", &force)
-		args, err := fs.Parse(rest[2:], "usage: koto vm network-interface rm VM [IFACE-ID] [--force]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmNetworkInterfaceRm)
 		if err != nil {
 			return err
 		}
@@ -1419,10 +2316,21 @@ func NetworkInterfaceCmd(rest []string) error {
 		if len(args) > 0 {
 			ifaceID = args[0]
 		}
-		if v.State == "running" || v.State == "paused" {
-			if err := fc.NewClient(APIPath(v.Name)).DeleteNetworkInterface(ifaceID, force); err != nil {
-				return err
+		kept := make([]VMInterface, 0, len(v.ExtraInterfaces))
+		for _, e := range v.ExtraInterfaces {
+			if e.ID != ifaceID {
+				kept = append(kept, e)
 			}
+		}
+		orig, err := cloneVM(v)
+		if err != nil {
+			return err
+		}
+		v.ExtraInterfaces = kept
+		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
+			return fc.NewClient(APIPath(v.Name)).DeleteNetworkInterface(ifaceID, force)
+		}); err != nil {
+			return err
 		}
 		util.Outf("%s", v.Name)
 	case "mac":
@@ -1439,143 +2347,133 @@ func NetworkInterfaceCmd(rest []string) error {
 	return nil
 }
 
-// networkRateLimit implements rate-limit set|rm VM IFACE-ID.
+// networkRateLimit implements rate-limit set|rm VM IFACE-ID. The limiters are
+// stored on the VM record and re-applied at boot; a running/paused VM is
+// also PATCHed live. Changing one direction leaves the other unchanged.
 func networkRateLimit(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimit)
 	}
 	verb := rest[0]
 	if verb != "set" && verb != "rm" {
 		return errs.Fail(errs.ExitUsage, "unknown network-interface rate-limit command %q", verb)
 	}
-	var rxBW, txBW string
 	fs := cli.NewFlags()
+	var rlFlags *netRateLimitFlags
 	if verb == "set" {
-		fs.Str("rx-bw", &rxBW)
-		fs.Str("tx-bw", &txBW)
+		rlFlags = registerNetRateLimitFlags(fs)
 	}
-	args, err := fs.Parse(rest[1:], "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES-PER-SECOND] [--tx-bw BYTES-PER-SECOND]")
+	args, err := fs.Parse(rest[1:], usageNetRateLimitSet)
 	if err != nil {
 		return err
 	}
-	if len(args) != 2 || (verb == "set" && rxBW == "" && txBW == "") {
+	if len(args) != 2 {
 		if verb == "rm" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface rate-limit rm VM IFACE-ID")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimitRm)
 		}
-		return errs.Fail(errs.ExitUsage, "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES-PER-SECOND] [--tx-bw BYTES-PER-SECOND]")
+		return errs.Fail(errs.ExitUsage, "%s", usageNetRateLimitSet)
 	}
 	v, err := Load(args[0])
 	if err != nil {
 		return err
 	}
-	if v.State != "running" {
-		return errs.Fail(errs.ExitFailed, "vm %s must be running to change its network rate limit", v.Name)
+	if verb == "rm" {
+		return applyNetRateLimit(v, args[1], nil, nil, true)
 	}
-	if args[1] != "eth0" {
-		return errs.NotFound("network interface", args[1])
-	}
-	payload, err := networkRateLimiterPayload(args[1], rxBW, txBW, verb == "rm")
+	rx, tx, err := rlFlags.build()
 	if err != nil {
 		return err
 	}
-	if err := fc.NewClient(APIPath(v.Name)).Do("PATCH", "/network-interfaces/"+args[1], payload); err != nil {
-		return err
-	}
-	util.Outf("%s %s", v.Name, args[1])
-	return nil
-}
-
-// networkRateLimiterPayload builds the Firecracker rate limiter body.
-func networkRateLimiterPayload(ifaceID, rxBW, txBW string, remove bool) (map[string]any, error) {
-	payload := map[string]any{"iface_id": ifaceID}
-	makeLimiter := func(size int64) map[string]any {
-		return map[string]any{"bandwidth": map[string]any{
-			"size": size, "refill_time": 1000,
-		}}
-	}
-	if remove {
-		for _, direction := range []string{"rx", "tx"} {
-			payload[direction+"_rate_limiter"] = map[string]any{
-				"bandwidth": map[string]any{"size": 0, "refill_time": 0},
-				"ops":       map[string]any{"size": 0, "refill_time": 0},
-			}
-		}
-		return payload, nil
-	}
-	for _, rate := range []struct {
-		direction string
-		value     string
-	}{
-		{"rx", rxBW},
-		{"tx", txBW},
-	} {
-		if rate.value == "" {
-			continue
-		}
-		size, err := util.ParseSize(rate.value)
-		if err != nil || size < 1 {
-			return nil, errs.Fail(errs.ExitUsage, "invalid --%s-bw %q (want a positive bytes-per-second value)", rate.direction, rate.value)
-		}
-		payload[rate.direction+"_rate_limiter"] = makeLimiter(size)
-	}
-	if rxBW == "" && txBW == "" {
-		return nil, errs.Fail(errs.ExitUsage, "at least one of --rx-bw or --tx-bw is required")
-	}
-	return payload, nil
+	return applyNetRateLimit(v, args[1], rx, tx, false)
 }
 
 // VsockCmd implements koto vm vsock ls|inspect|show|set|rm|connect|listen|exec.
 func VsockCmd(rest []string, c Cmds) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm vsock <ls|inspect|show|set|rm|connect|listen|exec>")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmVsockAb59)
 	}
 	verb := rest[0]
 	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm vsock %s VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageVmVsock, verb)
 	}
 	v, err := Load(rest[1])
 	if err != nil {
 		return err
 	}
 	switch verb {
-	case "ls", "list", "inspect", "show":
-		util.Outf("%d %s", guestCID, VsockPathOf(v))
+	case "ls", "list":
+		if v.VsockDisabled {
+			util.Outf("disabled")
+		} else {
+			util.Outf("%s %d %s dmb_size_mib=%d", VsockIDOf(v), VsockCIDOf(v), VsockPathOf(v), v.VsockDmbMiB)
+		}
+	case "inspect", "show":
+		shape := map[string]any{
+			"vsock_id":     VsockIDOf(v),
+			"guest_cid":    VsockCIDOf(v),
+			"uds_path":     VsockPathOf(v),
+			"dmb_size_mib": v.VsockDmbMiB,
+		}
+		if v.VsockDisabled {
+			shape["disabled"] = true
+		}
+		return printJSON(shape)
 	case "set":
-		var uds string
+		var uds, vsockID string
 		var dmb, cid int
 		fs := cli.NewFlags()
 		fs.Str("uds-path", &uds)
-		fs.Int("cid", &cid)
+		fs.Str("vsock-id,id", &vsockID)
+		fs.Int("cid,guest-cid", &cid)
 		fs.Int("dmb-size-mib,dmb-size", &dmb)
-		args, err := fs.Parse(rest[2:], "usage: koto vm vsock set VM --uds-path PATH [--dmb-size-mib MiB]")
+		args, err := fs.Parse(rest[2:], cli.UsageVmVsockSet)
 		if err != nil {
 			return err
 		}
-		if len(args) != 0 || uds == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm vsock set VM --uds-path PATH")
+		if len(args) != 0 || !fs.Seen("uds-path,vsock-id,id,cid,guest-cid,dmb-size-mib,dmb-size") {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockSet6A74)
 		}
 		if v.State == "running" || v.State == "paused" {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before changing its vsock socket", v.Name)
 		}
-		if !strings.HasPrefix(uds, "/") || len(uds) > 100 {
-			return errs.Fail(errs.ExitUsage, "--uds-path must be absolute and at most 100 bytes")
+		if fs.Seen("uds-path") {
+			if !strings.HasPrefix(uds, "/") || len(uds) > 100 {
+				return errs.Fail(errs.ExitUsage, "--uds-path must be absolute and at most 100 bytes")
+			}
+			v.VsockPath = uds
 		}
-		v.VsockPath = uds
-		if dmb > 0 {
+		if fs.Seen("vsock-id,id") {
+			if vsockID == "" {
+				return errs.Fail(errs.ExitUsage, "--vsock-id must not be empty")
+			}
+			v.VsockID = vsockID
+		}
+		v.VsockDisabled = false
+		if fs.Seen("cid,guest-cid") {
+			if cid < 3 {
+				return errs.Fail(errs.ExitUsage, "invalid --cid %d (minimum 3)", cid)
+			}
+			v.VsockCID = cid
+		}
+		if fs.Seen("dmb-size-mib,dmb-size") {
+			if dmb < 0 {
+				return errs.Fail(errs.ExitUsage, "invalid --dmb-size-mib %d", dmb)
+			}
 			v.VsockDmbMiB = dmb
 		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
-		util.Outf("%s", uds)
+		util.Outf("%s", VsockPathOf(v))
 	case "rm":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm vsock rm VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockRm)
 		}
 		if v.State == "running" || v.State == "paused" {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before removing its vsock device", v.Name)
 		}
 		v.VsockPath = ""
+		v.VsockDisabled = true
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -1586,7 +2484,7 @@ func VsockCmd(rest []string, c Cmds) error {
 		return errs.NotBuilt("koto vm vsock listen", "The Firecracker host UDS protocol supports host-to-guest connections, not a host-side guest service listener.")
 	case "connect":
 		if len(rest) < 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm vsock connect VM PORT")
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockConnect)
 		}
 		return vsockConnect(v, rest[2])
 	default:
@@ -1632,4 +2530,24 @@ func vsockConnect(v *KotoVM, portText string) error {
 		return errs.Fail(errs.ExitFailed, "vsock stream: %v", copyErr)
 	}
 	return nil
+}
+
+// decodeVMConfig strictly decodes + validates a VM config file.
+func decodeVMConfig(data []byte) (*KotoVM, error) {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	var next KotoVM
+	if err := dec.Decode(&next); err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "invalid VM config: %v", err)
+	}
+	if next.CPUs < 0 || next.CPUs > 64 {
+		return nil, errs.Fail(errs.ExitUsage, "invalid CPUs %d (1..64)", next.CPUs)
+	}
+	if next.MemoryMiB < 0 || (next.MemoryMiB > 0 && next.MemoryMiB < 16) {
+		return nil, errs.Fail(errs.ExitUsage, "invalid MemoryMiB %d (minimum 16)", next.MemoryMiB)
+	}
+	if next.Restart != "" && next.Restart != "no" && next.Restart != "on-failure" && next.Restart != "always" {
+		return nil, errs.Fail(errs.ExitUsage, "invalid Restart %q", next.Restart)
+	}
+	return &next, nil
 }

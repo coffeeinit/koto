@@ -33,12 +33,19 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 		_ = fc.NewClient(vm.APIPath(v.Name)).SetState("Resumed")
 	}
 	v.StopRequested = true
-	_ = vm.Save(v)
-	sig := img.Config.StopSignal
+	if err := vm.Save(v); err != nil {
+		return err
+	}
+	sig := v.StopSignal
+	if sig == "" {
+		sig = img.Config.StopSignal
+	}
 	if sig == "" {
 		sig = "SIGTERM"
 	}
-	_ = guestSignal(v, sig)
+	if err := guestSignal(v, sig); err != nil {
+		util.Logf("warn  stop %s: guest signal %s failed (%v); waiting then killing", v.Name, sig, err)
+	}
 	deadline := time.Now().Add(time.Duration(timeout) * time.Second)
 	for time.Now().Before(deadline) {
 		v, err = vm.Load(v.Name)
@@ -58,7 +65,7 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return nil
+	return errs.Fail(errs.ExitFailed, "vm %s is still %s after stop timeout and kill", v.Name, v.State)
 }
 
 // WaitVMState polls until the VM reaches want, or fails when it exits first.
@@ -80,6 +87,13 @@ func WaitVMState(name, want string, timeout time.Duration) error {
 	return errs.Fail(errs.ExitFailed, "vm %s did not reach %s within %s", name, want, timeout)
 }
 
+func validTimeout(timeout int) error {
+	if timeout < 0 {
+		return errs.Fail(errs.ExitUsage, "timeout must be >= 0 seconds")
+	}
+	return nil
+}
+
 // CmdStart implements koto start NAME...
 func CmdStart(rest []string) error {
 	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["start"])
@@ -87,7 +101,7 @@ func CmdStart(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto start NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageStart)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -100,7 +114,7 @@ func CmdStart(rest []string) error {
 		if err := StartVM(v, false); err != nil {
 			return err
 		}
-		if err := WaitVMState(name, "running", 10*time.Second); err != nil {
+		if err := WaitVMState(name, "running", 30*time.Second); err != nil {
 			return err
 		}
 		util.Outf("%s", name)
@@ -118,20 +132,27 @@ func CmdStop(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto stop [-t SECONDS] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageStop)
 	}
+	if err := validTimeout(timeout); err != nil {
+		return err
+	}
+	var firstErr error
 	for _, name := range args {
 		v, err := vm.Load(name)
-		if err != nil {
-			return err
+		if err == nil {
+			err = StopOne(v, timeout)
 		}
-		if err := StopOne(v, timeout); err != nil {
-			return err
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		state.EmitEvent("vm", name, "stop", "")
 		util.Outf("%s", name)
 	}
-	return nil
+	return firstErr
 }
 
 // CmdRestart implements koto restart [-t SECONDS] NAME...
@@ -144,7 +165,10 @@ func CmdRestart(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto restart NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageRestart)
+	}
+	if err := validTimeout(timeout); err != nil {
+		return err
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -159,6 +183,11 @@ func CmdRestart(rest []string) error {
 			return err
 		}
 		if err := StartVM(v, false); err != nil {
+			return err
+		}
+		// StartVM only spawns the supervisor; restart must not report
+		// success until the VM is actually running (or has exited).
+		if err := WaitVMState(name, "running", 30*time.Second); err != nil {
 			return err
 		}
 		state.EmitEvent("vm", name, "restart", "")
@@ -177,7 +206,7 @@ func CmdKill(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto kill [-s SIGNAL] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageKill)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -187,13 +216,26 @@ func CmdKill(rest []string) error {
 		if v.State != "running" && v.State != "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is not running", name)
 		}
+		if !validSignal(sig) {
+			return errs.Fail(errs.ExitUsage, "invalid signal %q (e.g. KILL, TERM, SIGTERM, 9)", sig)
+		}
 		v.StopRequested = true
-		_ = vm.Save(v)
+		if err := vm.Save(v); err != nil {
+			return err
+		}
 		if v.State == "paused" {
 			_ = fc.NewClient(vm.APIPath(name)).SetState("Resumed")
 		}
-		if err := guestSignal(v, sig); err != nil {
+		// kill (default KILL) must stop the Firecracker process, not
+		// just signal the guest workload. Explicit non-KILL signals
+		// are delivered to the workload only.
+		if sig == "KILL" || sig == "SIGKILL" || sig == "9" {
 			KillProcess(v)
+			if err := WaitVMState(name, "exited", 10*time.Second); err != nil {
+				return err
+			}
+		} else if err := guestSignal(v, sig); err != nil {
+			return err
 		}
 		state.EmitEvent("vm", name, "kill", sig)
 		util.Outf("%s", name)
@@ -217,7 +259,7 @@ func pauseUnpause(rest []string, pause bool) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto %s NAME...", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageRoot, verb)
 	}
 	for _, name := range args {
 		v, err := vm.Load(name)
@@ -249,13 +291,16 @@ func CmdWait(rest []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto wait NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageWait)
 	}
 	for _, name := range args {
 		for {
 			v, err := vm.Load(name)
 			if err != nil {
 				return err
+			}
+			if v.State == "created" {
+				return errs.Fail(errs.ExitFailed, "vm %s has not been started", name)
 			}
 			if v.State == "exited" {
 				code := 0
@@ -273,3 +318,18 @@ func CmdWait(rest []string) error {
 
 // Unused helper kept so fmt stays referenced when messages are trimmed later.
 var _ = fmt.Sprint
+
+func validSignal(sig string) bool {
+	s := sig
+	if len(s) > 3 && s[:3] == "SIG" {
+		s = s[3:]
+	}
+	switch s {
+	case "HUP", "INT", "QUIT", "TERM", "KILL", "USR1", "USR2", "PIPE", "ALRM", "CONT", "STOP":
+		return true
+	}
+	if len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
+		return true
+	}
+	return false
+}

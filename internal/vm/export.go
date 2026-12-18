@@ -19,12 +19,12 @@ func ExportCmd(rest []string) error {
 	var output string
 	fs := cli.NewFlags()
 	fs.Str("o,output", &output)
-	args, err := fs.Parse(rest, "usage: koto vm export NAME -o FILE\n")
+	args, err := fs.Parse(rest, cli.UsageVmExport9A61)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 || output == "" {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm export NAME -o FILE")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmExport)
 	}
 	v, err := Load(args[0])
 	if err != nil {
@@ -79,12 +79,12 @@ func ImportCmd(rest []string) error {
 	var newName string
 	fs := cli.NewFlags()
 	fs.Str("name", &newName)
-	args, err := fs.Parse(rest, "usage: koto vm import FILE [--name NEW]\n")
+	args, err := fs.Parse(rest, cli.UsageVmImport603D)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm import FILE [--name NEW]")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmImport)
 	}
 	f, err := os.Open(args[0])
 	if err != nil {
@@ -118,6 +118,9 @@ func ImportCmd(rest []string) error {
 	if err := ensureDir(Dir(v.Name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	// Import preserves the exported record's jailer setting exactly;
+	// sync the sidecar so a stale spec cannot override it.
+	syncJailerSpec(v.Name, v.Jailer)
 	if err := Save(&v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -152,7 +155,7 @@ func ImportCmd(rest []string) error {
 // CloneCmd implements koto vm clone SOURCE DEST. Volumes are copied as new volumes named DEST-VOLUME.
 func CloneCmd(rest []string) error {
 	if len(rest) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm clone SOURCE DEST")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmClone)
 	}
 	src, err := Load(rest[0])
 	if err != nil {
@@ -235,6 +238,9 @@ func CloneCmd(rest []string) error {
 	if err := ensureDir(Dir(dst.Name)); err != nil {
 		return fail(errs.Fail(errs.ExitFailed, "%v", err))
 	}
+	// Clone preserves the source record's jailer setting exactly; sync
+	// the sidecar so a stale spec cannot override it.
+	syncJailerSpec(dst.Name, dst.Jailer)
 	if err := Save(&dst); err != nil {
 		_ = os.RemoveAll(Dir(dst.Name))
 		return fail(errs.Fail(errs.ExitFailed, "%v", err))

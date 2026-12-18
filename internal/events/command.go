@@ -16,19 +16,39 @@ import (
 // The path is passed in so this package does not import state.
 func CommandAt(path string, rest []string) error {
 	var follow bool
+	limit := 100 // latest 100 by default; --limit 0 = all
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	fs.Bool("f,follow", &follow)
+	fs.Int("limit,tail", &limit)
 	cli.AddListFlags(fs, &lf)
 	args, err := fs.Parse(rest, cli.UsageByCmd["events"])
 	if err != nil {
 		return err
 	}
-	if len(args) > 0 {
-		return errs.Fail(errs.ExitUsage, "events takes no arguments")
+	objectFilter := ""
+	if len(args) == 1 {
+		objectFilter = args[0] // spec §6: vm events NAME
+	} else if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, cli.UsageEvents)
 	}
 	data, _ := os.ReadFile(path)
 	rows := parseRows(data)
+	if objectFilter != "" {
+		kept := rows[:0]
+		for _, r := range rows {
+			if cli.RowString(r, "Object") == objectFilter {
+				kept = append(kept, r)
+			}
+		}
+		rows = kept
+	}
+	if limit < 0 {
+		return errs.Fail(errs.ExitUsage, "invalid --limit %d (0 = all)", limit)
+	}
+	if limit > 0 && len(rows) > limit {
+		rows = rows[len(rows)-limit:]
+	}
 	if !follow {
 		cols := []cli.Column{{Key: "Time", Header: "TIME"}, {Key: "Type", Header: "TYPE"}, {Key: "Object", Header: "OBJECT"}, {Key: "Action", Header: "ACTION"}, {Key: "Message", Header: "MESSAGE"}}
 		return cli.RenderRows(rows, cols, lf, "Object")

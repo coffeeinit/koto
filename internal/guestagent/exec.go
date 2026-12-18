@@ -14,14 +14,41 @@ import (
 
 // Exec runs a command in the guest and streams its output to this process.
 // It returns the exit code of the command.
+// ExecOptions controls interactive exec.
+type ExecOptions struct {
+	Stdin bool
+	TTY   bool
+	User  string
+}
+
+// Exec runs a command in the guest and streams its output to this process.
 func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
+	return ExecOpts(v, argv, env, dir, ExecOptions{})
+}
+
+func ExecOpts(v *vm.KotoVM, argv, env []string, dir string, opts ExecOptions) (int, error) {
 	c, err := Dial(v)
 	if err != nil {
 		return 1, err
 	}
 	defer c.Close()
-	if err := c.Send(agentproto.Msg{Op: "exec", Argv: argv, Env: env, Dir: dir}); err != nil {
+	if err := c.Send(agentproto.Msg{Op: "exec", Argv: argv, Env: env, Dir: dir, Stdin: opts.Stdin, TTY: opts.TTY, User: opts.User}); err != nil {
 		return 1, errs.Fail(errs.ExitFailed, "agent: %v", err)
+	}
+	if opts.Stdin || opts.TTY {
+		go func() {
+			buf := make([]byte, 32*1024)
+			for {
+				n, err := os.Stdin.Read(buf)
+				if n > 0 {
+					_ = c.Send(agentproto.Msg{Type: "stdin", Data: base64.StdEncoding.EncodeToString(buf[:n])})
+				}
+				if err != nil {
+					_ = c.Send(agentproto.Msg{Type: "stdin-eof"})
+					return
+				}
+			}
+		}()
 	}
 	for {
 		m, err := c.Recv()
@@ -30,7 +57,10 @@ func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
 		}
 		switch m.Type {
 		case "stdout", "stderr":
-			data, _ := base64.StdEncoding.DecodeString(m.Data)
+			data, err := base64.StdEncoding.DecodeString(m.Data)
+			if err != nil {
+				return 1, errs.Fail(errs.ExitFailed, "invalid agent output: %v", err)
+			}
 			if m.Type == "stdout" {
 				os.Stdout.Write(data)
 			} else {
@@ -40,6 +70,8 @@ func Exec(v *vm.KotoVM, argv, env []string, dir string) (int, error) {
 			return m.Code, nil
 		case "error":
 			return 1, errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
+		default:
+			return 1, errs.Fail(errs.ExitFailed, "unexpected agent message type %q", m.Type)
 		}
 	}
 }
@@ -71,25 +103,38 @@ func ExecCapture(v *vm.KotoVM, argv, env []string, dir string) (int, string, err
 			return m.Code, output.String(), nil
 		case "error":
 			return 1, output.String(), errs.Fail(errs.ExitFailed, "guest: %s", m.Message)
+		default:
+			return 1, output.String(), errs.Fail(errs.ExitFailed, "unexpected agent message type %q", m.Type)
 		}
 	}
 }
 
 // CmdExec implements koto exec [-w DIR] [-e K=V] NAME COMMAND...
 func CmdExec(rest []string) error {
-	var workdir string
+	var workdir, user string
 	var envs []string
+	var interactive, tty bool
 	fs := cli.NewFlags()
 	fs.Str("w,workdir", &workdir)
 	fs.Slice("e,env", &envs)
-	fs.Plan("i,t,interactive,tty,u,user", "Interactive exec (-it) and --user are specified for v1 but not built yet; koto exec NAME COMMAND works.")
+	fs.Bool("i,interactive", &interactive)
+	fs.Bool("t,tty", &tty)
+	fs.Str("u,user", &user)
 	fs.StopAtPositional()
 	args, err := fs.Parse(rest, cli.UsageByCmd["exec"])
 	if err != nil {
 		return err
 	}
 	if len(args) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...")
+		return errs.Fail(errs.ExitUsage, cli.UsageExec)
+	}
+	for _, e := range envs {
+		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
+			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
+		}
+	}
+	if workdir != "" && !strings.HasPrefix(workdir, "/") {
+		return errs.Fail(errs.ExitUsage, "invalid --workdir %q (must be an absolute guest path)", workdir)
 	}
 	v, err := vm.Load(args[0])
 	if err != nil {
@@ -100,9 +145,15 @@ func CmdExec(rest []string) error {
 		command = command[1:]
 	}
 	if len(command) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto exec [-w DIR] [-e K=V] NAME COMMAND...")
+		return errs.Fail(errs.ExitUsage, cli.UsageExec)
 	}
-	code, err := Exec(v, command, envs, workdir)
+	if tty {
+		if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+			return errs.Fail(errs.ExitUsage, "exec -t requires a terminal on stdin")
+		}
+		interactive = true
+	}
+	code, err := ExecOpts(v, command, envs, workdir, ExecOptions{Stdin: interactive, TTY: tty, User: user})
 	if err != nil {
 		return err
 	}
@@ -115,11 +166,11 @@ func CmdExec(rest []string) error {
 // CmdHealth implements koto vm health NAME and koto vm wait-healthy NAME.
 func CmdHealth(rest []string) error {
 	wait := len(rest) > 0 && rest[0] == "wait-healthy"
-	if wait {
+	if len(rest) > 0 && (rest[0] == "health" || rest[0] == "wait-healthy") {
 		rest = rest[1:]
 	}
 	if len(rest) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto vm health NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageVmHealth)
 	}
 	v, err := vm.Load(rest[0])
 	if err != nil {
@@ -147,6 +198,16 @@ func CmdHealth(rest []string) error {
 			}
 			return errs.Fail(errs.ExitFailed, "unhealthy (exit %d): %s", code, strings.TrimSpace(output))
 		}
+		// Re-check the VM itself: waiting on a VM that has exited (or been
+		// removed) would otherwise poll a dead agent forever.
+		cur, lerr := vm.Load(v.Name)
+		if lerr != nil {
+			return lerr
+		}
+		if cur.State != "running" {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s; it will not become healthy", cur.Name, cur.State)
+		}
+		v = cur
 		time.Sleep(2 * time.Second)
 	}
 }

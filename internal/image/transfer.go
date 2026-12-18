@@ -3,6 +3,7 @@ package image
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,11 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// ResolveRegistryRef parses an image name and adds the default registry when none is given.
+// DefaultLocalRegistry is where koto-registry listens by default.
+const DefaultLocalRegistry = "localhost:5000"
+
+// ResolveRegistryRef parses an image name and adds the default registry
+// when none is given: configured registry, else local koto-registry.
 func ResolveRegistryRef(s string) (ImageRef, error) {
 	ref, err := ParseImageRef(s)
 	if err != nil {
@@ -22,7 +27,7 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 	if ref.Registry == "" {
 		reg := config.DefaultRegistry()
 		if reg == "" {
-			return ImageRef{}, errs.Fail(errs.ExitUsage, "no default registry: use REGISTRY/REPO:TAG, or set KOTO_REGISTRY (or run koto registry add)")
+			reg = DefaultLocalRegistry
 		}
 		ref.Registry = reg
 	}
@@ -32,12 +37,15 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 // PushCmd implements `koto push [REGISTRY/]REPO:TAG` purely via Koto's native OCI Distribution v2 client
 // (no docker daemon or skopeo required).
 func PushCmd(rest []string) error {
-	args, err := newFlagsFor().Parse(rest, "usage: koto push REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image (image.json + rootfs) via OCI Distribution v2 HTTP API.\n")
+	var oci bool
+	pfs := newFlagsFor()
+	pfs.Bool("oci", &oci)
+	args, err := pfs.Parse(rest, cli.UsagePush774A)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto push REGISTRY/REPO:TAG")
+		return errs.Fail(errs.ExitUsage, cli.UsagePush)
 	}
 	ref, err := ResolveRegistryRef(args[0])
 	if err != nil {
@@ -54,17 +62,33 @@ func PushCmd(rest []string) error {
 		return err
 	}
 
-	var layerBuf bytes.Buffer
-	if err := util.TarDir(&layerBuf, img.Dir()); err != nil {
-		return errs.Fail(errs.ExitFailed, "pack image: %v", err)
-	}
-	cfgData, err := json.Marshal(img)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+	var layerTar, cfgData []byte
+	if oci {
+		// Standard OCI image: rootfs files layer + OCI config, so
+		// Docker/GHCR/any OCI client can pull and run it. koto pull
+		// of the same ref repacks it as a microVM rootfs.
+		var diffID string
+		layerTar, diffID, err = buildOCILayer(img)
+		if err != nil {
+			return err
+		}
+		cfgData = ociConfigJSON(img, diffID)
+	} else {
+		// Koto-native: image.json + rootfs.squashfs/ext4 layer,
+		// round-trips the exact microVM rootfs format.
+		var layerBuf bytes.Buffer
+		if err := util.TarDir(&layerBuf, img.Dir()); err != nil {
+			return errs.Fail(errs.ExitFailed, "pack image: %v", err)
+		}
+		layerTar = layerBuf.Bytes()
+		cfgData, err = json.Marshal(img)
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
 	}
 
 	util.Outf("pushing %s -> %s (pure-Go OCI v2)", img.Ref().String(), ref.String())
-	mDigest, err := PushOCINative(ref, layerBuf.Bytes(), cfgData, img.Ref().String())
+	mDigest, err := PushOCINative(ref, layerTar, cfgData, img.Ref().String())
 	if err != nil {
 		return err
 	}
@@ -80,7 +104,11 @@ func ResolvePullRef(s string) (ImageRef, error) {
 		return ImageRef{}, err
 	}
 	if ref.Registry == "" {
-		reg := config.DefaultRegistry()
+		// Docker semantics: unqualified pull = docker.io. A
+		// configured default registry is for push/search; only an
+		// explicit KOTO_REGISTRY env overrides pull resolution, so
+		// `registry add` can never break `pull alpine`.
+		reg := os.Getenv("KOTO_REGISTRY")
 		if reg == "" {
 			reg = "docker.io"
 		}
@@ -91,22 +119,104 @@ func ResolvePullRef(s string) (ImageRef, error) {
 
 // PullCmd implements `koto pull [REGISTRY/]REPO[:TAG]` using Koto's pure-Go OCI Distribution v2 client.
 func PullCmd(rest []string) error {
-	var native bool
+	var native, jsonProgress, wantExt4, wantSquash, force bool
+	var format string
 	fs := newFlagsFor()
 	fs.Bool("native", &native)
-	args, err := fs.Parse(rest, "usage: koto pull [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs.\n")
+	fs.Bool("json", &jsonProgress)
+	fs.Str("format,fs,rootfs-format", &format)
+	fs.Bool("ext4", &wantExt4)
+	fs.Bool("squashfs", &wantSquash)
+	fs.Bool("force,f", &force)
+	args, err := fs.Parse(rest, cli.UsagePullD412)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto pull [REGISTRY/]REPO[:TAG]")
+		return errs.Fail(errs.ExitUsage, cli.UsagePull)
 	}
 	ref, err := ResolvePullRef(args[0])
 	if err != nil {
 		return err
 	}
+	format, err = resolveFormatFlags(format, wantExt4, wantSquash)
+	if err != nil {
+		return err
+	}
+	rep := newProgressReporter("pull", jsonProgress)
+	rep.image = ref.String()
+	if err := pullWithProgressFormatForce(ref, rep, format, force); err != nil {
+		rep.failed("pull", err)
+		return err
+	}
+	return nil
+}
+
+func resolveFormatFlags(format string, ext4, squash bool) (string, error) {
+	if ext4 && squash {
+		return "", errs.Fail(errs.ExitUsage, "--ext4 and --squashfs are mutually exclusive")
+	}
+	f, err := NormalizeFormat(format)
+	if err != nil {
+		return "", err
+	}
+	if ext4 {
+		if f == "squashfs" {
+			return "", errs.Fail(errs.ExitUsage, "--ext4 conflicts with --format squashfs")
+		}
+		f = "ext4"
+	}
+	if squash {
+		if f == "ext4" {
+			return "", errs.Fail(errs.ExitUsage, "--squashfs conflicts with --format ext4")
+		}
+		f = "squashfs"
+	}
+	return f, nil
+}
+
+func pullWithProgress(ref ImageRef, rep *progressReporter) error {
+	return pullWithProgressFormat(ref, rep, "")
+}
+
+func pullWithProgressFormat(ref ImageRef, rep *progressReporter, format string) error {
+	return pullWithProgressFormatForce(ref, rep, format, false)
+}
+
+// pullWithProgressFormatForce is `koto pull`. When the image already
+// exists locally with the current /koto-init, only the manifest
+// digest is checked (HEAD, else manifest GET — no layers, no
+// unpack/repack): unchanged prints "already up to date (cached)".
+// A changed digest or outdated guest init re-pulls through the blob
+// cache, so unchanged layers are still not re-downloaded. --force
+// always re-pulls/repacks (layers still deduped from blob cache).
+func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format string, force bool) error {
 	if err := state.EnsureHome(); err != nil {
 		return err
+	}
+	if !force {
+		if img, err := LoadImage(ref); err == nil && img.SourceDigest != "" &&
+			util.FileExists(img.Rootfs()) &&
+			(format == "" || format == img.RootfsFormat) {
+			if img.GuestInitDigest != "" && img.GuestInitDigest == guestInitDigest() {
+				remote, rerr := remoteManifestDigest(ref, img.SourceDigest)
+				if rerr != nil {
+					rep.stage("pull", "progress", "warning: cannot check "+ref.String()+" for updates ("+rerr.Error()+"); using cached image")
+					remote = img.SourceDigest
+				}
+				if remote == img.SourceDigest {
+					rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
+					rep.emit(progressEvent{Stage: "pull", Status: "completed", Cached: true,
+						Digest: img.Digest, Size: img.Size, Format: img.RootfsFormat,
+						ReadOnly: img.RootfsFormat != "ext4", Writable: WritablePaths,
+						Message: ref.String() + ": already up to date (cached)"})
+					return nil
+				}
+				rep.stage("pull", "progress", ref.String()+": manifest changed ("+util.ShortDigest(img.SourceDigest)+" -> "+util.ShortDigest(remote)+"), updating...")
+			} else {
+				rep.stage("pull", "progress", ref.String()+": guest init updated since last pull, re-packing (layers cached)...")
+			}
+		}
 	}
 	tmp := state.StatePath("tmp", "pull-"+util.RandSuffix(8))
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -115,19 +225,21 @@ func PullCmd(rest []string) error {
 	defer os.RemoveAll(tmp)
 
 	bundle := filepath.Join(tmp, "bundle")
-	util.Outf("%s: Pulling from %s", ref.Tag, ref.String())
-	util.Outf("[1/4] Fetching OCI manifest & blobs via HTTP v2 (%s)", ref.Registry)
-	if err := PullOCINative(ref, bundle); err != nil {
-		return err
-	}
-	util.Outf("[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
-	util.Outf("[3/4] Preparing /koto-init & microVM rootfs")
-	img, err := imageFromBundle(ref, bundle)
+	rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
+	rep.step("fetch", 1, 4, "[1/4] Fetching OCI manifest & blobs via HTTP v2 ("+ref.Registry+")")
+	manifestDigest, err := pullOCINative(ref, bundle, rep)
 	if err != nil {
 		return err
 	}
+	rep.step("unpack", 2, 4, "[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
+	rep.step("prepare", 3, 4, "[3/4] Preparing /koto-init & microVM rootfs")
+	img, err := imageFromBundleFormat(ref, bundle, format)
+	if err != nil {
+		return err
+	}
+	img.SourceDigest = manifestDigest
 
-	util.Outf("[4/4] Verifying rootfs SHA256 digest")
+	rep.step("verify", 4, 4, "[4/4] Verifying rootfs SHA256 digest")
 	digest, err := util.SHA256File(img.Rootfs())
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "verify: %v", err)
@@ -148,7 +260,8 @@ func PullCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "pull", "digest "+util.ShortDigest(digest))
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(img.Size))
+	rep.emit(formatEvent("pull", img.RootfsFormat, digest, img.Size,
+		img.Ref().String()+"  "+util.ShortDigest(digest)+"…  "+util.HumanSize(img.Size)))
 	return nil
 }
 
@@ -160,7 +273,15 @@ func imageFromBundle(ref ImageRef, bundle string) (*Image, error) {
 	return imageFromBundleWithOpts(ref, bundle, "zstd")
 }
 
+func imageFromBundleFormat(ref ImageRef, bundle, format string) (*Image, error) {
+	return imageFromBundleOpts(ref, bundle, "zstd", format)
+}
+
 func imageFromBundleWithOpts(ref ImageRef, bundle, comp string) (*Image, error) {
+	return imageFromBundleOpts(ref, bundle, comp, "")
+}
+
+func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image, error) {
 	rootfs := filepath.Join(bundle, "rootfs")
 	kotoJSON := filepath.Join(rootfs, "image.json")
 	kotoSquash := filepath.Join(rootfs, "rootfs.squashfs")
@@ -204,19 +325,50 @@ func imageFromBundleWithOpts(ref ImageRef, bundle, comp string) (*Image, error) 
 		if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
 			return nil, errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		if err := util.CopyFile(kotoRootfs, img.Rootfs(), 0o600); err != nil {
+		if wantFormat != "" && wantFormat != img.RootfsFormat {
+			// Explicit format requested: unpack and repack in that format.
+			unpacked := filepath.Join(bundle, "repacked")
+			if err := os.MkdirAll(unpacked, 0o700); err != nil {
+				return nil, errs.Fail(errs.ExitFailed, "%v", err)
+			}
+			src := &Image{Name: img.Name, Registry: img.Registry, Tag: img.Tag, RootfsFormat: img.RootfsFormat}
+			_ = src
+			if err := extractRootfsFile(kotoRootfs, img.RootfsFormat, unpacked); err != nil {
+				return nil, err
+			}
+			img.RootfsFormat = wantFormat
+			_ = os.RemoveAll(img.Dir())
+			if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
+				return nil, errs.Fail(errs.ExitFailed, "%v", err)
+			}
+			EnsureGuestDirs(unpacked)
+			var d string
+			var sz int64
+			var perr error
+			if wantFormat == "ext4" {
+				d, sz, perr = PackRootfsExt4(unpacked, img.Rootfs(), 0)
+			} else {
+				d, sz, perr = PackRootfsWithComp(unpacked, img.Rootfs(), comp)
+			}
+			if perr != nil {
+				return nil, perr
+			}
+			img.ID, img.Digest, img.Size = util.ShortDigest(d), d, sz
+			img.GuestInitDigest = guestInitDigest()
+			return img, nil
+		}
+		if err := StoreRootfs(kotoRootfs, img); err != nil {
 			return nil, errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		return img, nil
 	}
 
-	if !util.FileExists(filepath.Join(rootfs, "bin")) && !util.FileExists(filepath.Join(rootfs, "usr")) {
-		return nil, errs.Fail(errs.ExitFailed, "pulled image has no recognizable rootfs (no bin/ or usr/ inside)")
+	// Scratch images (FROM scratch + one static binary) have no bin/
+	// or usr/ — accept any rootfs with at least one file; guest dirs
+	// and /koto-init are added below.
+	if !rootfsHasFiles(rootfs) {
+		return nil, errs.Fail(errs.ExitFailed, "pulled image has an empty rootfs")
 	}
-	if _, err := util.LookTool("mksquashfs"); err != nil {
-		return nil, err
-	}
-
 	var oc OCIConfig
 	_ = util.ReadJSON(filepath.Join(bundle, "config.json"), &oc)
 	img.Config = ConfigFromOCI(oc)
@@ -226,13 +378,25 @@ func imageFromBundleWithOpts(ref ImageRef, bundle, comp string) (*Image, error) 
 		return nil, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	EnsureGuestDirs(rootfs)
-	digest, size, err := PackRootfsWithComp(rootfs, img.Rootfs(), comp)
+	if wantFormat == "" {
+		wantFormat = "squashfs"
+	}
+	img.RootfsFormat = wantFormat
+	var digest string
+	var size int64
+	var err error
+	if wantFormat == "ext4" {
+		digest, size, err = PackRootfsExt4(rootfs, img.Rootfs(), 0)
+	} else {
+		digest, size, err = PackRootfsWithComp(rootfs, img.Rootfs(), comp)
+	}
 	if err != nil {
 		return nil, err
 	}
 	img.ID = util.ShortDigest(digest)
 	img.Digest = digest
 	img.Size = size
+	img.GuestInitDigest = guestInitDigest()
 	return img, nil
 }
 
@@ -245,6 +409,7 @@ type convertOptions struct {
 	SourceFormat string
 	Strip        []string
 	Labels       []string
+	progress     *progressReporter // set when nested under build --json
 }
 
 // ConvertCmd implements `koto convert` for exclusive OCI images (oci-layout, oci-archive, oci://),
@@ -257,6 +422,9 @@ func ConvertCmd(rest []string) error {
 	fs.Str("f,file", &ymlFile)
 	fs.Str("t,tag", &opts.TargetTag)
 	fs.Str("fs,format,rootfs-format", &opts.FSFormat)
+	var convExt4, convSquash bool
+	fs.Bool("ext4", &convExt4)
+	fs.Bool("squashfs", &convSquash)
 	fs.Str("size", &opts.SizeStr)
 	fs.Str("comp,squashfs-comp", &opts.SquashfsComp)
 	fs.Str("kernel", &opts.KernelRef)
@@ -264,18 +432,17 @@ func ConvertCmd(rest []string) error {
 	fs.Slice("strip", &opts.Strip)
 	fs.Slice("label,l", &opts.Labels)
 	fs.Bool("native", &native)
-	args, err := fs.Parse(rest, "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]\n")
+	args, err := fs.Parse(rest, cli.UsageConvert5190)
 	if err != nil {
 		return err
 	}
 	if len(args) > 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]")
+		return errs.Fail(errs.ExitUsage, cli.UsageConvert)
 	}
-	if opts.FSFormat != "" {
-		opts.FSFormat = strings.ToLower(opts.FSFormat)
-		if opts.FSFormat != "squashfs" && opts.FSFormat != "ext4" {
-			return errs.Fail(errs.ExitUsage, "invalid --fs/--rootfs-format %q (squashfs or ext4)", opts.FSFormat)
-		}
+	if f, ferr := resolveFormatFlags(opts.FSFormat, convExt4, convSquash); ferr != nil {
+		return ferr
+	} else {
+		opts.FSFormat = f
 	}
 	if opts.SourceFormat != "" {
 		opts.SourceFormat = strings.ToLower(opts.SourceFormat)
@@ -334,7 +501,7 @@ func ConvertCmd(rest []string) error {
 			}
 		}
 		if ymlFile == "" || !util.FileExists(ymlFile) {
-			return errs.Fail(errs.ExitUsage, "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]")
+			return errs.Fail(errs.ExitUsage, cli.UsageConvert58A7)
 		}
 		return convertFromKotoYML(ymlFile, "", "", opts)
 	}
@@ -415,7 +582,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no from: source to convert", yi.Name, ymlPath)
 		}
 		if len(yi.Packages) > 0 || len(yi.Copy) > 0 || len(yi.Symlinks) > 0 || len(yi.Run) > 0 || len(yi.Steps) > 0 {
-			util.Outf("converting + applying koto.yml build layers for %s from %s...", yi.Name, ymlPath)
+			perOpts.progress.stage("convert", "progress", "converting + applying koto.yml build layers for "+yi.Name+" from "+ymlPath+"...")
 			ctxDir := filepath.Dir(ymlPath)
 			if yi.Context != "" {
 				if filepath.IsAbs(yi.Context) {
@@ -459,6 +626,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			if err := buildLocal(ref, ymlPath, ctxDir, imgFS, kRef, StepsFromYMLImage(yi), perOpts.Labels, append(append([]string{}, perOpts.Strip...), yi.Strip...), yi.Keep, y, BuildOptions{
 				SizeMiB:      sizeMiB,
 				SquashfsComp: comp,
+				Progress:     perOpts.progress,
 			}); err != nil {
 				return err
 			}
@@ -516,7 +684,7 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	defer os.RemoveAll(tmp)
 
 	bundle := filepath.Join(tmp, "bundle")
-	inferredTag, detectedType, err := unpackConvertSource(src, opts.SourceFormat, bundle)
+	inferredTag, detectedType, err := unpackConvertSource(src, opts.SourceFormat, bundle, opts.progress)
 	if err != nil {
 		return err
 	}
@@ -541,8 +709,8 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	}
 
 	rootfsDir := filepath.Join(bundle, "rootfs")
-	if !util.FileExists(filepath.Join(rootfsDir, "bin")) && !util.FileExists(filepath.Join(rootfsDir, "usr")) {
-		return errs.Fail(errs.ExitFailed, "converted image %s has no recognizable rootfs (no bin/ or usr/ inside)", src)
+	if !rootfsHasFiles(rootfsDir) {
+		return errs.Fail(errs.ExitFailed, "converted image %s has an empty rootfs", src)
 	}
 
 	var stripPaths, keepPaths []string
@@ -568,7 +736,7 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 	}
 	applyConvertYMLMetadata(&ic, yi, y, opts.Labels)
 
-	util.Outf("converting [%s] %s -> %s (%s)", detectedType, src, ref.String(), fsFormat)
+	opts.progress.stage("convert", "progress", "converting ["+detectedType+"] "+src+" -> "+ref.String()+" ("+fsFormat+")")
 	img := &Image{
 		Name:         ref.Repo,
 		Registry:     ref.Registry,
@@ -594,13 +762,15 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 		return err
 	}
 	img.ID, img.Digest, img.Size = util.ShortDigest(digest), digest, size
+	img.GuestInitDigest = guestInitDigest()
 	img.History = []HistoryStep{{Step: "convert " + detectedType + " " + src + " (" + fsFormat + ")", Size: size}}
 	img.Layers = img.History
 	if err := SaveImage(img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "convert", fsFormat)
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))
+	opts.progress.emit(formatEvent("convert", fsFormat, digest, size,
+		img.Ref().String()+"  "+util.ShortDigest(digest)+"…  "+util.HumanSize(size)))
 	return nil
 }
 
@@ -635,4 +805,3 @@ func applyConvertYMLMetadata(ic *ImageConfig, yi *YMLImage, y *KotoYML, cliLabel
 		}
 	}
 }
-

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -70,7 +71,7 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 		t.Fatalf("PutMachineConfig: %v", err)
 	}
 
-	if err := c.PutEnclave(Enclave{Enabled: true}); err != nil {
+	if err := c.PutEnclave(Enclave{DebugMode: true}); err != nil {
 		t.Fatalf("PutEnclave: %v", err)
 	}
 
@@ -81,12 +82,7 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 		t.Fatalf("DeletePmem: %v", err)
 	}
 
-	if err := c.PutDevicePassthrough(DevicePassthrough{
-		ID:         "gpu0",
-		Type:       "vfio-pci",
-		PCIAddress: "0000:03:00.0",
-		MSIVectors: 4,
-	}); err != nil {
+	if err := c.PutDevicePassthrough(DevicePassthrough{ID: "gpu0", SBDF: "0000:03:00.0"}); err != nil {
 		t.Fatalf("PutDevicePassthrough: %v", err)
 	}
 
@@ -120,10 +116,10 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 	if seen[0].Body["pcie_hotplug_ports"] != float64(4) {
 		t.Fatalf("expected pcie_hotplug_ports=4, got %v", seen[0].Body["pcie_hotplug_ports"])
 	}
-	if seen[1].Path != "/enclave" || seen[1].Body["enabled"] != true {
+	if seen[1].Path != "/enclave" || seen[1].Body["debug_mode"] != true {
 		t.Fatalf("unexpected enclave request: %+v", seen[1])
 	}
-	if seen[3].Method != "DELETE" || seen[3].Path != "/pmem/pmem0?force=true" {
+	if seen[3].Method != "DELETE" || seen[3].Path != "/pmem/pmem0" || seen[3].Body["force"] != true {
 		t.Fatalf("unexpected pmem delete request: %+v", seen[3])
 	}
 	if seen[4].Method != "PUT" || seen[4].Path != "/device-passthrough/gpu0" {
@@ -135,7 +131,132 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 	if seen[6].Path != "/snapshot/load" || seen[6].Body["clock_realtime"] != true {
 		t.Fatalf("unexpected snapshot/load request: %+v", seen[6])
 	}
-	if seen[7].Method != "DELETE" || seen[7].Path != "/drives/vol0?force=true" {
+	if seen[7].Method != "DELETE" || seen[7].Path != "/drives/vol0" || seen[7].Body["force"] != true {
 		t.Fatalf("unexpected delete drive request: %+v", seen[7])
+	}
+}
+
+// Typed wire shapes must match the Firecracker v1.19.0 swagger exactly.
+func TestTypedWireShapes(t *testing.T) {
+	marshal := func(v any) map[string]any {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal %T: %v", v, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatalf("unmarshal %s: %v", b, err)
+		}
+		return m
+	}
+
+	// Enclave hotplug_mode is a bool.
+	if m := marshal(EnclaveConfig{HotplugMode: true}); m["hotplug_mode"] != true {
+		t.Fatalf("hotplug_mode = %v, want true", m["hotplug_mode"])
+	}
+	var enc EnclaveConfig
+	if err := json.Unmarshal([]byte(`{"hotplug_mode":true}`), &enc); err != nil || !enc.HotplugMode {
+		t.Fatalf("decode enclave: %+v err=%v", enc, err)
+	}
+
+	// Balloon hinting status commands are ints.
+	var hint BalloonHintingStatus
+	if err := json.Unmarshal([]byte(`{"host_cmd":1,"guest_cmd":2}`), &hint); err != nil || hint.HostCmd != 1 || hint.GuestCmd != 2 {
+		t.Fatalf("decode hinting status: %+v err=%v", hint, err)
+	}
+
+	// Serial rate_limiter is a bare TokenBucket, not bandwidth/ops.
+	m := marshal(SerialConfig{RateLimiter: &TokenBucket{Size: 1024, RefillTime: 1000}})
+	rl, ok := m["rate_limiter"].(map[string]any)
+	if !ok || rl["size"] != float64(1024) || rl["refill_time"] != float64(1000) {
+		t.Fatalf("serial rate_limiter = %v, want token bucket", m["rate_limiter"])
+	}
+	if _, bad := rl["bandwidth"]; bad {
+		t.Fatalf("serial rate_limiter must not nest bandwidth: %v", rl)
+	}
+
+	// NetworkInterface has no queues wire field.
+	if m := marshal(NetworkInterface{IfaceID: "eth0", HostDevName: "tap0"}); m["queues"] != nil {
+		t.Fatalf("network interface must not send queues: %v", m)
+	}
+
+	// Socket (vhost-user) drives omit path_on_host and is_read_only.
+	m = marshal(Drive{DriveID: "d0", Socket: "/run/vu.sock"})
+	if m["socket"] != "/run/vu.sock" {
+		t.Fatalf("drive socket = %v", m["socket"])
+	}
+	if _, bad := m["path_on_host"]; bad {
+		t.Fatalf("socket drive must omit path_on_host: %v", m)
+	}
+	if _, bad := m["is_read_only"]; bad {
+		t.Fatalf("socket drive must omit is_read_only: %v", m)
+	}
+	if m := marshal(Drive{DriveID: "d0", PathOnHost: "/tmp/d.img", IsReadOnly: true}); m["path_on_host"] != "/tmp/d.img" || m["is_read_only"] != true {
+		t.Fatalf("file drive = %v", m)
+	}
+
+	// sync_snapshot_files is *bool: explicit false is sent, nil omitted.
+	no := false
+	if m := marshal(SnapshotCreateParams{SyncSnapshotFiles: &no}); m["sync_snapshot_files"] != false {
+		t.Fatalf("sync_snapshot_files = %v, want explicit false", m["sync_snapshot_files"])
+	}
+	if m := marshal(SnapshotCreateParams{}); m["sync_snapshot_files"] != nil {
+		t.Fatalf("sync_snapshot_files must be omitted when nil: %v", m)
+	}
+}
+
+// All hot-unplug DELETEs send an UnplugParams JSON body, no ?force= query.
+func TestUnplugParamsBodyOnDeletes(t *testing.T) {
+	var seen []capturedRequest
+	sock := startMockFCServer(t, func(req capturedRequest) (int, string) {
+		seen = append(seen, req)
+		return http.StatusNoContent, ""
+	})
+	c := NewClient(sock)
+	for _, del := range []func() error{
+		func() error { return c.DeleteDrive("d0", false) },
+		func() error { return c.DeletePmem("p0", true) },
+		func() error { return c.DeleteNetworkInterface("eth0", false) },
+		func() error { return c.DeleteDevicePassthrough("g0", true) },
+	} {
+		if err := del(); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}
+	want := []struct {
+		path  string
+		force bool
+	}{
+		{"/drives/d0", false},
+		{"/pmem/p0", true},
+		{"/network-interfaces/eth0", false},
+		{"/device-passthrough/g0", true},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("expected %d requests, got %d", len(want), len(seen))
+	}
+	for i, w := range want {
+		if seen[i].Method != "DELETE" || seen[i].Path != w.path || seen[i].Body["force"] != w.force {
+			t.Fatalf("delete %d = %+v, want DELETE %s force=%v", i, seen[i], w.path, w.force)
+		}
+	}
+}
+
+// Non-2xx bodies decode fault_message instead of dumping raw JSON.
+func TestErrorFaultMessageDecoded(t *testing.T) {
+	sock := startMockFCServer(t, func(req capturedRequest) (int, string) {
+		return http.StatusBadRequest, `{"fault_message":"drive is root device"}`
+	})
+	c := NewClient(sock)
+	if err := c.DeleteDrive("rootfs", true); err == nil ||
+		!strings.Contains(err.Error(), "drive is root device") ||
+		strings.Contains(err.Error(), "fault_message") {
+		t.Fatalf("Do error = %v, want decoded fault_message", err)
+	}
+	if _, err := c.Get("/machine-config"); err == nil ||
+		!strings.Contains(err.Error(), "drive is root device") ||
+		strings.Contains(err.Error(), "fault_message") {
+		t.Fatalf("Get error = %v, want decoded fault_message", err)
 	}
 }

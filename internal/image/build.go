@@ -15,7 +15,7 @@ import (
 func BuildGroup(rest []string) error {
 	if len(rest) > 0 && rest[0] == "cache" {
 		if len(rest) == 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto build cache <ls|prune>")
+			return errs.Fail(errs.ExitUsage, cli.UsageBuildCache)
 		}
 		switch rest[1] {
 		case "ls":
@@ -38,29 +38,54 @@ func BuildGroup(rest []string) error {
 			util.Outf("removed %d build cache entries", count)
 			return nil
 		default:
-			return errs.Fail(errs.ExitUsage, "usage: koto build cache <ls|prune>")
+			return errs.Fail(errs.ExitUsage, cli.UsageBuildCache)
 		}
 	}
 	return Build(rest)
 }
 
-// Build implements `koto build` / `koto image build` strictly from `koto.yml`.
-// It only builds and stores microVM images (rootfs + paired vmlinux + layers) and never starts a VM.
+// Build implements `koto build` / `koto image build`. Detection order:
+// koto.yml (native) -> packer (JS/React, PHP, Python). No Railpack/BuildKit.
+// It only builds and stores microVM images and never starts a VM.
 func Build(rest []string) error {
-	var ymlFile, tag, fsFormat string
+	var ymlFile, tag, fsFormat, builder, planFile string
 	var labels, stripPaths []string
-	var noCache bool
+	var noCache, jsonProgress bool
 	fs := cli.NewFlags()
 	fs.Str("f,file", &ymlFile)
 	fs.Str("t,tag", &tag)
 	fs.Str("fs,format,rootfs-format", &fsFormat)
+	var wantExt4, wantSquash bool
+	fs.Bool("ext4", &wantExt4)
+	fs.Bool("squashfs", &wantSquash)
 	fs.Slice("label,l", &labels)
 	fs.Slice("strip", &stripPaths)
 	fs.Bool("no-cache", &noCache)
+	fs.Bool("json", &jsonProgress)
+	fs.Str("builder", &builder)
+	fs.Str("plan", &planFile)
 	args, err := fs.Parse(rest, cli.UsageByCmd["build"])
 	if err != nil {
 		return err
 	}
+	if f, ferr := resolveFormatFlags(fsFormat, wantExt4, wantSquash); ferr != nil {
+		return ferr
+	} else {
+		fsFormat = f
+	}
+	builder, err = normalizeBuilder(builder)
+	if err != nil {
+		return err
+	}
+	rep := newProgressReporter("build", jsonProgress)
+	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, noCache, rep); err != nil {
+		rep.failed("build", err)
+		return err
+	}
+	return nil
+}
+
+func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths []string, noCache bool, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -75,7 +100,7 @@ func Build(rest []string) error {
 		contextSpec = args[0]
 	}
 
-	contextDir, repoDefaultName, gitCleanup, isGit, err := ResolveGitContext(contextSpec)
+	contextDir, repoDefaultName, gitCleanup, isGit, err := resolveGitContext(contextSpec, rep)
 	if err != nil {
 		return err
 	}
@@ -90,21 +115,54 @@ func Build(rest []string) error {
 		ymlFile = filepath.Join(contextDir, ymlFile)
 	}
 
-	if ymlFile == "" {
-		for _, cand := range []string{"koto.yml", "koto.yaml"} {
-			p := filepath.Join(contextDir, cand)
-			if util.FileExists(p) {
-				ymlFile = p
-				break
+	if builder == "" {
+		builder = "auto"
+	}
+	if planFile != "" {
+		if !filepath.IsAbs(planFile) {
+			if abs, err := filepath.Abs(planFile); err == nil {
+				planFile = abs
 			}
 		}
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile, labels, stripPaths, noCache, rep)
 	}
-	if ymlFile == "" || !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (Koto builds microVM images strictly from koto.yml; use koto pull or koto convert for OCI/Docker images)", contextDir)
+	if builder == "packer" {
+		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
+	}
+	// Explicit -f file wins; Dockerfile/Containerfile via -f needs dockerfile builder.
+	if ymlFile != "" && util.FileExists(ymlFile) {
+		base := filepath.Base(ymlFile)
+		if base == "Dockerfile" || base == "Containerfile" {
+			return dockerfileUnsupported(base)
+		}
+	}
+	if ymlFile == "" {
+		kind, detail := detectBuildSource(contextDir)
+		switch builder {
+		case "koto":
+			if kind != sourceKoto {
+				return errs.Fail(errs.ExitUsage, "--builder koto but no koto.yml in %s; add a koto.yml recipe or use --builder auto", contextDir)
+			}
+		case "packer":
+			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
+		default: // auto: koto.yml -> packer -> dockerfile-unsupported -> error
+			switch kind {
+			case sourcePacker:
+				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
+			case sourceDockerfile:
+				return dockerfileUnsupported(detail)
+			case sourceNone:
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no koto.yml and no packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml). Add a koto.yml recipe (native, deterministic)", contextDir)
+			}
+		}
+		ymlFile = filepath.Join(contextDir, detail)
+	}
+	if !util.FileExists(ymlFile) {
+		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (add koto.yml or a packer-supported JS/PHP/Python app; or use koto pull/convert for OCI images)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
-		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: Koto builds exclusively from koto.yml YAML recipes (no Dockerfile)", ymlFile)
+		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want koto.yml", ymlFile)
 	}
 
 	y, err := LoadKotoYML(ymlFile)
@@ -121,7 +179,7 @@ func Build(rest []string) error {
 	for _, s := range y.Unused {
 		util.Logf("warning: koto.yml section %q is not used during image build; ignoring it", s)
 	}
-	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths)
+	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths, rep)
 }
 
 func resolveYMLKernelRef(y *KotoYML, kName string) string {
@@ -150,7 +208,7 @@ func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
 	return YMLImage{}, false
 }
 
-func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string) error {
+func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string, rep *progressReporter) error {
 	defaultFS := fsFormatCLI
 	if defaultFS == "" {
 		defaultFS = "squashfs"
@@ -170,7 +228,8 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 				return err
 			}
 			steps := StepsFromLegacyYML(y)
-			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{})
+			rep.image = ref.String()
+			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{Progress: rep})
 		}
 		return errs.Fail(errs.ExitUsage, "%s defines no images: section (or top-level from:) to build", ymlPath)
 	}
@@ -199,7 +258,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		var perImgCleanup func()
 		if yi.Context != "" {
 			if IsGitContext(yi.Context) {
-				resolved, _, cleanupFn, _, gerr := ResolveGitContext(yi.Context)
+				resolved, _, cleanupFn, _, gerr := resolveGitContext(yi.Context, rep)
 				if gerr != nil {
 					return gerr
 				}
@@ -231,10 +290,12 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		if len(steps) == 0 {
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no build steps (set from/packages/copy/symlinks/run/steps)", yi.Name, ymlPath)
 		}
-		util.Outf("building microVM image %s (%s) from %s (koto.yml)", ref.String(), imgFS, ymlPath)
+		rep.image = ref.String()
+		rep.stage("build", "started", "building microVM image "+ref.String()+" ("+imgFS+") from "+ymlPath+" (koto.yml)")
 		err = buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
 			SizeMiB:      sizeMiB,
 			SquashfsComp: yi.SquashfsComp,
+			Progress:     rep,
 		})
 		if perImgCleanup != nil {
 			perImgCleanup()

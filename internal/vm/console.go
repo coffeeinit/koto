@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"strconv"
@@ -29,46 +30,59 @@ func PrintConsoleLine(line string, timestamps bool) {
 // LogsCmd implements koto logs [-f] [-t] [--tail N] NAME.
 func LogsCmd(rest []string) error {
 	var follow, timestamps bool
-	var tail string
+	var tail, since, grep, source, export string
 	fs := cli.NewFlags()
 	fs.Bool("f,follow", &follow)
 	fs.Bool("t,timestamps", &timestamps)
 	fs.Str("tail", &tail)
-	fs.Plan("since,grep,source,export", "Log filtering and export are specified for v1 but not built yet.")
+	fs.Str("since", &since)
+	fs.Str("grep", &grep)
+	fs.Str("source", &source)
+	fs.Str("export", &export)
 	args, err := fs.Parse(rest, cli.UsageByCmd["logs"])
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto logs [-f] [-t] [--tail N] NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageLogs)
 	}
 	name := args[0]
 	if _, err := Load(name); err != nil {
 		return err
 	}
-	tailN := -1
+	tailN := 200 // sane default; --tail all for full log
 	if tail != "" && tail != "all" {
 		tailN, err = atoiTail(tail)
-		if err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid --tail %q (a number or all)", tail)
+		if err != nil || tailN < 0 {
+			return errs.Fail(errs.ExitUsage, "invalid --tail %q (a non-negative number or all)", tail)
 		}
 	}
 	path := ConsolePath(name)
-	data, _ := os.ReadFile(path)
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if len(lines) == 1 && lines[0] == "" {
-		lines = nil
+	if source != "" && source != "console" && source != "supervisor" {
+		return errs.Fail(errs.ExitUsage, "invalid --source %q (console|supervisor)", source)
 	}
-	if tailN >= 0 && tailN < len(lines) {
-		lines = lines[len(lines)-tailN:]
+	if source == "supervisor" {
+		path = SupLogPath(name)
 	}
-	for _, l := range lines {
-		PrintConsoleLine(l, timestamps)
+	if since != "" {
+		if _, err := time.Parse(time.RFC3339, since); err != nil {
+			if d, derr := time.ParseDuration(since); derr != nil || d <= 0 {
+				return errs.Fail(errs.ExitUsage, "invalid --since %q (RFC3339 timestamp or duration like 10m)", since)
+			} else {
+				since = time.Now().Add(-d).Format(time.RFC3339)
+			}
+		}
 	}
+	if export != "" {
+		if follow {
+			return errs.Fail(errs.ExitUsage, "--export cannot be combined with --follow")
+		}
+		return exportLog(path, export, grep, since)
+	}
+	offset := streamLogTailFiltered(path, tailN, timestamps, grep, since)
 	if !follow {
 		return nil
 	}
-	offset := int64(len(data))
 	buf := ""
 	for {
 		v, err := Load(name)
@@ -77,23 +91,38 @@ func LogsCmd(rest []string) error {
 		}
 		f, err := os.Open(path)
 		if err == nil {
+			// The log may have been truncated or rotated under us;
+			// restart from the beginning instead of seeking past EOF
+			// and silently missing everything written afterwards.
+			if st, serr := f.Stat(); serr == nil && st.Size() < offset {
+				offset = 0
+				buf = ""
+			}
 			_, _ = f.Seek(offset, io.SeekStart)
-			chunk, _ := io.ReadAll(f)
+			chunk := make([]byte, 32*1024)
+			n, _ := f.Read(chunk)
 			f.Close()
-			if len(chunk) > 0 {
-				offset += int64(len(chunk))
-				buf += string(chunk)
+			if n > 0 {
+				offset += int64(n)
+				buf += string(chunk[:n])
 				for {
 					i := strings.IndexByte(buf, '\n')
 					if i < 0 {
 						break
 					}
-					PrintConsoleLine(buf[:i], timestamps)
+					if line := buf[:i]; (grep == "" || strings.Contains(line, grep)) && (since == "" || len(line) > 20 && line[:20] >= since[:20]) {
+						PrintConsoleLine(line, timestamps)
+					}
 					buf = buf[i+1:]
 				}
 			}
 		}
-		if v.State == "exited" && buf == "" {
+		if v.State == "exited" {
+			// Flush a final line that has no trailing newline instead
+			// of waiting forever for one that will never arrive.
+			if buf != "" {
+				PrintConsoleLine(buf, timestamps)
+			}
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -103,11 +132,122 @@ func LogsCmd(rest []string) error {
 // AttachCmd implements koto attach NAME. It follows the console log.
 func AttachCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto attach NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageAttach)
 	}
 	return LogsCmd(append([]string{"-f"}, rest...))
 }
 
 func atoiTail(s string) (int, error) {
 	return strconv.Atoi(s)
+}
+
+// streamLogTail prints the last tailN lines (all when tailN<0) without
+// loading the whole log: a ring buffer holds only the requested tail.
+// Returns the file size for follow offset.
+func streamLogTail(path string, tailN int, timestamps bool) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	var size int64
+	if st != nil {
+		size = st.Size()
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	if tailN < 0 {
+		for sc.Scan() {
+			PrintConsoleLine(sc.Text(), timestamps)
+		}
+		return size
+	}
+	ring := make([]string, 0, tailN)
+	for sc.Scan() {
+		if tailN == 0 {
+			continue
+		}
+		if len(ring) == tailN {
+			copy(ring, ring[1:])
+			ring = ring[:tailN-1]
+		}
+		ring = append(ring, sc.Text())
+	}
+	for _, l := range ring {
+		PrintConsoleLine(l, timestamps)
+	}
+	return size
+}
+
+// streamLogTailFiltered is streamLogTail with grep/since filtering.
+func streamLogTailFiltered(path string, tailN int, timestamps bool, grep, since string) int64 {
+	if grep == "" && since == "" {
+		return streamLogTail(path, tailN, timestamps)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	var size int64
+	if st != nil {
+		size = st.Size()
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var matched []string
+	for sc.Scan() {
+		line := sc.Text()
+		if grep != "" && !strings.Contains(line, grep) {
+			continue
+		}
+		if since != "" {
+			if i := strings.IndexByte(line, ' '); i <= 0 || line[:i] < since {
+				continue
+			}
+		}
+		matched = append(matched, line)
+		if tailN >= 0 && len(matched) > tailN && tailN > 0 {
+			matched = matched[len(matched)-tailN:]
+		}
+	}
+	if tailN == 0 {
+		matched = nil
+	}
+	for _, l := range matched {
+		PrintConsoleLine(l, timestamps)
+	}
+	return size
+}
+
+func exportLog(path, dst, grep, since string) error {
+	in, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	w := bufio.NewWriter(out)
+	defer w.Flush()
+	for sc.Scan() {
+		line := sc.Text()
+		if grep != "" && !strings.Contains(line, grep) {
+			continue
+		}
+		if since != "" {
+			if i := strings.IndexByte(line, ' '); i <= 0 || line[:i] < since {
+				continue
+			}
+		}
+		_, _ = w.WriteString(line + "\n")
+	}
+	return nil
 }

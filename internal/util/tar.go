@@ -53,6 +53,15 @@ func TarDir(w io.Writer, srcDir string) error {
 	})
 }
 
+// tarPerm strips unix/Go file-type and setuid/setgid/sticky bits from
+// a tar header mode; os.Root rejects anything beyond 0o777.
+func tarPerm(mode int64) os.FileMode {
+	if p := os.FileMode(mode).Perm(); p != 0 {
+		return p
+	}
+	return 0o755
+}
+
 // ExtractTar safely unpacks a plain or gzip tar stream into dest.
 func ExtractTar(r io.Reader, dest string) error {
 	br := bufio.NewReader(r)
@@ -103,19 +112,27 @@ func ExtractTar(r io.Reader, dest string) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(name, 0o755); err != nil {
+			if rname, rerr := ResolveInRoot(root, name, true); rerr == nil {
+				name = rname
+			}
+			if err := root.MkdirAll(name, tarPerm(hdr.Mode)); err != nil {
 				return fmt.Errorf("create directory %s: %w", name, err)
 			}
 
 		case tar.TypeReg, tar.TypeRegA:
-			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-				return fmt.Errorf("create parent for %s: %w", name, err)
+			if rname, rerr := EnsureParentInRoot(root, name); rerr != nil {
+				return fmt.Errorf("create parent for %s: %w", name, rerr)
+			} else {
+				name = rname
 			}
 
+			if info, lerr := root.Lstat(name); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				_ = root.RemoveAll(name)
+			}
 			f, err := root.OpenFile(
 				name,
 				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-				os.FileMode(hdr.Mode)&0o777,
+				tarPerm(hdr.Mode),
 			)
 			if err != nil {
 				return fmt.Errorf("create file %s: %w", name, err)
@@ -132,8 +149,10 @@ func ExtractTar(r io.Reader, dest string) error {
 			}
 
 		case tar.TypeSymlink:
-			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-				return fmt.Errorf("create symlink parent %s: %w", name, err)
+			if rname, rerr := EnsureParentInRoot(root, name); rerr != nil {
+				return fmt.Errorf("create symlink parent %s: %w", name, rerr)
+			} else {
+				name = rname
 			}
 			if err := root.RemoveAll(name); err != nil {
 				return fmt.Errorf("replace symlink %s: %w", name, err)
@@ -148,6 +167,9 @@ func ExtractTar(r io.Reader, dest string) error {
 				return fmt.Errorf("unsafe hard-link target %q", hdr.Linkname)
 			}
 
+			if rtarget, rerr := ResolveInRoot(root, target, true); rerr == nil {
+				target = rtarget
+			}
 			info, err := root.Stat(target)
 			if err != nil {
 				return fmt.Errorf("hard-link target %s: %w", target, err)
@@ -156,8 +178,10 @@ func ExtractTar(r io.Reader, dest string) error {
 				return fmt.Errorf("hard-link target is not a regular file: %s", target)
 			}
 
-			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
-				return err
+			if rname, rerr := EnsureParentInRoot(root, name); rerr != nil {
+				return rerr
+			} else {
+				name = rname
 			}
 			if err := root.RemoveAll(name); err != nil {
 				return err

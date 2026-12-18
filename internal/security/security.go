@@ -3,6 +3,7 @@ package security
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,9 @@ type Filter struct {
 	VMM  ThreadFilter `json:"vmm"`
 	API  ThreadFilter `json:"api"`
 	VCPU ThreadFilter `json:"vcpu"`
+	// BlkWorker is the Firecracker 1.19 seccomp category for multi-queue
+	// virtio-blk worker threads (drive num_queues > 1).
+	BlkWorker *ThreadFilter `json:"blk_worker,omitempty"`
 }
 
 // ThreadFilter matches Firecracker seccompiler JSON per-thread action/filter arrays.
@@ -63,7 +67,7 @@ type Rule struct {
 	Syscall string `json:"syscall"`
 }
 
-// BuiltinProfiles returns Koto's Firecracker v1.19.0-dev seccomp filter profiles.
+// BuiltinProfiles returns Koto's Firecracker v1.19.0 seccomp filter profiles.
 func BuiltinProfiles() map[string]SeccompProfile {
 	vmmBasic := []Rule{
 		{Syscall: "read"}, {Syscall: "write"}, {Syscall: "close"}, {Syscall: "openat"},
@@ -72,6 +76,8 @@ func BuiltinProfiles() map[string]SeccompProfile {
 		{Syscall: "epoll_create1"}, {Syscall: "eventfd2"}, {Syscall: "timerfd_create"},
 		{Syscall: "timerfd_settime"}, {Syscall: "rt_sigreturn"}, {Syscall: "exit_group"},
 	}
+	blkWorker := &ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic}
+	blkWorkerStrict := &ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic}
 	return map[string]SeccompProfile{
 		"off": {
 			Name:        "off",
@@ -83,19 +89,21 @@ func BuiltinProfiles() map[string]SeccompProfile {
 			Description: "Firecracker level 1 seccomp filter (Trap default with core VMM/API/vCPU syscalls).",
 			Level:       1,
 			Filter: &Filter{
-				VMM:  ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
-				API:  ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
-				VCPU: ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				BlkWorker: blkWorker,
+				VMM:       ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				API:       ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
+				VCPU:      ThreadFilter{DefaultAction: "Trap", FilterAction: "Allow", Filter: vmmBasic},
 			},
 		},
 		"advanced": {
 			Name:        "advanced",
-			Description: "Firecracker v1.19.0-dev strict level 2 seccomp filter (KillProcess on unexpected syscalls).",
+			Description: "Firecracker v1.19.0 strict level 2 seccomp filter (KillProcess on unexpected syscalls).",
 			Level:       2,
 			Filter: &Filter{
-				VMM:  ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
-				API:  ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
-				VCPU: ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				BlkWorker: blkWorkerStrict,
+				VMM:       ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				API:       ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
+				VCPU:      ThreadFilter{DefaultAction: "KillProcess", FilterAction: "Allow", Filter: vmmBasic},
 			},
 		},
 	}
@@ -142,71 +150,74 @@ func ValidateFilterFile(path string) error {
 	return nil
 }
 
-// BuildSeccompArgs builds Firecracker CLI flags and writes the resolved seccomp profile JSON into vmDir/seccomp.json.
+// BuildSeccompArgs builds Firecracker CLI flags for a seccomp setting.
+//
+// Firecracker's --level is its *logger* level, not a seccomp level, so it
+// must never be emitted here. The only seccomp process flags are
+// --no-seccomp and --seccomp-filter <compiled BPF>; with neither, Firecracker
+// installs its built-in advanced filter. A JSON filter (the built-in "basic"
+// profile or a custom .json) therefore cannot be applied directly: it must
+// first be compiled with seccompiler-bin, and the resulting .bpf passed as
+// the custom filter. That case is an error rather than silently running a
+// different filter than the one requested. The resolved JSON is still staged
+// at vmDir/seccomp.json so `koto firecracker seccomp inspect` can show it.
 func BuildSeccompArgs(vmDir, mode, customFilterPath string) ([]string, string, error) {
 	if mode == "" && customFilterPath == "" {
 		mode = "advanced"
 	}
 	if customFilterPath != "" {
-		if err := ValidateFilterFile(customFilterPath); err != nil {
-			return nil, "", err
-		}
-		if strings.HasSuffix(strings.ToLower(customFilterPath), ".bpf") {
-			return []string{"--seccomp-filter", customFilterPath}, customFilterPath, nil
-		}
-		// Firecracker takes compiled BPF with --seccomp-filter or --level 2 built-in; keep JSON copy in vmDir/seccomp.json
-		dst := filepath.Join(vmDir, "seccomp.json")
-		_ = util.CopyFile(customFilterPath, dst, 0o600)
-		return []string{"--level", "2"}, dst, nil
+		return seccompFilterArgs(vmDir, customFilterPath)
 	}
 	norm, err := NormalizeMode(mode)
 	if err != nil {
 		return nil, "", err
 	}
-	if norm == "off" {
+	switch norm {
+	case "off":
 		return []string{"--no-seccomp"}, "", nil
-	}
-	if norm == "advanced" {
+	case "advanced":
 		// Firecracker uses its built-in advanced seccomp filter by default.
 		return nil, "", nil
-	}
-	if norm == "advanced" {
-		// Firecracker uses its built-in advanced seccomp filter by default.
-		return nil, "", nil
-	}
-	if prof, ok := BuiltinProfiles()[norm]; ok {
+	case "basic":
 		dst := filepath.Join(vmDir, "seccomp.json")
+		prof := BuiltinProfiles()["basic"]
 		_ = util.WriteJSON(dst, &prof)
-		level := "2"
-		if prof.Level == 1 {
-			level = "1"
-		}
-		return []string{"--level", level}, dst, nil
+		return nil, dst, errs.Fail(errs.ExitUsage,
+			"seccomp profile \"basic\" is a JSON filter and Firecracker only loads compiled BPF (--seccomp-filter); compile %s with seccompiler-bin and pass the .bpf via --seccomp-filter, or use --seccomp advanced|off", dst)
+	default: // norm is a file path
+		return seccompFilterArgs(vmDir, norm)
 	}
-	// norm is a file path
-	if err := ValidateFilterFile(norm); err != nil {
+}
+
+func seccompFilterArgs(vmDir, path string) ([]string, string, error) {
+	if err := ValidateFilterFile(path); err != nil {
 		return nil, "", err
 	}
-	if strings.HasSuffix(strings.ToLower(norm), ".bpf") {
-		return []string{"--seccomp-filter", norm}, norm, nil
+	if strings.HasSuffix(strings.ToLower(path), ".bpf") {
+		return []string{"--seccomp-filter", path}, path, nil
 	}
 	dst := filepath.Join(vmDir, "seccomp.json")
-	_ = util.CopyFile(norm, dst, 0o600)
-	return []string{"--level", "2"}, dst, nil
+	_ = util.CopyFile(path, dst, 0o600)
+	return nil, dst, errs.Fail(errs.ExitUsage,
+		"seccomp filter %s is JSON and Firecracker only loads compiled BPF (--seccomp-filter); compile it with seccompiler-bin and pass the resulting .bpf file", path)
 }
 
 // Group implements koto security <check|profile>.
 func Group(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto security <check|profile>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurity)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "check":
-		if _, err := cli.NewFlags().Parse(args, cli.UsageByCmd["security"]); err != nil {
+		var strict, jsonOut bool
+		fs := cli.NewFlags()
+		fs.Bool("strict", &strict)
+		fs.Bool("json", &jsonOut)
+		if _, err := fs.Parse(args, cli.UsageByCmd["security"]); err != nil {
 			return err
 		}
-		return check(h)
+		return check(h, strict, jsonOut)
 	case "profile":
 		return profileCmd(args)
 	case "-h", "--help", "help":
@@ -217,7 +228,7 @@ func Group(rest []string, h Hooks) error {
 
 func profileCmd(args []string) error {
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto security profile <list|show|validate|export> [NAME|FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfile)
 	}
 	sub := args[0]
 	profiles := BuiltinProfiles()
@@ -230,7 +241,7 @@ func profileCmd(args []string) error {
 		return nil
 	case "show":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile show <advanced|basic|off>")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileShow)
 		}
 		p, ok := profiles[args[1]]
 		if !ok {
@@ -239,7 +250,7 @@ func profileCmd(args []string) error {
 		return cli.InspectObjects([]any{p}, "")
 	case "validate":
 		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile validate FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileValidate)
 		}
 		if err := ValidateFilterFile(args[1]); err != nil {
 			return err
@@ -250,12 +261,12 @@ func profileCmd(args []string) error {
 		var out string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &out)
-		rem, err := fs.Parse(args[1:], "usage: koto security profile export <advanced|basic> [-o FILE]")
+		rem, err := fs.Parse(args[1:], cli.UsageSecurityProfileExport)
 		if err != nil {
 			return err
 		}
 		if len(rem) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile export <advanced|basic> [-o FILE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileExport)
 		}
 		p, ok := profiles[rem[0]]
 		if !ok || p.Filter == nil {
@@ -270,44 +281,57 @@ func profileCmd(args []string) error {
 		util.Outf("%s", out)
 		return nil
 	default:
-		return errs.Fail(errs.ExitUsage, "usage: koto security profile <list|show|validate|export>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfile55E1)
 	}
 }
 
-func check(h Hooks) error {
+func check(h Hooks, strict, jsonOut bool) error {
+	type finding struct {
+		Level   string `json:"level"`
+		Message string `json:"message"`
+	}
+	var findings []finding
+	emit := func(level, format string, a ...any) {
+		findings = append(findings, finding{level, fmt.Sprintf(format, a...)})
+	}
 	bad := false
+	warned := false
 	if st, err := os.Stat(state.Home()); err == nil {
 		if st.Mode().Perm()&0o077 != 0 {
-			util.Logf("warn  %s is group/other accessible (chmod 700 recommended)", state.Home())
+			warned = true
+			emit("warn", "%s is group/other accessible (chmod 700 recommended)", state.Home())
 		} else {
-			util.Outf("ok    %s permissions", state.Home())
+			emit("ok", "%s permissions", state.Home())
 		}
 	}
 	tp := state.StatePath("tokens.json")
 	if st, err := os.Stat(tp); err == nil {
 		if st.Mode().Perm()&0o077 != 0 {
-			util.Logf("FAIL  %s is group/other readable; it holds registry tokens", tp)
+			emit("fail", "%s is group/other readable; it holds registry tokens", tp)
 			bad = true
 		} else {
-			util.Outf("ok    registry token file permissions")
+			emit("ok", "registry token file permissions")
 		}
 	}
 	if os.Getenv("KOTO_TOKEN") != "" {
-		util.Logf("warn  KOTO_TOKEN is set in the environment (visible to child processes)")
+		warned = true
+		emit("warn", "KOTO_TOKEN is set in the environment (visible to child processes)")
 	}
 	if st, err := os.Stat("/dev/kvm"); err == nil {
-		util.Outf("ok    /dev/kvm present (mode %s)", st.Mode().Perm())
+		emit("ok", "/dev/kvm present (mode %s)", st.Mode().Perm())
 	} else {
-		util.Logf("warn  /dev/kvm missing; VMs cannot start")
+		warned = true
+		emit("warn", "/dev/kvm missing; VMs cannot start")
 	}
 	if h.Networks != nil {
 		for _, n := range h.Networks() {
 			if n.IsolateLocalhost {
-				util.Outf("ok    network %s isolates host localhost (127.0.0.0/8 blocked)", n.Name)
+				emit("ok", "network %s isolates host localhost (127.0.0.0/8 blocked)", n.Name)
 			} else {
-				util.Logf("warn  network %s allows host localhost access", n.Name)
+				warned = true
+				emit("warn", "network %s allows host localhost access", n.Name)
 			}
-			util.Outf("ok    network %s policy outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
+			emit("ok", "network %s policy outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
 		}
 	}
 	exposed := 0
@@ -321,22 +345,37 @@ func check(h Hooks) error {
 				sec = "advanced"
 			}
 			if sec == "off" {
-				util.Logf("warn  vm %s has seccomp disabled", v.Name)
+				warned = true
+				emit("warn", "vm %s has seccomp disabled", v.Name)
 			} else {
-				util.Outf("ok    vm %s seccomp=%s jailer=%v", v.Name, sec, v.JailerEnabled)
+				emit("ok", "vm %s seccomp=%s jailer=%v", v.Name, sec, v.JailerEnabled)
 			}
 			for _, p := range v.ExposedPorts {
 				exposed++
-				util.Logf("note  exposed port %s on vm %s", p, v.Name)
+				emit("note", "exposed port %s on vm %s", p, v.Name)
 			}
 		}
 	}
 	if exposed == 0 {
-		util.Outf("ok    no exposed ports on running VMs")
+		emit("ok", "no exposed ports on running VMs")
 	}
-	if bad {
+	if jsonOut {
+		data, _ := json.MarshalIndent(map[string]any{"ok": !bad && !(strict && warned), "strict": strict, "findings": findings}, "", "  ")
+		util.Outf("%s", data)
+	} else {
+		for _, f := range findings {
+			if f.Level == "ok" {
+				util.Outf("ok    %s", f.Message)
+			} else {
+				util.Logf("%-5s %s", f.Level, f.Message)
+			}
+		}
+	}
+	if bad || (strict && warned) {
 		return errs.Fail(errs.ExitFailed, "security check found problems")
 	}
-	util.Outf("security check passed")
+	if !jsonOut {
+		util.Outf("security check passed")
+	}
 	return nil
 }

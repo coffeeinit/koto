@@ -20,7 +20,7 @@ import (
 // Group implements koto system <verb>.
 func Group(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto system <info|status|start|stop|restart|logs|prune|df>")
+		return errs.Fail(errs.ExitUsage, cli.UsageSystem)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -30,7 +30,7 @@ func Group(rest []string) error {
 		return prune(args)
 	case "start":
 		if len(args) != 0 {
-			return errs.Fail(errs.ExitUsage, "usage: koto system start")
+			return errs.Fail(errs.ExitUsage, cli.UsageSystemStart)
 		}
 		names := vm.RestartableNames()
 		if len(names) == 0 {
@@ -68,7 +68,7 @@ func df(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto system df\n")
+	args, err := fs.Parse(args, cli.UsageSystemDf)
 	if err != nil {
 		return err
 	}
@@ -76,10 +76,13 @@ func df(args []string) error {
 		return errs.Fail(errs.ExitUsage, "system df takes no arguments")
 	}
 	imgs := image.ListImages()
-	var imgSize int64
+	// Allocated, inode-deduped: hardlinked tags/kernels count once.
+	imgSize := util.DirSize(state.StatePath("images"))
+	var shared int64
 	for _, i := range imgs {
-		imgSize += i.Size
+		shared += i.SharedBytes()
 	}
+	kernelSize := util.DirSize(state.StatePath("kernels"))
 	vms := vm.List()
 	vmSize := util.DirSize(state.StatePath("vms"))
 	vols := volume.List()
@@ -88,10 +91,12 @@ func df(args []string) error {
 		volSize += volume.UsedBytes(v.Name)
 	}
 	rows := []map[string]any{
-		{"Type": "Images", "Count": len(imgs), "Size": util.HumanSize(imgSize)},
-		{"Type": "VMs", "Count": len(vms), "Size": util.HumanSize(vmSize)},
-		{"Type": "Volumes", "Count": len(vols), "Size": util.HumanSize(volSize)},
-		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + vmSize + volSize)},
+		{"Type": "Images", "Count": len(imgs), "Size": util.HumanSize(imgSize), "size_bytes": imgSize},
+		{"Type": "Kernels", "Count": kernelCount(), "Size": util.HumanSize(kernelSize), "size_bytes": kernelSize},
+		{"Type": "VMs", "Count": len(vms), "Size": util.HumanSize(vmSize), "size_bytes": vmSize},
+		{"Type": "Volumes", "Count": len(vols), "Size": util.HumanSize(volSize), "size_bytes": volSize},
+		{"Type": "Shared (deduped)", "Count": 0, "Size": util.HumanSize(shared), "size_bytes": shared},
+		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + kernelSize + vmSize + volSize), "size_bytes": imgSize + kernelSize + vmSize + volSize},
 	}
 	cols := []cli.Column{{Key: "Type", Header: "TYPE"}, {Key: "Count", Header: "COUNT"}, {Key: "Size", Header: "SIZE"}}
 	return cli.RenderRows(rows, cols, lf, "Type")
@@ -101,7 +106,7 @@ func prune(args []string) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto system prune [-f]\n")
+	args, err := fs.Parse(args, cli.UsageSystemPrune)
 	if err != nil {
 		return err
 	}
@@ -124,7 +129,9 @@ func prune(args []string) error {
 	for _, img := range image.ListImages() {
 		if !used[img.Ref().String()] && !used[img.Name+":"+img.Tag] {
 			unused = append(unused, img)
-			reclaimed += img.Size
+			if util.LinkCount(img.Rootfs()) <= 1 {
+				reclaimed += util.AllocatedBytes(img.Rootfs())
+			}
 		}
 	}
 	for _, v := range exited {
@@ -156,12 +163,12 @@ func logs(args []string) error {
 		var output string
 		fs := cli.NewFlags()
 		fs.Str("o,output", &output)
-		restArgs, err := fs.Parse(args[1:], "usage: koto system logs export -o FILE")
+		restArgs, err := fs.Parse(args[1:], cli.UsageSystemLogsExport)
 		if err != nil {
 			return err
 		}
 		if len(restArgs) != 0 || output == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto system logs export -o FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageSystemLogsExport)
 		}
 		data, err := os.ReadFile(state.StatePath("events.log"))
 		if err != nil && !os.IsNotExist(err) {
@@ -174,7 +181,7 @@ func logs(args []string) error {
 		return nil
 	}
 	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto system logs [export -o FILE]")
+		return errs.Fail(errs.ExitUsage, cli.UsageSystemLogs)
 	}
 	f, err := os.Open(state.StatePath("events.log"))
 	if err != nil {
@@ -189,4 +196,15 @@ func logs(args []string) error {
 		return errs.Fail(errs.ExitFailed, "read system logs: %v", err)
 	}
 	return nil
+}
+
+func kernelCount() int {
+	entries, _ := os.ReadDir(state.StatePath("kernels"))
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			n++
+		}
+	}
+	return n
 }

@@ -1,6 +1,8 @@
 package network
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,6 +49,17 @@ func TestNetworkStorePortsAndIPAllocator(t *testing.T) {
 }
 
 func TestLocalhostIsolationAndOutboundInboundPolicies(t *testing.T) {
+	if os.Getenv("KOTO_E2E_HOST") != "1" {
+		data, _ := os.ReadFile("/proc/self/status")
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, "CapEff:") {
+				var capEff uint64
+				if _, err := fmt.Sscanf(strings.TrimSpace(line[7:]), "%x", &capEff); err == nil && capEff&(1<<12) == 0 {
+					t.Skip("host-network test skipped: no CAP_NET_ADMIN (set KOTO_E2E_HOST=1 on a KVM host to run)")
+				}
+			}
+		}
+	}
 	t.Setenv("KOTO_HOME", filepath.Join(t.TempDir(), "koto"))
 	if err := state.EnsureHome(); err != nil {
 		t.Fatalf("EnsureHome: %v", err)

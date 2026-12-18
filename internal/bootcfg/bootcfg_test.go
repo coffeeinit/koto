@@ -37,3 +37,15 @@ func TestBuildBootArgsPCIAndInitOptions(t *testing.T) {
 		t.Fatalf("expected extra args and ip arg, got %q", withPCI)
 	}
 }
+
+func TestSquashfsWritableTmpfsDefaults(t *testing.T) {
+	got := DefaultWritableTmpfs([]GuestMount{{Path: "/var/log", FSType: "tmpfs", SizeBytes: 123}})
+	if len(got) != 4 {
+		t.Fatalf("want 4 defaults (user /var/log kept), got %+v", got)
+	}
+	for _, m := range got {
+		if m.Path == "/var/log" || m.SizeBytes == 0 || m.Mode == "" {
+			t.Fatalf("bad default %+v", m)
+		}
+	}
+}

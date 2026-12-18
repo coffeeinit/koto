@@ -2,12 +2,27 @@ package fc
 
 import "net/url"
 
-// Enclave maps Firecracker /enclave (v1.19.0-dev).
-type Enclave struct {
-	Enabled bool           `json:"enabled"`
-	Config  map[string]any `json:"config,omitempty"`
-	Vsock   map[string]any `json:"vsock,omitempty"`
+// Enclave maps Firecracker /enclave (v1.19.0).
+// EnclaveConfig maps swagger EnclaveConfig (PUT/GET /enclave).
+type EnclaveConfig struct {
+	CPUIDs        []int             `json:"cpu_ids,omitempty"`
+	DebugMode     bool              `json:"debug_mode"`
+	DirectMode    bool              `json:"direct_mode"`
+	CPUOvercommit bool              `json:"cpu_overcommit"`
+	CPUAccounting bool              `json:"cpu_accounting"`
+	HotplugMode   bool              `json:"hotplug_mode"`
+	NumaNodes     []EnclaveNumaNode `json:"numa_nodes,omitempty"`
 }
+
+// EnclaveNumaNode maps swagger EnclaveNumaNode.
+type EnclaveNumaNode struct {
+	ParentNuma int `json:"parent_numa"`
+	VcpuCount  int `json:"vcpu_count"`
+	MemSizeMiB int `json:"mem_size_mib"`
+}
+
+// Enclave is kept as an alias for the swagger type.
+type Enclave = EnclaveConfig
 
 func (c *Client) GetEnclave() (*Enclave, error) {
 	var out Enclave
@@ -21,7 +36,7 @@ func (c *Client) PutEnclave(e Enclave) error {
 	return c.Do("PUT", "/enclave", e)
 }
 
-// Pmem maps Firecracker PUT /pmem/{id} (v1.19.0-dev).
+// Pmem maps Firecracker PUT /pmem/{id} (v1.19.0).
 type Pmem struct {
 	ID          string       `json:"id"`
 	PathOnHost  string       `json:"path_on_host"`
@@ -45,23 +60,14 @@ func (c *Client) PatchPmem(p PmemPatch) error {
 }
 
 func (c *Client) DeletePmem(id string, force bool) error {
-	path := "/pmem/" + url.PathEscape(id)
-	if force {
-		path += "?force=true"
-	}
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", "/pmem/"+url.PathEscape(id), UnplugParams{Force: force})
 }
 
-// DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0-dev).
+// DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0).
+// DevicePassthrough maps swagger DevicePassthrough: id + sbdf only.
 type DevicePassthrough struct {
-	ID         string         `json:"id"`
-	Type       string         `json:"type,omitempty"`
-	HostDevice string         `json:"host_device,omitempty"`
-	PCIAddress string         `json:"pci_address,omitempty"`
-	IOMMUGroup string         `json:"iommu_group,omitempty"`
-	MSIVectors int            `json:"msi_vectors,omitempty"`
-	BarSizeMiB int            `json:"bar_size_mib,omitempty"`
-	Config     map[string]any `json:"config,omitempty"`
+	ID   string `json:"id"`
+	SBDF string `json:"sbdf"`
 }
 
 func (c *Client) PutDevicePassthrough(dev DevicePassthrough) error {
@@ -69,9 +75,5 @@ func (c *Client) PutDevicePassthrough(dev DevicePassthrough) error {
 }
 
 func (c *Client) DeleteDevicePassthrough(id string, force bool) error {
-	path := "/device-passthrough/" + url.PathEscape(id)
-	if force {
-		path += "?force=true"
-	}
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", "/device-passthrough/"+url.PathEscape(id), UnplugParams{Force: force})
 }

@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"archive/tar"
+	"github.com/coffeeinit/koto/internal/cli"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 // export writes one snapshot to a tar file in the current folder.
 func export(args []string, h Hooks) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto snapshot export ID")
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotExport)
 	}
 	for _, vmName := range h.names() {
 		label := args[0]

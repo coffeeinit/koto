@@ -17,11 +17,12 @@ import (
 // PSCmd implements koto ps.
 func PSCmd(rest []string) error {
 	var all bool
+	var selector string
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	fs.Bool("a,all", &all)
 	cli.AddListFlags(fs, &lf)
-	fs.Plan("selector", "Label selectors are specified for v1 but not built yet; use --filter label=K=V.")
+	fs.Str("selector", &selector)
 	args, err := fs.Parse(rest, cli.UsageByCmd["ps"])
 	if err != nil {
 		return err
@@ -31,6 +32,9 @@ func PSCmd(rest []string) error {
 	}
 	var rows []map[string]any
 	for _, v := range List() {
+		if selector != "" && !matchSelector(v.Labels, selector) {
+			continue
+		}
 		if !all && v.State != "running" && v.State != "paused" {
 			continue
 		}
@@ -49,6 +53,10 @@ func PSCmd(rest []string) error {
 }
 
 // RmCmd implements koto rm [-f] NAME...
+// Every named VM is attempted; the first error is returned at the end.
+// Duplicate names are removed once. Confirmation happens before a running
+// VM is force-killed, and a VM that is still running after the kill is
+// reported instead of having its folder deleted from under its supervisor.
 func RmCmd(rest []string, c Cmds) error {
 	var force bool
 	fs := cli.NewFlags()
@@ -58,34 +66,72 @@ func RmCmd(rest []string, c Cmds) error {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto rm [-f] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageRm)
 	}
+	var firstErr error
+	seen := map[string]bool{}
 	for _, name := range args {
-		v, err := Load(name)
-		if err != nil {
-			return err
+		if seen[name] {
+			continue
 		}
-		if v.Protected {
-			return errs.Fail(errs.ExitFailed, "vm %s is protected; run koto vm unprotect %s first", name, name)
+		seen[name] = true
+		if err := rmOne(name, force, c); err != nil && firstErr == nil {
+			firstErr = err
 		}
-		if v.State == "running" || v.State == "paused" {
-			if !force {
-				return errs.Fail(errs.ExitFailed, "vm %s is running; stop it first or use -f", name)
-			}
-			v.StopRequested = true
-			_ = Save(v)
-			if c.ForceKill != nil {
-				c.ForceKill(v)
-			}
-			time.Sleep(500 * time.Millisecond)
-			v, _ = Load(name)
-		}
-		if err := util.Confirm(force, "remove vm "+name); err != nil {
-			return err
-		}
-		CleanupVM(v)
-		util.Outf("%s", name)
 	}
+	return firstErr
+}
+
+// rmKillWait bounds how long rm -f waits for a force-killed VM to exit.
+var rmKillWait = 5 * time.Second
+
+func rmOne(name string, force bool, c Cmds) error {
+	v, err := Load(name)
+	if err != nil {
+		return err
+	}
+	if v.Protected {
+		return errs.Fail(errs.ExitFailed, "vm %s is protected; run koto vm unprotect %s first", name, name)
+	}
+	running := v.State == "running" || v.State == "paused"
+	if running && !force {
+		return errs.Fail(errs.ExitFailed, "vm %s is running; stop it first or use -f", name)
+	}
+	if err := util.Confirm(force, "remove vm "+name); err != nil {
+		return err
+	}
+	if running {
+		v.StopRequested = true
+		_ = Save(v)
+		if c.ForceKill != nil {
+			c.ForceKill(v)
+		}
+		// Wait for the supervisor to actually exit before deleting the
+		// folder; it may still be writing state and tearing down rules.
+		deadline := time.Now().Add(rmKillWait)
+		for {
+			cur, err := Load(name)
+			if err != nil {
+				if errs.CodeOf(err) == errs.ExitNotFound {
+					// The supervisor (AutoRemove) or a concurrent rm
+					// already removed it: that is the requested end state.
+					util.Outf("%s", name)
+					return nil
+				}
+				return err
+			}
+			v = cur
+			if v.State != "running" && v.State != "paused" {
+				break
+			}
+			if time.Now().After(deadline) {
+				return errs.Fail(errs.ExitFailed, "vm %s is still %s after force kill; not removing it (check: koto ps -a)", name, v.State)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	CleanupVM(v)
+	util.Outf("%s", name)
 	return nil
 }
 
@@ -96,9 +142,12 @@ func RenameCmd(rest []string) error {
 		return err
 	}
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto rename OLD NEW")
+		return errs.Fail(errs.ExitUsage, cli.UsageRename)
 	}
 	old, newName := args[0], args[1]
+	if old == newName {
+		return errs.Fail(errs.ExitUsage, "vm %q already has that name", old)
+	}
 	v, err := Load(old)
 	if err != nil {
 		return err
@@ -109,7 +158,7 @@ func RenameCmd(rest []string) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before renaming (its sockets and drives live under its name)", old)
 	}
-	if util.FileExists(JSONPath(newName)) {
+	if util.FileExists(Dir(newName)) {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists", newName)
 	}
 	if err := os.Rename(Dir(old), Dir(newName)); err != nil {
@@ -117,11 +166,18 @@ func RenameCmd(rest []string) error {
 	}
 	v.Name = newName
 	if err := Save(v); err != nil {
+		// Roll the folder back so the record and its path agree again.
+		v.Name = old
+		_ = os.Rename(Dir(newName), Dir(old))
 		return errs.Fail(errs.ExitFailed, "rename: %v", err)
 	}
-	if n, err := network.Load(v.Network); err == nil {
-		n.Members = util.AppendUnique(util.RemoveString(n.Members, old), newName)
-		_ = network.Save(n)
+	if v.Network != "" && v.Network != "none" {
+		if n, err := network.Load(v.Network); err == nil {
+			n.Members = util.AppendUnique(util.RemoveString(n.Members, old), newName)
+			if err := network.Save(n); err != nil {
+				return errs.Fail(errs.ExitFailed, "vm renamed to %s but updating network %s members failed: %v", newName, v.Network, err)
+			}
+		}
 	}
 	state.EmitEvent("vm", newName, "rename", "from "+old)
 	util.Outf("%s", newName)
@@ -130,15 +186,21 @@ func RenameCmd(rest []string) error {
 
 // InspectCmd implements koto inspect [-f FORMAT] NAME... It looks at VMs, volumes, networks and images.
 func InspectCmd(rest []string) error {
-	var format string
+	var format, output string
+	var asJSON bool
 	fs := cli.NewFlags()
 	fs.Str("f,format", &format)
+	fs.Str("o,output", &output)
+	fs.Bool("json", &asJSON)
 	args, err := fs.Parse(rest, cli.UsageByCmd["inspect"])
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto inspect [-f FORMAT] NAME...")
+		return errs.Fail(errs.ExitUsage, cli.UsageInspect)
+	}
+	if output != "" && output != "json" && output != "table" {
+		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
 	}
 	var objs []any
 	for _, name := range args {
@@ -163,5 +225,42 @@ func InspectCmd(rest []string) error {
 		}
 		return errs.NotFound("object", name)
 	}
+	_ = asJSON // inspect is JSON by default; --json/-o json accepted for UI consistency
 	return cli.InspectObjects(objs, format)
+}
+
+// matchSelector matches k=v,k2=v2 (and bare k = exists) against labels.
+func matchSelector(labels map[string]string, sel string) bool {
+	for _, part := range selectorSplit(sel) {
+		if part == "" {
+			continue
+		}
+		k, val, hasVal := selectorCut(part)
+		got, ok := labels[k]
+		if !ok || (hasVal && got != val) {
+			return false
+		}
+	}
+	return true
+}
+
+func selectorSplit(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == ',' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+func selectorCut(s string) (string, string, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '=' {
+			return s[:i], s[i+1:], true
+		}
+	}
+	return s, "", false
 }

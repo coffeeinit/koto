@@ -14,18 +14,31 @@ import (
 // config drive, start the vsock agent, run the workload, and power off.
 func RunInit() int {
 	mountBase()
-	makeDevLinks()
+	cfg := readConfig()
 
-	if err := mountWritableRoot(); err != nil {
-		guestLogf("fatal: writable root setup failed: %v", err)
-		fmt.Fprintf(os.Stderr, "koto-init: fatal: %v\n", err)
-		syscall.Sync()
-		powerOff()
-		return 125
+	if cfg.RootfsFormat != "ext4" {
+		if err := mountWritableRoot(cfg.WritableOverlayDevice); err != nil {
+			if cfg.WritableOverlayDevice != "" {
+				guestLogf("fatal: persistent writable overlay failed: %v", err)
+				fmt.Fprintf(os.Stderr, "koto-init: fatal: %v\n", err)
+				syscall.Sync()
+				powerOff()
+				return 125
+			}
+			// Overlay unavailable (kernel without overlayfs): tmpfs
+			// mounts below still give writable /tmp /run /var/log
+			// /var/tmp /var/cache with image skeletons preserved.
+			guestLogf("writable overlay unavailable (%v); continuing with tmpfs writable paths", err)
+		}
 	}
 
+	// After the overlay pivot (or fallback): fresh writable tmpfs
+	// paths preserving image dir skeletons (nginx log/cache dirs).
+	mountWritableTmpfs()
+	bringUpInterfaces()
+	configureInterfaces(cfg)
+	makeDevLinks()
 	copyEtc()
-	cfg := readConfig()
 	applyHostname(cfg)
 	writeResolv(cfg)
 
@@ -41,8 +54,10 @@ func RunInit() int {
 	go runVsockAgent(cfg, wl)
 
 	if len(cfg.Command) == 0 {
-		guestLogf("no command configured; nothing to run")
-		fmt.Fprintln(os.Stdout, "koto-init: workload exited code=0")
+		guestLogf("no command configured; agent-only VM")
+		if cfg.KeepAlive {
+			reapLoop(0) // serve exec until koto stop powers off
+		}
 		syscall.Sync()
 		powerOff()
 		return 0
@@ -78,9 +93,20 @@ func RunInit() int {
 		return 127
 	}
 	wl.setPID(cmd.Process.Pid)
-	guestLogf("started %s pid=%d cwd=%s", cfg.Command[0], cmd.Process.Pid, cmd.Dir)
+	guestLogf("started argv=%q pid=%d cwd=%s", cfg.Command, cmd.Process.Pid, cmd.Dir)
 	code := reapLoop(cmd.Process.Pid)
-	guestLogf("workload exited code=%d", code)
+	guestLogf("workload exited code=%d argv=%q", code, cfg.Command)
+	if code == 0 {
+		guestLogf("hint: workload exited 0; if this is a server image it daemonized or its entrypoint got no server args (check argv above, e.g. nginx needs -g 'daemon off;')")
+	}
+	fmt.Fprintf(os.Stdout, "koto-init: workload exited code=%d\n", code)
+	wl.setPID(0)
+	if cfg.KeepAlive {
+		// MicroVM stays up for exec/snapshot/stats until koto stop,
+		// even if workload was /bin/sh or nginx master exited.
+		guestLogf("keep-alive: VM stays running, agent serving exec")
+		reapLoop(0)
+	}
 	syscall.Sync()
 	powerOff()
 	return code
@@ -148,7 +174,8 @@ func mountGuestMounts(cfg agentproto.GuestConfig) error {
 				opts += fmt.Sprintf(",size=%d", m.SizeBytes)
 			}
 
-			err = syscall.Mount("tmpfs", path, "tmpfs", 0, opts)
+			// Preserve image dirs under the tmpfs (nginx etc).
+			err = mountTmpfsWithSkeleton(path, opts)
 		} else {
 			fstype := m.FSType
 			if fstype == "" {

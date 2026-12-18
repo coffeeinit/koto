@@ -1,6 +1,7 @@
 package network
 
 import (
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -14,7 +15,7 @@ import (
 // Group implements koto network <verb>. Commands that need VM data use h.
 func Group(rest []string, h Hooks) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network <verb>")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetwork89Cf)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
@@ -39,7 +40,7 @@ func Group(rest []string, h Hooks) error {
 	case "policy":
 		return PolicyCmd(args)
 	case "dns":
-		return errs.NotBuilt("koto network dns", "Name resolution (name.koto) on a network.")
+		return dnsCmd(args, h)
 	case "-h", "--help", "help":
 		return nil
 	}
@@ -66,12 +67,12 @@ func createNetwork(args []string) error {
 	fs.Slice("inbound-allow", &inAllow)
 	fs.Bool("allow-localhost", &allowLocalhost)
 
-	args, err := fs.Parse(args, "usage: koto network create [--subnet CIDR] [--driver nat|isolated|bridged] [--outbound nat|none|restricted] [--inbound deny|allow] [--allow-localhost] NAME\n")
+	args, err := fs.Parse(args, cli.UsageNetworkCreate6A04)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network create [--subnet CIDR] NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkCreate)
 	}
 	name := args[0]
 	if err := util.ValidName("network", name); err != nil {
@@ -121,6 +122,24 @@ func createNetwork(args []string) error {
 	if bridge == "" {
 		bridge = bridgeNameFor(name)
 	}
+	if gw := net.ParseIP(gateway); gw == nil {
+		return errs.Fail(errs.ExitUsage, "invalid --gateway %q", gateway)
+	} else if _, ipnet, perr := net.ParseCIDR(normal); perr != nil || !ipnet.Contains(gw) {
+		return errs.Fail(errs.ExitUsage, "gateway %s is not inside subnet %s", gateway, normal)
+	}
+	if mtu != 0 && (mtu < 68 || mtu > 65535) {
+		return errs.Fail(errs.ExitUsage, "invalid --mtu %d (68..65535)", mtu)
+	}
+	for _, d := range dns {
+		if net.ParseIP(d) == nil {
+			return errs.Fail(errs.ExitUsage, "invalid --dns %q", d)
+		}
+	}
+	for _, other := range List() {
+		if other.Name != name && subnetsOverlap(normal, other.Subnet) {
+			return errs.Fail(errs.ExitFailed, "subnet %s overlaps network %s (%s)", normal, other.Name, other.Subnet)
+		}
+	}
 	n := &Network{
 		Name:             name,
 		Driver:           driver,
@@ -159,7 +178,7 @@ func listNetworks(args []string) error {
 	var lf cli.ListFlags
 	fs := cli.NewFlags()
 	cli.AddListFlags(fs, &lf)
-	args, err := fs.Parse(args, "usage: koto network ls\n")
+	args, err := fs.Parse(args, cli.UsageNetworkLs)
 	if err != nil {
 		return err
 	}
@@ -188,7 +207,7 @@ func listNetworks(args []string) error {
 
 func inspectNetwork(args []string, h Hooks) error {
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network inspect NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkInspect)
 	}
 	n, err := Load(args[0])
 	if err != nil {
@@ -208,7 +227,7 @@ func inspectNetwork(args []string, h Hooks) error {
 
 func connectNetwork(verb string, args []string, h Hooks) error {
 	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network %s NETWORK VM", verb)
+		return errs.Fail(errs.ExitUsage, cli.UsageNetwork7Af6, verb)
 	}
 	if h.Connect == nil {
 		return errs.Fail(errs.ExitHost, "network %s needs the VM package hooks", verb)
@@ -223,14 +242,34 @@ func removeNetwork(args []string, h Hooks) error {
 	var force bool
 	fs := cli.NewFlags()
 	fs.Bool("f,force", &force)
-	args, err := fs.Parse(args, "usage: koto network rm [-f] NAME\n")
+	args, err := fs.Parse(args, cli.UsageNetworkRmE5Eb)
 	if err != nil {
 		return err
 	}
-	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network rm NAME")
+	if len(args) == 0 {
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkRm)
 	}
-	n, err := Load(args[0])
+	// Every network attempted (network ls -q | xargs network rm -f);
+	// first error returned at the end.
+	var firstErr error
+	seen := map[string]bool{}
+	for _, name := range args {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		if err := removeOneNetwork(name, force, h); err != nil {
+			util.Outf("network rm: %v", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func removeOneNetwork(name string, force bool, h Hooks) error {
+	n, err := Load(name)
 	if err != nil {
 		return err
 	}
@@ -257,12 +296,12 @@ func updateNetwork(args []string, h Hooks) error {
 	var subnet string
 	fs := cli.NewFlags()
 	fs.Str("subnet", &subnet)
-	args, err := fs.Parse(args, "usage: koto network update NAME [--subnet CIDR]")
+	args, err := fs.Parse(args, cli.UsageNetworkUpdate)
 	if err != nil {
 		return err
 	}
 	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, "usage: koto network update NAME [--subnet CIDR]")
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkUpdate)
 	}
 	n, err := Load(args[0])
 	if err != nil {
@@ -398,4 +437,44 @@ func joinErr(a, b error) error {
 		return a
 	}
 	return errs.Fail(errs.ExitFailed, "%v; %v", a, b)
+}
+
+// dnsCmd implements koto network dns [NETWORK]: the name.koto records and
+// upstream resolvers guests on the network receive.
+func dnsCmd(args []string, h Hooks) error {
+	if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, cli.UsageNetworkDns)
+	}
+	var nets []*Network
+	if len(args) == 1 {
+		n, err := Load(args[0])
+		if err != nil {
+			return err
+		}
+		nets = []*Network{n}
+	} else {
+		nets = List()
+	}
+	var vms []VMStatus
+	if h.VMs != nil {
+		vms = h.VMs()
+	}
+	for _, n := range nets {
+		util.Outf("network %s subnet=%s gateway=%s dns=%s", n.Name, n.Subnet, n.Gateway, strings.Join(n.DNS, ","))
+		for _, v := range vms {
+			if v.Network == n.Name && v.IP != "" {
+				util.Outf("%s.koto\t%s\t%s", v.Name, v.IP, v.State)
+			}
+		}
+	}
+	return nil
+}
+
+func subnetsOverlap(a, b string) bool {
+	_, na, err1 := net.ParseCIDR(a)
+	_, nb, err2 := net.ParseCIDR(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return na.Contains(nb.IP) || nb.Contains(na.IP)
 }

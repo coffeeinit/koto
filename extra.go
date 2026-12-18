@@ -3,10 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
@@ -20,7 +21,7 @@ import (
 // consoleCmd implements koto console <attach|detach|logs|inspect> NAME (or koto console NAME).
 func consoleCmd(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto console <attach|detach|logs|inspect> NAME")
+		return errs.Fail(errs.ExitUsage, cli.UsageConsole)
 	}
 	if len(rest) == 1 {
 		return vm.AttachCmd(rest)
@@ -33,7 +34,7 @@ func consoleCmd(rest []string) error {
 		return vm.LogsCmd(args)
 	case "inspect":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto console inspect NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageConsoleInspect)
 		}
 		v, err := vm.Load(args[0])
 		if err != nil {
@@ -43,7 +44,7 @@ func consoleCmd(rest []string) error {
 		return nil
 	case "detach":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto console detach NAME")
+			return errs.Fail(errs.ExitUsage, cli.UsageConsoleDetach)
 		}
 		if _, err := vm.Load(args[0]); err != nil {
 			return err
@@ -67,29 +68,48 @@ func supervisorCmd(rest []string) error {
 }
 
 // checkpointGroup implements koto checkpoint create|restore|ls as aliases of snapshot commands.
+// Flags pass through to the snapshot command unchanged, so every
+// snapshot create/restore/ls flag works on the checkpoint spelling:
+//
+//	koto checkpoint create VM [--label L] [--diff] [--sync-files]
+//	koto checkpoint restore ID [restore flags]
+//	koto checkpoint restore VM --label L [restore flags]
+//	koto checkpoint ls [VM] [list flags]
 func checkpointGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto checkpoint <create|restore|ls>")
+		return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
 	}
-	verb := rest[0]
-	if verb == "ls" {
-		return snapshot.Group([]string{"ls"}, snapshotHooks())
-	}
-	if len(rest) < 2 {
-		return errs.Fail(errs.ExitUsage, "usage: koto checkpoint %s VM|ID", verb)
-	}
+	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "ls", "list":
+		return snapshot.Group(append([]string{"ls"}, args...), snapshotHooks())
 	case "create":
-		return snapshot.Group([]string{"create", rest[1]}, snapshotHooks())
+		if len(args) < 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
+		}
+		return snapshot.Group(append([]string{"create"}, args...), snapshotHooks())
 	case "restore":
-		for _, v := range vm.List() {
-			if util.FileExists(filepath.Join(vm.Dir(v.Name), "snapshots", rest[1], "snapshot.json")) {
-				return snapshot.Group([]string{"restore", v.Name, "--label", rest[1]}, snapshotHooks())
+		if len(args) < 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
+		}
+		// VM --label L form (or VM/LABEL): pass through as-is.
+		for _, a := range args {
+			if a == "--label" || a == "--name" || strings.HasPrefix(a, "--label=") || strings.HasPrefix(a, "--name=") {
+				return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
 			}
 		}
-		return errs.NotFound("checkpoint", rest[1])
+		if vmName, label, ok := strings.Cut(args[0], "/"); ok && vmName != "" && label != "" {
+			return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
+		}
+		// Bare checkpoint ID: find its VM, forward the remaining flags.
+		for _, v := range vm.List() {
+			if util.FileExists(filepath.Join(vm.Dir(v.Name), "snapshots", args[0], "snapshot.json")) {
+				return snapshot.Group(append([]string{"restore", v.Name, "--label", args[0]}, args[1:]...), snapshotHooks())
+			}
+		}
+		return errs.NotFound("checkpoint", args[0])
 	}
-	return errs.Fail(errs.ExitUsage, "usage: koto checkpoint <create|restore|ls>")
+	return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
 }
 
 // firecrackerGroup implements koto firecracker <version|info|start|stop|describe-snapshot|seccomp>.
@@ -120,26 +140,34 @@ func firecrackerGroup(rest []string) error {
 		return nil
 	case "start":
 		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto firecracker start VM")
+			return errs.Fail(errs.ExitUsage, supervisor.UsageFirecrackerStart)
 		}
-		return supervisor.CmdStart(args)
+		return supervisor.CmdFirecrackerStart(args)
 	case "stop":
 		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto firecracker stop VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageFirecrackerStop)
 		}
 		return supervisor.CmdStop(args)
 	case "describe-snapshot":
 		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto firecracker describe-snapshot FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageFirecrackerDescribeSnapshot)
 		}
 		if !util.FileExists(args[0]) {
 			return errs.NotFound("snapshot file", args[0])
 		}
-		util.Outf("%s", args[0])
+		bin, err := exec.LookPath("firecracker")
+		if err != nil {
+			return errs.Fail(errs.ExitHost, "firecracker binary not found on PATH (needed for --describe-snapshot); install Firecracker v"+fc.TargetVersion)
+		}
+		cmd := exec.Command(bin, "--describe-snapshot", args[0])
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return errs.Fail(errs.ExitFailed, "firecracker --describe-snapshot %s: %v", args[0], err)
+		}
 		return nil
 	case "seccomp":
 		if len(args) != 2 || args[0] != "inspect" {
-			return errs.Fail(errs.ExitUsage, "usage: koto firecracker seccomp inspect VM")
+			return errs.Fail(errs.ExitUsage, cli.UsageFirecrackerSeccompInspect)
 		}
 		v, err := vm.Load(args[1])
 		if err != nil {
@@ -163,7 +191,7 @@ func firecrackerGroup(rest []string) error {
 // cpuTemplateGroup implements koto cpu-template list|show|init|validate|helper.
 func cpuTemplateGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto cpu-template <list|show|init|validate|helper>")
+		return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplate)
 	}
 	descs := map[string]string{
 		"None": "Host CPU pass-through (no Firecracker masking)",
@@ -182,7 +210,7 @@ func cpuTemplateGroup(rest []string) error {
 		return nil
 	case "show":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template show <NAME|FILE>")
+			return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplateShow)
 		}
 		if desc, ok := descs[rest[1]]; ok {
 			util.Outf("%s: %s (Firecracker built-in machine-config cpu_template)", rest[1], desc)
@@ -201,14 +229,14 @@ func cpuTemplateGroup(rest []string) error {
 		} else if len(rest) == 2 {
 			outPath = rest[1]
 		} else if len(rest) != 1 {
-			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template init [-o FILE]")
+			return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplateInit)
 		}
 		sample := fc.CpuConfig{
 			KvmCapabilities: []string{},
-			CpuidModifiers:  []any{},
-			MsrModifiers:    []any{},
-			RegModifiers:    []any{},
-			VcpuFeatures:    []any{},
+			CpuidModifiers:  []fc.CpuidLeafModifier{},
+			MsrModifiers:    []fc.MsrModifier{},
+			RegModifiers:    []fc.ArmRegisterModifier{},
+			VcpuFeatures:    []fc.VcpuFeatures{},
 		}
 		if err := util.WriteJSON(outPath, &sample); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
@@ -217,22 +245,51 @@ func cpuTemplateGroup(rest []string) error {
 		return nil
 	case "validate":
 		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto cpu-template validate FILE")
+			return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplateValidate)
 		}
 		data, err := os.ReadFile(rest[1])
 		if err != nil {
 			return errs.NotFound("CPU template", rest[1])
 		}
 		var cfg fc.CpuConfig
-		if err := json.Unmarshal(data, &cfg); err != nil {
+		dec := json.NewDecoder(strings.NewReader(string(data)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid CPU template json: %v", err)
+		}
+		for _, m := range cfg.CpuidModifiers {
+			for _, r := range m.Modifiers {
+				switch r.Register {
+				case "eax", "ebx", "ecx", "edx":
+				default:
+					return errs.Fail(errs.ExitUsage, "invalid cpuid register %q (eax|ebx|ecx|edx)", r.Register)
+				}
+				if err := validBitmap(r.Bitmap, 32); err != nil {
+					return err
+				}
+			}
+		}
+		for _, m := range cfg.MsrModifiers {
+			if err := validBitmap(m.Bitmap, 64); err != nil {
+				return err
+			}
+		}
+		for _, m := range cfg.RegModifiers {
+			if err := validBitmap(m.Bitmap, 128); err != nil {
+				return err
+			}
+		}
+		for _, f := range cfg.VcpuFeatures {
+			if err := validBitmap(f.Bitmap, 32); err != nil {
+				return err
+			}
 		}
 		util.Outf("valid")
 		return nil
 	case "helper":
 		p, err := exec.LookPath("cpu-template-helper")
 		if err != nil {
-			return errs.Fail(errs.ExitHost, "cpu-template-helper not found")
+			return errs.Fail(errs.ExitHost, "cpu-template-helper not found on PATH; it ships with the Firecracker v"+fc.TargetVersion+" release (install it next to firecracker/jailer)")
 		}
 		cmd := exec.Command(p, rest[1:]...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -244,37 +301,73 @@ func cpuTemplateGroup(rest []string) error {
 // metricsGroup implements koto metrics host|node|firecracker.
 func metricsGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto metrics <host|node|firecracker>")
+		return errs.Fail(errs.ExitUsage, cli.UsageMetrics)
 	}
 	switch rest[0] {
 	case "host":
-		return host.InfoCmd([]string{"--json"})
+		return host.MetricsHostCmd(rest[1:])
 	case "node":
-		if len(rest) != 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto metrics node NAME")
-		}
-		util.Outf("node=%s cpu=%d memory=%s", rest[1], runtime.NumCPU(), util.HumanSize(int64(host.HostMemTotal())))
-		return nil
+		// NAME optional; the old required-NAME form keeps working.
+		return host.MetricsNodeCmd(rest[1:])
 	case "firecracker":
-		if len(rest) < 2 {
-			return errs.Fail(errs.ExitUsage, "usage: koto metrics firecracker VM")
-		}
-		v, err := vm.Load(rest[1])
-		if err != nil {
-			return err
-		}
-		client := fc.NewClient(vm.APIPath(v.Name))
-		for _, arg := range rest[2:] {
-			if arg == "--flush" {
-				return client.Do("PUT", "/actions", map[string]any{"action_type": "FlushMetrics"})
+		// Firecracker has no GET /metrics; koto configures a per-VM
+		// metrics file (PUT /metrics) and reads the latest record.
+		// --flush writes a fresh record first.
+		var name string
+		flush, asJSON, raw := false, false, false
+		for _, arg := range rest[1:] {
+			switch arg {
+			case "--flush":
+				flush = true
+			case "--json":
+				asJSON = true
+			case "--raw":
+				raw = true
+			default:
+				if name != "" || len(arg) > 0 && arg[0] == '-' {
+					return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
+				}
+				name = arg
 			}
 		}
-		data, err := client.Get("/metrics")
+		if name == "" {
+			return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
+		}
+		line, err := vm.FirecrackerMetrics(name, flush)
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(data))
+		if raw {
+			util.Outf("%s", line)
+			return nil
+		}
+		if asJSON {
+			out, err := vm.MetricsJSON(line)
+			if err != nil {
+				return err
+			}
+			util.Outf("%s", out)
+			return nil
+		}
+		out, err := vm.FormatMetricsHuman(name, line)
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", out)
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "unknown metrics command %q", rest[0])
+}
+
+// validBitmap checks a cpu-config bitmap string: "0b" + up to n chars of 0/1/x.
+func validBitmap(b string, n int) error {
+	if !strings.HasPrefix(b, "0b") || len(b) <= 2 || len(b)-2 > n {
+		return errs.Fail(errs.ExitUsage, "invalid bitmap %q (want 0b + up to %d chars of 0/1/x)", b, n)
+	}
+	for _, c := range b[2:] {
+		if c != '0' && c != '1' && c != 'x' && c != '_' {
+			return errs.Fail(errs.ExitUsage, "invalid bitmap %q (chars must be 0/1/x)", b)
+		}
+	}
+	return nil
 }
