@@ -101,7 +101,9 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
             <div>
               <h3>Check your host</h3>
               <div class="term">
-                <pre><span class="p">$</span> sudo koto doctor</pre>
+                <pre><span class="p">$</span> git clone https://github.com/coffeeinit/koto.git &amp;&amp; cd koto
+<span class="p">$</span> sudo ./install.sh --yes
+<span class="d">checks KVM/tools, installs Firecracker 1.19.0 + vmlinux (sha256-verified), /var/lib/koto, runs doctor</span></pre>
               </div>
             </div>
           </div>

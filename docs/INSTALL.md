@@ -23,6 +23,29 @@ Run `koto doctor` after installing; it exits 4 and lists what is missing.
 
 ## Install
 
+### One script (recommended)
+
+```bash
+git clone https://github.com/coffeeinit/koto.git && cd koto
+sudo ./install.sh            # checks KVM/tools, asks before apt/dnf/pacman installs
+sudo ./install.sh --yes      # unattended
+./install.sh --dry-run       # print every action, change nothing
+sudo ./install.sh --uninstall          # remove binaries, keep /var/lib/koto
+sudo ./install.sh --uninstall --purge  # also delete state
+```
+
+`install.sh` is idempotent: checks OS/arch, `/dev/kvm` + vmx/svm flags,
+required tools (`ip nft mkfs.ext4 mksquashfs git curl`, installs missing
+via apt/dnf/pacman after confirmation), downloads **Firecracker+jailer
+v1.19.0** from the official GitHub release and verifies the pinned
+sha256, installs koto to `/usr/local/bin`, creates `/var/lib/koto`
+(0700 layout), downloads the official AWS Firecracker CI **vmlinux
+6.1.155** (pinned sha256 per arch, one shared file in
+`/var/lib/koto/kernels/`, registered as default kernel), then runs
+`koto doctor`. A hash mismatch aborts before installing anything from
+that download. The same vmlinux is shared by every VM — it is a common
+guest kernel, not per-image; images differ in rootfs, not kernel.
+
 ### From a release tarball
 
 Release workflow (`.github/workflows/release.yml`, on `v*` tags) builds
@@ -64,8 +87,7 @@ sudo koto upgrade --from ./koto  # install a newer local binary (version-checked
 
 `--prefix DIR` changes the install directory (default `/usr/local/bin`);
 `koto install --skip-doctor` skips the host checks. Beta limits, by
-design: install does **not** download Firecracker or a guest kernel
-(doctor lists what is missing), and plain `koto upgrade` exits 2 —
+design: `koto install` itself does not download Firecracker/kernel — `install.sh` does that, and plain `koto upgrade` exits 2 —
 there is no signed release channel configured yet, so koto will not
 fetch binaries; download a release tarball and use `--from`.
 
