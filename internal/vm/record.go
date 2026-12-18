@@ -37,6 +37,7 @@ type VMMount struct {
 	DmbSizeMiB  int             `json:"DmbSizeMiB,omitempty"`
 	PartUUID    string          `json:"PartUUID,omitempty"`
 	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
+	IsRoot      bool            `json:"IsRoot,omitempty"`
 }
 
 // TmpfsMount is a memory-backed folder inside the guest.

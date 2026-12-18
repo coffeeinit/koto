@@ -166,6 +166,9 @@ func VMGroup(rest []string, c Cmds) error {
 	case "machine-config":
 		return MachineConfigCmd(args)
 	case "config":
+		if len(args) == 1 {
+			return ConfigCmd([]string{"show", args[0]}) // spec §6: vm config NAME
+		}
 		return ConfigCmd(args)
 	case "api":
 		return APICmd(args)
@@ -614,18 +617,29 @@ func DriveCmd(rest []string) error {
 		fs.Str("partuuid", &partUUID)
 		fs.Int("num-queues", &numQueues)
 		fs.Int("blk-size", &blkSize)
-		fs.Int("dmb-size-mib", &dmb)
-		fs.Bool("ro,read-only", &ro)
+		fs.Int("dmb-size-mib,dmb-size", &dmb)
+		fs.Bool("ro,read-only,readonly", &ro)
+		var isRoot bool
+		fs.Bool("root", &isRoot)
 		fs.Bool("discard", &discard)
 		args, err := fs.Parse(rest[2:], "usage: koto vm drive attach VM --id ID --path FILE [flags]")
 		if err != nil {
 			return err
 		}
+		if len(args) == 2 && id == "" && pathOnHost == "" {
+			id, pathOnHost = args[0], args[1] // spec §8 positional form
+			args = nil
+		}
 		if len(args) != 0 || id == "" || pathOnHost == "" {
-			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM --id ID --path FILE")
+			return errs.Fail(errs.ExitUsage, "usage: koto vm drive attach VM <DRIVE-ID PATH|--id ID --path FILE> [flags]")
+		}
+		for _, m := range v.Mounts {
+			if m.DriveID == id {
+				return errs.Fail(errs.ExitFailed, "drive %s already attached to vm %s", id, v.Name)
+			}
 		}
 		v.Mounts = append(v.Mounts, VMMount{
-			DriveID: id, PathOnHost: pathOnHost, Dest: dest, RO: ro,
+			DriveID: id, PathOnHost: pathOnHost, Dest: dest, RO: ro, IsRoot: isRoot,
 			IOEngine: ioEngine, CacheType: cacheType, NumQueues: numQueues,
 			BlkSize: blkSize, Discard: discard, ImageFormat: imgFmt, DmbSizeMiB: dmb, PartUUID: partUUID,
 		})
@@ -634,7 +648,7 @@ func DriveCmd(rest []string) error {
 		}
 		if v.State == "running" || v.State == "paused" {
 			return fc.NewClient(APIPath(v.Name)).PutDrive(fc.Drive{
-				DriveID: id, PathOnHost: pathOnHost, IsReadOnly: ro,
+				DriveID: id, PathOnHost: pathOnHost, IsRoot: isRoot, IsReadOnly: ro,
 				PartUUID: partUUID, IOEngine: ioEngine, CacheType: cacheType,
 				NumQueues: numQueues, BlkSize: blkSize, Discard: discard,
 				ImageFormat: imgFmt, DmbSizeMiB: dmb,
@@ -708,6 +722,21 @@ func DriveCmd(rest []string) error {
 		}
 		return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: rest[2], PathOnHost: pathOnHost})
 	case "rate-limit":
+		if len(rest) == 4 && rest[1] == "rm" {
+			return DriveCmd([]string{"rate-limit-rm", rest[2], rest[3]})
+		}
+		if len(rest) == 3 && rest[1] != "set" && rest[1] != "rm" {
+			v, err := Load(rest[1])
+			if err != nil {
+				return err
+			}
+			for _, m := range v.Mounts {
+				if rest[2] == m.DriveID || rest[2] == m.Volume {
+					return cli.InspectObjects([]any{m.RateLimiter}, "")
+				}
+			}
+			return errs.NotFound("drive", rest[2])
+		}
 		if len(rest) < 4 || rest[1] != "set" {
 			return errs.Fail(errs.ExitUsage, "usage: koto vm drive rate-limit set VM DRIVE-ID --bw-bytes SIZE")
 		}
@@ -754,6 +783,18 @@ func DriveCmd(rest []string) error {
 		}
 		v, err := Load(rest[1])
 		if err != nil {
+			return err
+		}
+		found := false
+		for i := range v.Mounts {
+			isThis := rest[2] == v.Mounts[i].DriveID || rest[2] == v.Mounts[i].Volume
+			v.Mounts[i].IsRoot = isThis
+			found = found || isThis
+		}
+		if !found {
+			return errs.NotFound("drive", rest[2])
+		}
+		if err := saveOrFail(v); err != nil {
 			return err
 		}
 		util.Outf("%s root=%s", v.Name, rest[2])
@@ -807,13 +848,23 @@ func DriveCmd(rest []string) error {
 		case "partuuid":
 			v.Mounts[idx].PartUUID = val
 		case "readonly":
-			v.Mounts[idx].RO = val == "" || val == "true" || val == "on" || val == "--on"
+			v.Mounts[idx].RO = !(val == "false" || val == "off" || val == "--off")
 		case "cache":
+			if strings.HasPrefix(val, "--type=") {
+				val = strings.TrimPrefix(val, "--type=")
+			} else if val == "--type" && len(sub) >= 4 {
+				val = sub[3]
+			}
 			if val != "Unsafe" && val != "Writeback" {
 				return errs.Fail(errs.ExitUsage, "invalid cache type %q (Unsafe|Writeback)", val)
 			}
 			v.Mounts[idx].CacheType = val
 		case "io-engine":
+			if strings.HasPrefix(val, "--engine=") {
+				val = strings.TrimPrefix(val, "--engine=")
+			} else if val == "--engine" && len(sub) >= 4 {
+				val = sub[3]
+			}
 			if val != "Sync" && val != "Async" {
 				return errs.Fail(errs.ExitUsage, "invalid io-engine %q (Sync|Async)", val)
 			}

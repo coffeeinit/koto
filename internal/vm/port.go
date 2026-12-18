@@ -9,7 +9,7 @@ import (
 // PortGroup implements koto port ls|publish|inspect|update|rm.
 func PortGroup(rest []string) error {
 	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "usage: koto port <ls|publish|inspect|update|rm>")
+		rest = []string{"ls"} // spec §22: bare `koto port` is `koto port ls`
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {

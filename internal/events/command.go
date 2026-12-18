@@ -24,11 +24,23 @@ func CommandAt(path string, rest []string) error {
 	if err != nil {
 		return err
 	}
-	if len(args) > 0 {
-		return errs.Fail(errs.ExitUsage, "events takes no arguments")
+	objectFilter := ""
+	if len(args) == 1 {
+		objectFilter = args[0] // spec §6: vm events NAME
+	} else if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, "usage: koto events [NAME]")
 	}
 	data, _ := os.ReadFile(path)
 	rows := parseRows(data)
+	if objectFilter != "" {
+		kept := rows[:0]
+		for _, r := range rows {
+			if cli.RowString(r, "Object") == objectFilter {
+				kept = append(kept, r)
+			}
+		}
+		rows = kept
+	}
 	if !follow {
 		cols := []cli.Column{{Key: "Time", Header: "TIME"}, {Key: "Type", Header: "TYPE"}, {Key: "Object", Header: "OBJECT"}, {Key: "Action", Header: "ACTION"}, {Key: "Message", Header: "MESSAGE"}}
 		return cli.RenderRows(rows, cols, lf, "Object")
