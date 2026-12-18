@@ -2,9 +2,12 @@ package vm
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"time"
 
@@ -132,6 +135,98 @@ func FirecrackerMetrics(name string, flush bool) (string, error) {
 	return LatestMetrics(name)
 }
 
+// ParseMetricsRecord decodes one Firecracker metrics record preserving
+// numbers exactly (json.Number) so no counter is rounded or hidden.
+func ParseMetricsRecord(line string) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader([]byte(line)))
+	dec.UseNumber()
+	var rec map[string]any
+	if err := dec.Decode(&rec); err != nil {
+		return nil, errs.Fail(errs.ExitFailed, "parse metrics record: %v", err)
+	}
+	return rec, nil
+}
+
+// FlattenMetrics returns every leaf field of a metrics record as
+// dotted keys (api_server.process_startup_time_us, block.read_bytes,
+// net_eth0.rx_bytes, vsock.tx_bytes, vcpu.exit_io_in, ...). It is
+// generic on purpose: Firecracker emits ~20 sections (api_server,
+// balloon, block[_<drive>], deprecated_api, entropy, get/patch/put
+// api_requests, i8042, latencies_us, logger, mmds, net[_<iface>],
+// rtc, seccomp, signals, uart, vcpu, vhost_user_*, vmm, vsock) with
+// hundreds of counters, and per-device sections are dynamic. A typed
+// subset would silently hide fields (the machine-config show bug), so
+// unknown/future fields pass through untouched.
+func FlattenMetrics(rec map[string]any) map[string]any {
+	out := map[string]any{}
+	var walk func(prefix string, v any)
+	walk = func(prefix string, v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			if len(t) == 0 {
+				out[prefix] = t
+				return
+			}
+			for k, val := range t {
+				key := k
+				if prefix != "" {
+					key = prefix + "." + k
+				}
+				walk(key, val)
+			}
+		default:
+			out[prefix] = v
+		}
+	}
+	walk("", rec)
+	return out
+}
+
+// FormatMetricsHuman renders every field of a metrics record grouped
+// by section, sorted, one "section.field  value" per line. Nothing is
+// filtered: zero counters are shown too.
+func FormatMetricsHuman(name, line string) (string, error) {
+	rec, err := ParseMetricsRecord(line)
+	if err != nil {
+		return "", err
+	}
+	flat := FlattenMetrics(rec)
+	keys := make([]string, 0, len(flat))
+	for k := range flat {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	fmt.Fprintf(&b, "vm %s firecracker metrics (%d fields)\n", name, len(keys))
+	section := ""
+	for _, k := range keys {
+		sec, field, _ := strings.Cut(k, ".")
+		if field == "" {
+			sec, field = "(record)", k
+		}
+		if sec != section {
+			section = sec
+			fmt.Fprintf(&b, "\n[%s]\n", sec)
+		}
+		fmt.Fprintf(&b, "  %-48s %v\n", field, flat[k])
+	}
+	return strings.TrimRight(b.String(), "\n"), nil
+}
+
+// MetricsJSON pretty-prints the full record with numeric values kept
+// numeric (never quoted, never rounded).
+func MetricsJSON(line string) (string, error) {
+	rec, err := ParseMetricsRecord(line)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // metricsConfigCmd implements koto vm metrics set|show VM [flags]:
 // the PUT /metrics fields (metrics_path, emit_id, properties) persisted
 // on the record, applied live when running, re-applied at boot.
@@ -225,12 +320,12 @@ func MetricsCmd(rest []string, export bool) error {
 		return metricsConfigCmd(rest)
 	}
 	var output string
-	var watch, asJSON bool
-	_ = asJSON
+	var watch, asJSON, raw bool
 	var interval int
 	fs := cli.NewFlags()
 	fs.Bool("watch", &watch)
 	fs.Bool("json", &asJSON)
+	fs.Bool("raw", &raw)
 	fs.Int("interval", &interval)
 	fs.Str("o,output", &output)
 	args, err := fs.Parse(rest, cli.UsageVmMetrics)
@@ -264,15 +359,23 @@ func MetricsCmd(rest []string, export bool) error {
 		util.Outf("%s", output)
 		return nil
 	}
-	if asJSON {
-		var v any
-		if err := json.Unmarshal([]byte(line), &v); err == nil {
-			b, _ := json.MarshalIndent(v, "", "  ")
-			util.Outf("%s", string(b))
-			return nil
-		}
+	if raw {
+		util.Outf("%s", line)
+		return nil
 	}
-	util.Outf("%s", line)
+	if asJSON {
+		out, err := MetricsJSON(line)
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", out)
+		return nil
+	}
+	out, err := FormatMetricsHuman(name, line)
+	if err != nil {
+		return err
+	}
+	util.Outf("%s", out)
 	return nil
 }
 

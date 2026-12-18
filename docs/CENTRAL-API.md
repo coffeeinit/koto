@@ -15,7 +15,7 @@ duplicates. Exit codes: 0 ok, 1 failed, 2 usage, 3 not found,
 | VM list | `koto ps -a --json` | Name, Image, State, IP, Ports; inspect for CPUs/MemoryMiB numbers |
 | VM detail | `koto inspect NAME` | CPUs (int), MemoryMiB (int MiB), Mounts, Tmpfs, WritableOverlay |
 | Metrics chart | `koto stats --json NAME` | cpu_percent (float %), mem_used_bytes, mem_total_bytes, disk_read_bytes, disk_write_bytes, net_rx_bytes, net_tx_bytes (int bytes, cumulative) |
-| Firecracker metrics | `koto vm metrics NAME --json` | latest metrics.json record (Firecracker counters, numbers) |
+| Firecracker metrics | `koto vm metrics NAME --json` | full latest metrics.json record, every section/field numeric (api_server, balloon, block[_drive], net[_iface], vsock, vcpu, uart, entropy, latencies_us, get/patch/put api_requests, …); human form groups all fields, `--raw` one-line record. `koto stats --json` embeds the same record flattened under `firecracker` plus all guest fields numeric |
 | Logs | `koto logs --tail N NAME` / `-f` stream | plain text lines; `--grep/--since/--source/--export` |
 | Machine config | `koto vm machine-config show NAME --json` | vcpu_count, mem_size_mib (int), smt (bool), cpu_template, mem_backend |
 | Full VM config | `koto vm config full NAME` | live GET /vm/config JSON |

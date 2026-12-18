@@ -172,6 +172,7 @@ if [ -e /dev/kvm ]; then
   run vm-machine-config ok "$KOTO" vm machine-config show "$VM"
   run vm-metrics ok "$KOTO" vm metrics "$VM"
   run metrics-json ok "$KOTO" vm metrics "$VM" --json
+  run metrics-all-fields ok sh -c '"$1" vm metrics "$2" > /tmp/koto-metrics-human.txt && grep -q "\[api_server\]" /tmp/koto-metrics-human.txt && grep -q "\[block" /tmp/koto-metrics-human.txt && grep -q "\[net" /tmp/koto-metrics-human.txt && grep -q "\[vsock\]" /tmp/koto-metrics-human.txt && grep -q "\[vcpu\]" /tmp/koto-metrics-human.txt && "$1" stats "$2" --json | grep -q firecracker' _ "$KOTO" "$VM"
   run snapshot-create ok --timeout 300 "$KOTO" snapshot create "$VM" --label "snap-$SUFFIX"
   run snapshot-ls ok "$KOTO" snapshot ls
   run vm-stop ok --timeout 120 "$KOTO" stop "$VM"

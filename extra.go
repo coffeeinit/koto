@@ -281,11 +281,15 @@ func metricsGroup(rest []string) error {
 		// metrics file (PUT /metrics) and reads the latest record.
 		// --flush writes a fresh record first.
 		var name string
-		flush := false
+		flush, asJSON, raw := false, false, false
 		for _, arg := range rest[1:] {
 			switch arg {
 			case "--flush":
 				flush = true
+			case "--json":
+				asJSON = true
+			case "--raw":
+				raw = true
 			default:
 				if name != "" || len(arg) > 0 && arg[0] == '-' {
 					return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
@@ -300,7 +304,23 @@ func metricsGroup(rest []string) error {
 		if err != nil {
 			return err
 		}
-		util.Outf("%s", line)
+		if raw {
+			util.Outf("%s", line)
+			return nil
+		}
+		if asJSON {
+			out, err := vm.MetricsJSON(line)
+			if err != nil {
+				return err
+			}
+			util.Outf("%s", out)
+			return nil
+		}
+		out, err := vm.FormatMetricsHuman(name, line)
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", out)
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, "unknown metrics command %q", rest[0])
