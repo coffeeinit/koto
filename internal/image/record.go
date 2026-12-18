@@ -92,8 +92,21 @@ func ResolveImage(s string) (*Image, error) {
 	return nil, errs.NotFound("image", ref.String())
 }
 
-// SaveImage writes image.json into the image folder.
+// SaveImage writes image.json into the image folder. Before that it
+// collapses a duplicate rootfs: when another image already stores the
+// same digest, this image's rootfs becomes a hardlink to that single
+// physical file and the duplicate bytes are dropped.
 func SaveImage(img *Image) error {
+	if img.Digest != "" && util.FileExists(img.Rootfs()) {
+		for _, other := range ListImages() {
+			if other.Digest == img.Digest && other.Dir() != img.Dir() && util.FileExists(other.Rootfs()) {
+				if !util.SameFile(other.Rootfs(), img.Rootfs()) {
+					_ = util.LinkOrClone(other.Rootfs(), img.Rootfs(), 0o600)
+				}
+				break
+			}
+		}
+	}
 	return util.WriteJSON(filepath.Join(img.Dir(), "image.json"), img)
 }
 
@@ -113,4 +126,29 @@ func ListImages() []*Image {
 	})
 	sort.Slice(out, func(a, b int) bool { return out[a].Ref().String() < out[b].Ref().String() })
 	return out
+}
+
+// StoreRootfs puts src as img's single rootfs file. If an identical
+// rootfs (same digest) is already stored for another image, the new
+// image hardlinks to that one physical file instead of duplicating
+// it; otherwise it reflink/sparse-clones. Layers are never stored
+// per-VM: VMs reference the image rootfs read-only.
+func StoreRootfs(src string, img *Image) error {
+	if img.Digest != "" {
+		for _, other := range ListImages() {
+			if other.Digest == img.Digest && other.Dir() != img.Dir() && util.FileExists(other.Rootfs()) {
+				return util.LinkOrClone(other.Rootfs(), img.Rootfs(), 0o600)
+			}
+		}
+	}
+	return util.CloneFile(src, img.Rootfs(), 0o600)
+}
+
+// SharedBytes returns rootfs bytes shared with another image name
+// (hardlinked: charged once on disk, however many tags point at it).
+func (i *Image) SharedBytes() int64 {
+	if util.LinkCount(i.Rootfs()) > 1 {
+		return util.AllocatedBytes(i.Rootfs())
+	}
+	return 0
 }

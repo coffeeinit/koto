@@ -214,6 +214,9 @@ func LoginCmd(rest []string) error {
 
 // LogoutCmd implements koto logout [REGISTRY]. With no name it clears every saved token.
 func LogoutCmd(rest []string) error {
+	if len(rest) > 1 || (len(rest) == 1 && len(rest[0]) > 0 && rest[0][0] == '-') {
+		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["logout"])
+	}
 	tokens := state.LoadTokens()
 	if len(rest) == 0 {
 		if len(tokens) == 0 {

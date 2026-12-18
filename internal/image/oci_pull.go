@@ -101,15 +101,56 @@ func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error 
 	}
 
 	rootfs := filepath.Join(bundleDir, "rootfs")
+	var deduped int64
+	cached := 0
 	for idx, layer := range m.Layers {
-		rep.step("layer", idx+1, len(m.Layers),
-			fmt.Sprintf("  layer %d/%d  %s (%s)", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size)))
 		blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, layer.Digest)
-		if err := downloadAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs); err != nil {
+		wasCached, err := fetchAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs)
+		if err != nil {
 			return err
 		}
+		note := ""
+		if wasCached {
+			cached++
+			deduped += layer.Size
+			note = " (cached, deduped)"
+		}
+		rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+			Digest: layer.Digest, Size: layer.Size, DedupedBytes: deduped, CachedLayers: cached,
+			Message: fmt.Sprintf("  layer %d/%d  %s (%s)%s", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size), note)})
+	}
+	if deduped > 0 {
+		rep.emit(progressEvent{Stage: "dedup", Status: "completed", DedupedBytes: deduped, CachedLayers: cached,
+			Message: fmt.Sprintf("dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
 	}
 	return nil
+}
+
+// blobCachePath is the content-addressed layer store:
+// $KOTO_HOME/blobs/sha256/<hex> — one physical file per layer digest,
+// shared by every image that uses the layer.
+func blobCachePath(digest string) string {
+	hexPart := strings.TrimPrefix(digest, "sha256:")
+	return state.StatePath("blobs", "sha256", hexPart)
+}
+
+// cachedBlob returns the cache path when the blob is present and its
+// digest verifies; a corrupt/partial entry is removed (resumable
+// pull: partial downloads never poison the cache).
+func cachedBlob(digest string) (string, bool) {
+	if digest == "" {
+		return "", false
+	}
+	path := blobCachePath(digest)
+	actual, err := util.SHA256File(path)
+	if err != nil {
+		return "", false
+	}
+	if actual != digest {
+		_ = os.Remove(path)
+		return "", false
+	}
+	return path, true
 }
 
 func pickPlatformManifest(list []ociDescriptor) string {
@@ -377,9 +418,20 @@ func verifyDigest(data []byte, expected string) error {
 }
 
 func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) error {
+	_, err := fetchAndExtractLayer(hc, blobURL, expectedDigest, credHost, bearer, rootfs)
+	return err
+}
+
+// fetchAndExtractLayer extracts a layer, downloading it into the
+// content-addressed blob cache only when absent. Returns cached=true
+// when no network download happened.
+func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) (bool, error) {
+	if path, ok := cachedBlob(expectedDigest); ok {
+		return true, extractBlobFile(path, rootfs)
+	}
 	req, err := http.NewRequest("GET", blobURL, nil)
 	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+		return false, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -388,7 +440,7 @@ func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost,
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return errs.Fail(errs.ExitHost, "download layer: %v", err)
+		return false, errs.Fail(errs.ExitHost, "download layer: %v", err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		authHdr := resp.Header.Get("WWW-Authenticate")
@@ -396,56 +448,84 @@ func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost,
 		if strings.HasPrefix(strings.ToLower(authHdr), "bearer ") {
 			newTok, terr := fetchBearerToken(hc, authHdr, credHost)
 			if terr != nil {
-				return terr
+				return false, terr
 			}
 			req2, _ := http.NewRequest("GET", blobURL, nil)
 			req2.Header.Set("Authorization", "Bearer "+newTok)
 			resp, err = hc.Do(req2)
 			if err != nil {
-				return errs.Fail(errs.ExitHost, "download layer: %v", err)
+				return false, errs.Fail(errs.ExitHost, "download layer: %v", err)
 			}
 		} else {
-			return errs.Fail(errs.ExitFailed, "download layer HTTP 401 (run koto registry login %s)", credHost)
+			return false, errs.Fail(errs.ExitFailed, "download layer HTTP 401 (run koto registry login %s)", credHost)
 		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return errs.Fail(errs.ExitFailed, "download layer HTTP %d", resp.StatusCode)
+		return false, errs.Fail(errs.ExitFailed, "download layer HTTP %d", resp.StatusCode)
 	}
-	tmpBlob, err := os.CreateTemp("", "koto-layer-*.tar")
+	cachePath := blobCachePath(expectedDigest)
+	if expectedDigest == "" {
+		cachePath = filepath.Join(os.TempDir(), "koto-layer-uncached")
+	}
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+		return false, errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	tmpBlob, err := os.CreateTemp(filepath.Dir(cachePath), ".partial-*")
 	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
+		return false, errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	defer os.Remove(tmpBlob.Name())
+	defer os.Remove(tmpBlob.Name()) // partial download cleanup
 	hasher := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(tmpBlob, hasher), resp.Body); err != nil {
 		tmpBlob.Close()
-		return errs.Fail(errs.ExitFailed, "stream layer: %v", err)
+		return false, errs.Fail(errs.ExitFailed, "stream layer: %v", err)
 	}
 	if expectedDigest != "" {
 		actual := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
 		if actual != expectedDigest {
 			tmpBlob.Close()
-			return errs.Fail(errs.ExitFailed, "layer digest mismatch: want %s, got %s", expectedDigest, actual)
+			return false, errs.Fail(errs.ExitFailed, "layer digest mismatch: want %s, got %s", expectedDigest, actual)
 		}
 	}
-	_, _ = tmpBlob.Seek(0, io.SeekStart)
-	var rdr io.Reader = tmpBlob
+	tmpName := tmpBlob.Name()
+	tmpBlob.Close()
+	if expectedDigest != "" {
+		// Publish into the shared cache atomically; if another pull
+		// raced us, keep the existing single copy.
+		if _, err := os.Stat(cachePath); err == nil {
+			_ = os.Remove(tmpName)
+		} else if err := os.Rename(tmpName, cachePath); err != nil {
+			return false, errs.Fail(errs.ExitFailed, "cache layer: %v", err)
+		} else {
+			_ = os.Chmod(cachePath, 0o600)
+		}
+		return false, extractBlobFile(cachePath, rootfs)
+	}
+	defer os.Remove(tmpName)
+	return false, extractBlobFile(tmpName, rootfs)
+}
+
+// extractBlobFile extracts a (possibly gzipped) layer tar from disk.
+func extractBlobFile(path, rootfs string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	defer f.Close()
+	var rdr io.Reader = f
 	magic := make([]byte, 2)
-	n, _ := tmpBlob.Read(magic)
-	_, _ = tmpBlob.Seek(0, io.SeekStart)
+	n, _ := f.Read(magic)
+	_, _ = f.Seek(0, io.SeekStart)
 	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, gerr := gzip.NewReader(tmpBlob)
+		gz, gerr := gzip.NewReader(f)
 		if gerr != nil {
-			tmpBlob.Close()
 			return errs.Fail(errs.ExitFailed, "gzip layer: %v", gerr)
 		}
 		defer gz.Close()
 		rdr = gz
 	}
-	err = extractOCITar(rdr, rootfs)
-	tmpBlob.Close()
-	return err
+	return extractOCITar(rdr, rootfs)
 }
 
 func extractOCITar(r io.Reader, rootfs string) error {

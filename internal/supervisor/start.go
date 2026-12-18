@@ -4,6 +4,7 @@
 package supervisor
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -553,6 +554,10 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 		return hostPath
 	}
+	var memBackend *fc.MemBackend
+	if v.MemBackendType != "" {
+		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
+	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
 		VcpuCount:        v.CPUs,
 		MemSizeMiB:       v.MemoryMiB,
@@ -561,6 +566,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		HugePages:        v.HugePages,
 		TrackDirtyPages:  v.TrackDirtyPages,
 		PCIeHotplugPorts: v.PCIeHotplugPorts,
+		MemBackend:       memBackend,
 	}); err != nil {
 		return err
 	}
@@ -570,10 +576,11 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.Enclave != nil && v.Enclave.Enabled {
-		if err := client.PutEnclave(fc.Enclave{
-			Enabled: v.Enclave.Enabled,
-			Config:  v.Enclave.Config,
-		}); err != nil {
+		var enc fc.EnclaveConfig
+		if raw, merr := json.Marshal(v.Enclave.Config); merr == nil {
+			_ = json.Unmarshal(raw, &enc)
+		}
+		if err := client.PutEnclave(enc); err != nil {
 			return err
 		}
 	}
@@ -620,15 +627,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	for _, dev := range v.Passthrough {
-		if err := client.PutDevicePassthrough(fc.DevicePassthrough{
-			ID:         dev.ID,
-			Type:       dev.Type,
-			HostDevice: dev.HostDevice,
-			PCIAddress: dev.PCIAddress,
-			IOMMUGroup: dev.IOMMUGroup,
-			MSIVectors: dev.MSIVectors,
-			BarSizeMiB: dev.BarSizeMiB,
-		}); err != nil {
+		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: dev.ID, SBDF: dev.PCIAddress}); err != nil {
 			return err
 		}
 	}

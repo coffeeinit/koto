@@ -3,11 +3,26 @@ package fc
 import "net/url"
 
 // Enclave maps Firecracker /enclave (v1.19.0).
-type Enclave struct {
-	Enabled bool           `json:"enabled"`
-	Config  map[string]any `json:"config,omitempty"`
-	Vsock   map[string]any `json:"vsock,omitempty"`
+// EnclaveConfig maps swagger EnclaveConfig (PUT/GET /enclave).
+type EnclaveConfig struct {
+	CPUIDs        []int             `json:"cpu_ids,omitempty"`
+	DebugMode     bool              `json:"debug_mode,omitempty"`
+	DirectMode    bool              `json:"direct_mode,omitempty"`
+	CPUOvercommit bool              `json:"cpu_overcommit,omitempty"`
+	CPUAccounting bool              `json:"cpu_accounting,omitempty"`
+	HotplugMode   string            `json:"hotplug_mode,omitempty"`
+	NumaNodes     []EnclaveNumaNode `json:"numa_nodes,omitempty"`
 }
+
+// EnclaveNumaNode maps swagger EnclaveNumaNode.
+type EnclaveNumaNode struct {
+	ParentNuma int `json:"parent_numa"`
+	VcpuCount  int `json:"vcpu_count"`
+	MemSizeMiB int `json:"mem_size_mib"`
+}
+
+// Enclave is kept as an alias for the swagger type.
+type Enclave = EnclaveConfig
 
 func (c *Client) GetEnclave() (*Enclave, error) {
 	var out Enclave
@@ -53,15 +68,10 @@ func (c *Client) DeletePmem(id string, force bool) error {
 }
 
 // DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0).
+// DevicePassthrough maps swagger DevicePassthrough: id + sbdf only.
 type DevicePassthrough struct {
-	ID         string         `json:"id"`
-	Type       string         `json:"type,omitempty"`
-	HostDevice string         `json:"host_device,omitempty"`
-	PCIAddress string         `json:"pci_address,omitempty"`
-	IOMMUGroup string         `json:"iommu_group,omitempty"`
-	MSIVectors int            `json:"msi_vectors,omitempty"`
-	BarSizeMiB int            `json:"bar_size_mib,omitempty"`
-	Config     map[string]any `json:"config,omitempty"`
+	ID   string `json:"id"`
+	SBDF string `json:"sbdf"`
 }
 
 func (c *Client) PutDevicePassthrough(dev DevicePassthrough) error {

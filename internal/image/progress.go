@@ -23,16 +23,18 @@ type progressReporter struct {
 }
 
 type progressEvent struct {
-	Event   string `json:"event"`
-	Stage   string `json:"stage"`
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
-	Image   string `json:"image,omitempty"`
-	Step    int    `json:"step,omitempty"`
-	Total   int    `json:"total,omitempty"`
-	Digest  string `json:"digest,omitempty"`
-	Size    int64  `json:"size,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Event        string `json:"event"`
+	Stage        string `json:"stage"`
+	Status       string `json:"status"`
+	Message      string `json:"message,omitempty"`
+	Image        string `json:"image,omitempty"`
+	Step         int    `json:"step,omitempty"`
+	Total        int    `json:"total,omitempty"`
+	Digest       string `json:"digest,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	DedupedBytes int64  `json:"deduped_bytes,omitempty"`
+	CachedLayers int    `json:"cached_layers,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 func newProgressReporter(event string, jsonProgress bool) *progressReporter {

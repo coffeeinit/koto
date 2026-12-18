@@ -73,16 +73,41 @@ func DoctorCmd(rest []string) error {
 			record("warn", label, detail)
 		}
 	}
-	kvm := false
-	if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err == nil {
+	// KVM: device present, read/write for us, CPU virt flags advertised.
+	if _, err := os.Stat("/dev/kvm"); err != nil {
+		check(false, "/dev/kvm exists", " — not found: enable VT-x/AMD-V in BIOS and load kvm_intel/kvm_amd (modprobe kvm_intel)")
+	} else if f, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0); err != nil {
+		check(false, "/dev/kvm read/write", " — "+err.Error()+": run as root or add your user to the kvm group (usermod -aG kvm $USER, then re-login)")
+	} else {
 		f.Close()
-		kvm = true
+		check(true, "/dev/kvm read/write", "")
 	}
-	check(kvm, "/dev/kvm accessible", "")
+	if cpuinfo, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		virt := cpuVirtFlag(string(cpuinfo))
+		warn(virt != "", "CPU virtualisation flags (vmx/svm)", " "+virt)
+	}
+	// State under /var: exists (or creatable) with private perms.
+	if info, err := os.Stat(homeDir()); err == nil {
+		warn(info.IsDir() && info.Mode().Perm() == 0o700, "state dir "+homeDir(), " mode "+info.Mode().String()+" (want drwx------; fix: sudo koto install)")
+	} else {
+		warn(false, "state dir "+homeDir(), " — missing; create it with: sudo koto install")
+	}
 	fcVer := fc.Version()
-	check(fcVer != "", "firecracker", " "+fcVer)
-	_, jailerErr := exec.LookPath("jailer")
-	warn(jailerErr == nil, "jailer (chroot + seccomp + cgroups sandbox)", "")
+	if fcVer == "" {
+		check(false, "firecracker "+fc.TargetVersion, " — not on PATH: install Firecracker v"+fc.TargetVersion+" (docs/INSTALL.md)")
+	} else if !versionMatches(fcVer, fc.TargetVersion) {
+		check(false, "firecracker "+fc.TargetVersion, " — found "+fcVer+": koto v1 targets Firecracker v"+fc.TargetVersion+" exactly; replace the binary (docs/INSTALL.md)")
+	} else {
+		check(true, "firecracker "+fc.TargetVersion, " "+fcVer)
+	}
+	jailerPath, jailerErr := exec.LookPath("jailer")
+	if jailerErr != nil {
+		warn(false, "jailer (chroot + seccomp + cgroups sandbox)", " — not on PATH: install jailer from the Firecracker v"+fc.TargetVersion+" release")
+	} else if out, err := exec.Command(jailerPath, "--version").CombinedOutput(); err == nil && !versionMatches(string(out), fc.TargetVersion) {
+		warn(false, "jailer version", " — found "+strings.TrimSpace(strings.Split(string(out), "\n")[0])+", want v"+fc.TargetVersion+" to match firecracker")
+	} else {
+		warn(true, "jailer (chroot + seccomp + cgroups sandbox)", " "+jailerPath)
+	}
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
 	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
 		_, err := exec.LookPath(t)
@@ -116,4 +141,27 @@ func DoctorCmd(rest []string) error {
 		return errs.Fail(errs.ExitHost, "host check failed")
 	}
 	return nil
+}
+
+// cpuVirtFlag returns "vmx" or "svm" when /proc/cpuinfo advertises
+// hardware virtualisation, else "" (also on non-x86, where the flag
+// names differ; doctor treats that as a warning, not a failure).
+func cpuVirtFlag(cpuinfo string) string {
+	for _, line := range strings.Split(cpuinfo, "\n") {
+		if !strings.HasPrefix(line, "flags") {
+			continue
+		}
+		for _, f := range strings.Fields(line) {
+			if f == "vmx" || f == "svm" {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// versionMatches reports whether a --version line carries the target
+// version (e.g. "Firecracker v1.19.0" matches "1.19.0").
+func versionMatches(line, target string) bool {
+	return strings.Contains(line, "v"+target) || strings.Contains(line, " "+target)
 }

@@ -221,7 +221,7 @@ The companion `koto-registry` (see [`../koto-registry/`](../koto-registry/) and 
 
 | Variable | Purpose |
 | :-- | :-- |
-| `KOTO_HOME` | Root state directory (default `~/.koto`) |
+| `KOTO_HOME` | Root state directory (default `/var/lib/koto`) |
 | `KOTO_KERNEL` | Default `vmlinux` kernel binary path |
 | `KOTO_REGISTRY` | Default OCI registry host |
 | `KOTO_TOKEN` | Registry bearer/basic token override |

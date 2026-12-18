@@ -70,7 +70,7 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 		t.Fatalf("PutMachineConfig: %v", err)
 	}
 
-	if err := c.PutEnclave(Enclave{Enabled: true}); err != nil {
+	if err := c.PutEnclave(Enclave{DebugMode: true}); err != nil {
 		t.Fatalf("PutEnclave: %v", err)
 	}
 
@@ -81,12 +81,7 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 		t.Fatalf("DeletePmem: %v", err)
 	}
 
-	if err := c.PutDevicePassthrough(DevicePassthrough{
-		ID:         "gpu0",
-		Type:       "vfio-pci",
-		PCIAddress: "0000:03:00.0",
-		MSIVectors: 4,
-	}); err != nil {
+	if err := c.PutDevicePassthrough(DevicePassthrough{ID: "gpu0", SBDF: "0000:03:00.0"}); err != nil {
 		t.Fatalf("PutDevicePassthrough: %v", err)
 	}
 
@@ -120,7 +115,7 @@ func TestClientFirecracker119Endpoints(t *testing.T) {
 	if seen[0].Body["pcie_hotplug_ports"] != float64(4) {
 		t.Fatalf("expected pcie_hotplug_ports=4, got %v", seen[0].Body["pcie_hotplug_ports"])
 	}
-	if seen[1].Path != "/enclave" || seen[1].Body["enabled"] != true {
+	if seen[1].Path != "/enclave" || seen[1].Body["debug_mode"] != true {
 		t.Fatalf("unexpected enclave request: %+v", seen[1])
 	}
 	if seen[3].Method != "DELETE" || seen[3].Path != "/pmem/pmem0?force=true" {

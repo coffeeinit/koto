@@ -397,7 +397,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	if err := util.CopyFile(outRootfs, img.Rootfs(), 0o600); err != nil {
+	if err := StoreRootfs(outRootfs, img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if err := SaveImage(img); err != nil {

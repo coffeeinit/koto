@@ -19,9 +19,48 @@ type BalloonStatsUpdate struct {
 	StatsPollingIntervalS int `json:"stats_polling_interval_s"`
 }
 
-// BalloonHintingStart maps POST /balloon/hinting/start.
+// BalloonHintingStart maps PATCH /balloon/hinting/start (swagger BalloonStartCmd).
 type BalloonHintingStart struct {
-	AcknowledgeCount int `json:"acknowledge_count,omitempty"`
+	AcknowledgeOnStop bool `json:"acknowledge_on_stop,omitempty"`
+}
+
+// BalloonStats maps GET /balloon/statistics.
+type BalloonStats struct {
+	TargetPages        int64 `json:"target_pages"`
+	ActualPages        int64 `json:"actual_pages"`
+	TargetMiB          int64 `json:"target_mib"`
+	ActualMiB          int64 `json:"actual_mib"`
+	SwapIn             int64 `json:"swap_in,omitempty"`
+	SwapOut            int64 `json:"swap_out,omitempty"`
+	MajorFaults        int64 `json:"major_faults,omitempty"`
+	MinorFaults        int64 `json:"minor_faults,omitempty"`
+	FreeMemory         int64 `json:"free_memory,omitempty"`
+	TotalMemory        int64 `json:"total_memory,omitempty"`
+	AvailableMemory    int64 `json:"available_memory,omitempty"`
+	DiskCaches         int64 `json:"disk_caches,omitempty"`
+	HugetlbAllocations int64 `json:"hugetlb_allocations,omitempty"`
+	HugetlbFailures    int64 `json:"hugetlb_failures,omitempty"`
+	OOMKill            int64 `json:"oom_kill,omitempty"`
+	AllocStall         int64 `json:"alloc_stall,omitempty"`
+	AsyncScan          int64 `json:"async_scan,omitempty"`
+	DirectScan         int64 `json:"direct_scan,omitempty"`
+	AsyncReclaim       int64 `json:"async_reclaim,omitempty"`
+	DirectReclaim      int64 `json:"direct_reclaim,omitempty"`
+}
+
+// BalloonHintingStatus maps GET /balloon/hinting/status.
+type BalloonHintingStatus struct {
+	HostCmd  string `json:"host_cmd"`
+	GuestCmd string `json:"guest_cmd"`
+}
+
+// MemoryHotplugStatus maps GET /hotplug/memory.
+type MemoryHotplugStatus struct {
+	TotalSizeMiB     int `json:"total_size_mib"`
+	SlotSizeMiB      int `json:"slot_size_mib"`
+	BlockSizeMiB     int `json:"block_size_mib"`
+	PluggedSizeMiB   int `json:"plugged_size_mib"`
+	RequestedSizeMiB int `json:"requested_size_mib"`
 }
 
 // HotplugMemory maps PUT /hotplug/memory (v1.19.0).
@@ -58,16 +97,18 @@ type MmdsConfig struct {
 
 // Logger maps PUT /logger.
 type Logger struct {
-	LogPath       string   `json:"log_path"`
-	Level         string   `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
-	ShowLevel     bool     `json:"show_level,omitempty"`
-	ShowLogOrigin bool     `json:"show_log_origin,omitempty"`
-	Options       []string `json:"options,omitempty"`
+	LogPath       string `json:"log_path"`
+	Level         string `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
+	ShowLevel     bool   `json:"show_level,omitempty"`
+	ShowLogOrigin bool   `json:"show_log_origin,omitempty"`
+	Module        string `json:"module,omitempty"`
 }
 
 // Metrics maps PUT /metrics.
 type Metrics struct {
-	MetricsPath string `json:"metrics_path"`
+	MetricsPath string            `json:"metrics_path"`
+	EmitID      bool              `json:"emit_id,omitempty"`
+	Properties  map[string]string `json:"properties,omitempty"`
 }
 
 func (c *Client) GetBalloon() ([]byte, error)        { return c.Get("/balloon") }
@@ -80,12 +121,12 @@ func (c *Client) PatchBalloonStats(s BalloonStatsUpdate) error {
 func (c *Client) GetBalloonHintingStatus() ([]byte, error) { return c.Get("/balloon/hinting/status") }
 func (c *Client) StartBalloonHinting(s *BalloonHintingStart) error {
 	if s == nil {
-		return c.Do("POST", "/balloon/hinting/start", map[string]any{})
+		return c.Do("PATCH", "/balloon/hinting/start", map[string]any{})
 	}
-	return c.Do("POST", "/balloon/hinting/start", s)
+	return c.Do("PATCH", "/balloon/hinting/start", s)
 }
 func (c *Client) StopBalloonHinting() error {
-	return c.Do("POST", "/balloon/hinting/stop", map[string]any{})
+	return c.Do("PATCH", "/balloon/hinting/stop", map[string]any{})
 }
 
 func (c *Client) GetHotplugMemory() ([]byte, error)      { return c.Get("/hotplug/memory") }

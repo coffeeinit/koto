@@ -254,7 +254,9 @@ func pruneImages(args []string, deps Deps) error {
 	for _, img := range ListImages() {
 		if !used[img.Ref().String()] && !used[img.Name+":"+img.Tag] {
 			unused = append(unused, img)
-			reclaimed += img.Size
+			if util.LinkCount(img.Rootfs()) <= 1 {
+				reclaimed += util.AllocatedBytes(img.Rootfs())
+			}
 		}
 	}
 	if len(unused) == 0 {
@@ -294,7 +296,12 @@ func TagCmd(rest []string) error {
 	dst := &Image{}
 	*dst = *src
 	dst.Name, dst.Registry, dst.Tag = dstRef.Repo, dstRef.Registry, dstRef.Tag
-	if err := util.CopyTree(src.Dir(), dst.Dir()); err != nil {
+	// A tag is a new name for the same image: hardlink the one
+	// physical rootfs file, copy no bytes.
+	if err := os.MkdirAll(dst.Dir(), 0o700); err != nil {
+		return errs.Fail(errs.ExitFailed, "tag: %v", err)
+	}
+	if err := util.LinkOrClone(src.Rootfs(), dst.Rootfs(), 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "tag: %v", err)
 	}
 	if err := SaveImage(dst); err != nil {

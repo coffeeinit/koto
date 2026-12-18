@@ -206,10 +206,10 @@ func cpuTemplateGroup(rest []string) error {
 		}
 		sample := fc.CpuConfig{
 			KvmCapabilities: []string{},
-			CpuidModifiers:  []any{},
-			MsrModifiers:    []any{},
-			RegModifiers:    []any{},
-			VcpuFeatures:    []any{},
+			CpuidModifiers:  []fc.CpuidLeafModifier{},
+			MsrModifiers:    []fc.MsrModifier{},
+			RegModifiers:    []fc.ArmRegisterModifier{},
+			VcpuFeatures:    []fc.VcpuFeatures{},
 		}
 		if err := util.WriteJSON(outPath, &sample); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)

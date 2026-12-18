@@ -152,7 +152,13 @@ func MachineConfigCmd(rest []string) error {
 	}
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
-	case "show":
+	case "show", "get":
+		// --json accepted; output is JSON either way (Firecracker shape).
+		for _, a := range rest[2:] {
+			if a != "--json" && a != "-o" && a != "json" {
+				return errs.Fail(errs.ExitUsage, cli.UsageVmMachineConfig, verb)
+			}
+		}
 		if v.State == "running" || v.State == "paused" {
 			data, err := client.Get("/machine-config")
 			if err != nil {
@@ -169,11 +175,12 @@ func MachineConfigCmd(rest []string) error {
 			HugePages:        v.HugePages,
 			TrackDirtyPages:  v.TrackDirtyPages,
 			PCIeHotplugPorts: v.PCIeHotplugPorts,
+			MemBackend:       memBackendOf(v),
 		}}, "")
 	case "set":
 		var cpus, memMiB, pciePorts int
 		var smt, trackDirty bool
-		var cpuTemplate, hugePages, memStr string
+		var cpuTemplate, hugePages, memStr, memBackend string
 		pciePorts = -1
 		fs := cli.NewFlags()
 		fs.Int("vcpus", &cpus)
@@ -184,6 +191,7 @@ func MachineConfigCmd(rest []string) error {
 		fs.Str("huge-pages,hugepages", &hugePages)
 		fs.Bool("track-dirty-pages", &trackDirty)
 		fs.Int("pcie-hotplug-ports", &pciePorts)
+		fs.Str("mem-backend", &memBackend)
 		args, err := fs.Parse(rest[2:], cli.UsageVmMachineConfigSet)
 		if err != nil {
 			return err
@@ -235,6 +243,14 @@ func MachineConfigCmd(rest []string) error {
 			v.PCIeHotplugPorts = pciePorts
 			patch.PCIeHotplugPorts = &pciePorts
 		}
+		if memBackend != "" {
+			typ, path, ok := strings.Cut(memBackend, ":")
+			if !ok || (typ != "File" && typ != "SharedMemfd") || path == "" {
+				return errs.Fail(errs.ExitUsage, "invalid --mem-backend %q (want File:/path or SharedMemfd:/path)", memBackend)
+			}
+			v.MemBackendType, v.MemBackendPath = typ, path
+			patch.MemBackend = &fc.MemBackend{BackendType: typ, BackendPath: path}
+		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -266,6 +282,13 @@ func MachineConfigCmd(rest []string) error {
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown vm machine-config command %q", verb)
 	}
+}
+
+func memBackendOf(v *KotoVM) *fc.MemBackend {
+	if v.MemBackendType == "" {
+		return nil
+	}
+	return &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
 }
 
 // CPUConfigCmd implements koto vm cpu-config show|set (Firecracker v1.19.0).
@@ -366,15 +389,15 @@ func BalloonCmd(rest []string) error {
 			fmt.Print(string(data))
 			return nil
 		case "start":
-			var ack int
+			var ack bool
 			fs := cli.NewFlags()
-			fs.Int("ack-count", &ack)
+			fs.Bool("acknowledge-on-stop,ack-count", &ack)
 			if _, err := fs.Parse(rest[3:], cli.UsageVmBalloonHintingStart); err != nil {
 				return err
 			}
 			var req *fc.BalloonHintingStart
-			if ack > 0 {
-				req = &fc.BalloonHintingStart{AcknowledgeCount: ack}
+			if ack {
+				req = &fc.BalloonHintingStart{AcknowledgeOnStop: true}
 			}
 			if v.Balloon != nil {
 				v.Balloon.FreePageHinting = true
@@ -714,7 +737,7 @@ func EnclaveCmd(rest []string) error {
 		if len(args) != 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmEnclaveSet)
 		}
-		var cfg map[string]any
+		var cfg fc.EnclaveConfig
 		if file != "" {
 			data, err := os.ReadFile(file)
 			if err != nil {
@@ -725,12 +748,15 @@ func EnclaveCmd(rest []string) error {
 			}
 			enabled = true
 		}
-		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfg}
+		raw, _ := json.Marshal(cfg)
+		var cfgMap map[string]any
+		_ = json.Unmarshal(raw, &cfgMap)
+		v.Enclave = &EnclaveConfig{Enabled: enabled, Config: cfgMap}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
 		if v.State == "running" || v.State == "paused" {
-			return client.PutEnclave(fc.Enclave{Enabled: enabled, Config: cfg})
+			return client.PutEnclave(cfg)
 		}
 		util.Outf("%s", v.Name)
 		return nil
@@ -911,10 +937,7 @@ func DevicePassthroughCmd(rest []string) error {
 			return err
 		}
 		if v.State == "running" || v.State == "paused" {
-			return client.PutDevicePassthrough(fc.DevicePassthrough{
-				ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
-				IOMMUGroup: iommuGroup, MSIVectors: msi, BarSizeMiB: barMiB,
-			})
+			return client.PutDevicePassthrough(fc.DevicePassthrough{ID: id, SBDF: pciAddr})
 		}
 		util.Outf("%s", id)
 		return nil
@@ -1281,6 +1304,16 @@ func ConfigCmd(rest []string) error {
 		return err
 	}
 	switch verb {
+	case "full":
+		// GET /vm/config: the live FullVmConfiguration from Firecracker.
+		if v.State != "running" && v.State != "paused" {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s; full config needs a running VM (use vm config show for the stored record)", v.Name, v.State)
+		}
+		cfg, err := fc.NewClient(APIPath(v.Name)).GetVmConfig()
+		if err != nil {
+			return err
+		}
+		return cli.InspectObjects([]any{cfg}, "")
 	case "show":
 		data, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {

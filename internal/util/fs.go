@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // ReadJSON reads a file and decodes it into v.
@@ -40,23 +41,11 @@ func FileExists(p string) bool {
 	return err == nil
 }
 
-// CopyFile copies one file and sets the given mode.
+// CopyFile copies one file and sets the given mode. It reflinks or
+// sparse-copies (see CloneFile) and unlinks dst first, so copying over
+// a hardlinked artifact never truncates the shared physical file.
 func CopyFile(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	_, err = io.Copy(out, in)
-	return err
+	return CloneFile(src, dst, mode)
 }
 
 // CopyTree copies every regular file under src into dst.
@@ -84,16 +73,30 @@ func CopyTree(src, dst string) error {
 	})
 }
 
-// DirSize returns the total size of the regular files under path.
+// DirSize returns allocated bytes under path, counting each physical
+// file (inode) once: hardlinked kernels/images shared by many names
+// are one file on disk and are charged once.
 func DirSize(path string) int64 {
 	var total int64
-	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+	seen := map[[2]uint64]bool{}
+	_ = filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
+		info, err := d.Info()
+		if err != nil {
+			return nil
 		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			key := [2]uint64{uint64(st.Dev), st.Ino}
+			if seen[key] {
+				return nil
+			}
+			seen[key] = true
+			total += st.Blocks * 512
+			return nil
+		}
+		total += info.Size()
 		return nil
 	})
 	return total

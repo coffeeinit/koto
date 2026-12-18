@@ -28,6 +28,6 @@ jobs:
       - name: Cross-compile static linux/amd64 and linux/arm64
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/koto-${arch}" .
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -o "/tmp/koto-init-${arch}" ./guest
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-${arch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-init-${arch}" ./guest
           done

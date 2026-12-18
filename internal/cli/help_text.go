@@ -15,7 +15,7 @@ const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0 microVM
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
 Host & Declarative
-  init, install, uninstall, upgrade, version, doctor, login, logout
+  init, install, uninstall, upgrade, version, doctor, node, login, logout
   apply, diff, delete, get
   completion bash|zsh|fish
   system info|status|start|stop|restart|logs|prune|df
@@ -300,6 +300,7 @@ compose.yml or koto-compose.yml in the current directory.
 `,
 	"info":     "usage: koto info [--json]\n",
 	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
+	"node":     "usage: koto node [detail|ls] [--json] [-o json]\n\nLocal node detail (v1 single host): hostname, CPU/memory/disk, KVM, Firecracker version, VM counts, networks, storage. Cluster registration is v1.1; role is standalone.\n",
 	"version":  "usage: koto version [--json]\n",
 	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",
 	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",

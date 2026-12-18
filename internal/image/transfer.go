@@ -217,7 +217,7 @@ func imageFromBundleWithOpts(ref ImageRef, bundle, comp string) (*Image, error) 
 		if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
 			return nil, errs.Fail(errs.ExitFailed, "%v", err)
 		}
-		if err := util.CopyFile(kotoRootfs, img.Rootfs(), 0o600); err != nil {
+		if err := StoreRootfs(kotoRootfs, img); err != nil {
 			return nil, errs.Fail(errs.ExitFailed, "%v", err)
 		}
 		return img, nil

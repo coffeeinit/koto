@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bufio"
+	"encoding/json"
 	"os"
 	"os/signal"
 	"strings"
@@ -137,10 +138,12 @@ func FirecrackerMetrics(name string, flush bool) (string, error) {
 // flushing first when the VM is running.
 func MetricsCmd(rest []string, export bool) error {
 	var output string
-	var watch bool
+	var watch, asJSON bool
+	_ = asJSON
 	var interval int
 	fs := cli.NewFlags()
 	fs.Bool("watch", &watch)
+	fs.Bool("json", &asJSON)
 	fs.Int("interval", &interval)
 	fs.Str("o,output", &output)
 	args, err := fs.Parse(rest, cli.UsageVmMetrics)
@@ -173,6 +176,14 @@ func MetricsCmd(rest []string, export bool) error {
 		}
 		util.Outf("%s", output)
 		return nil
+	}
+	if asJSON {
+		var v any
+		if err := json.Unmarshal([]byte(line), &v); err == nil {
+			b, _ := json.MarshalIndent(v, "", "  ")
+			util.Outf("%s", string(b))
+			return nil
+		}
 	}
 	util.Outf("%s", line)
 	return nil

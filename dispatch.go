@@ -33,6 +33,17 @@ func dispatch(argv []string) error {
 		return nil
 	}
 	cmd, rest := argv[0], argv[1:]
+	// Every command answers --help/-h the Docker way: print its help
+	// from the central help file and exit 0, whatever the handler does.
+	if len(rest) > 0 && (rest[0] == "--help" || rest[0] == "-h") {
+		if u, ok := cli.UsageByCmd[cmd]; ok {
+			fmt.Print(u)
+			if len(u) == 0 || u[len(u)-1] != '\n' {
+				fmt.Println()
+			}
+			return nil
+		}
+	}
 	c := vmCmds()
 	switch cmd {
 	// help and version
@@ -44,6 +55,8 @@ func dispatch(argv []string) error {
 		return host.InfoCmd(rest)
 	case "doctor":
 		return host.DoctorCmd(rest)
+	case "node":
+		return host.NodeCmd(rest)
 	case "host":
 		if len(rest) > 0 && rest[0] == "top" {
 			return guestagent.CmdTop(rest[1:])

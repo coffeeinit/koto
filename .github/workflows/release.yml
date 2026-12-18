@@ -36,8 +36,8 @@ jobs:
           LDFLAGS="-s -w -X main.Version=${VERSION} -X main.BuildTime=${BUILD_TIME}"
 
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "${LDFLAGS}" -o "dist/koto-linux-${arch}" .
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -ldflags "-s -w" -o "dist/koto-init-linux-${arch}" ./guest
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${LDFLAGS}" -o "dist/koto-linux-${arch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "dist/koto-init-linux-${arch}" ./guest
 
             mkdir -p "dist/pkg-${arch}"
             cp "dist/koto-linux-${arch}" "dist/pkg-${arch}/koto"

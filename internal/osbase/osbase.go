@@ -87,7 +87,7 @@ func pull(name string) error {
 	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	if err := util.CopyFile(squash, img.Rootfs(), 0o600); err != nil {
+	if err := image.StoreRootfs(squash, img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	if err := image.SaveImage(img); err != nil {

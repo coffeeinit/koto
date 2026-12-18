@@ -168,12 +168,27 @@ func install(name, file, version string) error {
 	if !util.FileExists(file) {
 		return errs.NotFound("kernel file", file)
 	}
-	dst := filepath.Join(dirOf(name), "vmlinux")
-	if err := util.CopyFile(file, dst, 0o600); err != nil {
+	// One physical vmlinux per digest: if the same kernel is already
+	// stored under another name, hardlink to it instead of copying.
+	// Every VM references the shared path; the jailer hardlinks it
+	// into the chroot, so N VMs still mean one kernel file on disk.
+	digest, err := util.SHA256File(file)
+	if err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	digest, err := util.SHA256File(dst)
-	if err != nil {
+	dst := filepath.Join(dirOf(name), "vmlinux")
+	src := file
+	for _, k := range List() {
+		if k.Digest == digest && k.Name != name && util.FileExists(k.Path) {
+			src = k.Path
+			break
+		}
+	}
+	if src == file {
+		if err := util.CloneFile(file, dst, 0o600); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+	} else if err := util.LinkOrClone(src, dst, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	k := &Kernel{Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}

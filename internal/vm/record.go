@@ -127,6 +127,8 @@ type KotoVM struct {
 	HugePages        string                `json:"HugePages,omitempty"`
 	TrackDirtyPages  bool                  `json:"TrackDirtyPages,omitempty"`
 	PCIeHotplugPorts int                   `json:"PCIeHotplugPorts,omitempty"`
+	MemBackendType   string                `json:"MemBackendType,omitempty"` // File|SharedMemfd
+	MemBackendPath   string                `json:"MemBackendPath,omitempty"`
 	Env              []string              `json:"Env,omitempty"`
 	Command          []string              `json:"Command,omitempty"`
 	Entrypoint       []string              `json:"Entrypoint,omitempty"`

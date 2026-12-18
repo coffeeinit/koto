@@ -76,10 +76,13 @@ func df(args []string) error {
 		return errs.Fail(errs.ExitUsage, "system df takes no arguments")
 	}
 	imgs := image.ListImages()
-	var imgSize int64
+	// Allocated, inode-deduped: hardlinked tags/kernels count once.
+	imgSize := util.DirSize(state.StatePath("images"))
+	var shared int64
 	for _, i := range imgs {
-		imgSize += i.Size
+		shared += i.SharedBytes()
 	}
+	kernelSize := util.DirSize(state.StatePath("kernels"))
 	vms := vm.List()
 	vmSize := util.DirSize(state.StatePath("vms"))
 	vols := volume.List()
@@ -89,9 +92,11 @@ func df(args []string) error {
 	}
 	rows := []map[string]any{
 		{"Type": "Images", "Count": len(imgs), "Size": util.HumanSize(imgSize)},
+		{"Type": "Kernels", "Count": kernelCount(), "Size": util.HumanSize(kernelSize)},
 		{"Type": "VMs", "Count": len(vms), "Size": util.HumanSize(vmSize)},
 		{"Type": "Volumes", "Count": len(vols), "Size": util.HumanSize(volSize)},
-		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + vmSize + volSize)},
+		{"Type": "Shared (deduped)", "Count": 0, "Size": util.HumanSize(shared)},
+		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + kernelSize + vmSize + volSize)},
 	}
 	cols := []cli.Column{{Key: "Type", Header: "TYPE"}, {Key: "Count", Header: "COUNT"}, {Key: "Size", Header: "SIZE"}}
 	return cli.RenderRows(rows, cols, lf, "Type")
@@ -124,7 +129,9 @@ func prune(args []string) error {
 	for _, img := range image.ListImages() {
 		if !used[img.Ref().String()] && !used[img.Name+":"+img.Tag] {
 			unused = append(unused, img)
-			reclaimed += img.Size
+			if util.LinkCount(img.Rootfs()) <= 1 {
+				reclaimed += util.AllocatedBytes(img.Rootfs())
+			}
 		}
 	}
 	for _, v := range exited {
@@ -189,4 +196,15 @@ func logs(args []string) error {
 		return errs.Fail(errs.ExitFailed, "read system logs: %v", err)
 	}
 	return nil
+}
+
+func kernelCount() int {
+	entries, _ := os.ReadDir(state.StatePath("kernels"))
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			n++
+		}
+	}
+	return n
 }

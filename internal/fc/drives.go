@@ -16,10 +16,12 @@ type RateLimiter struct {
 }
 
 // DriveTopology maps drive geometry/topology hints in Firecracker 1.19.0.
+// DriveTopology maps swagger BlockTopology.
 type DriveTopology struct {
-	LogicalBlockSize  int `json:"logical_block_size,omitempty"`
-	PhysicalBlockSize int `json:"physical_block_size,omitempty"`
-	OptIOSize         int `json:"opt_io_size,omitempty"`
+	PhysicalBlockExp int `json:"physical_block_exp,omitempty"`
+	AlignmentOffset  int `json:"alignment_offset,omitempty"`
+	MinIOSize        int `json:"min_io_size,omitempty"`
+	OptIOSize        int `json:"opt_io_size,omitempty"`
 }
 
 // Drive maps Firecracker PUT /drives/{drive_id} (v1.19.0).
@@ -37,6 +39,7 @@ type Drive struct {
 	ImageFormat string         `json:"image_format,omitempty"` // Raw|Vmdk
 	DmbSizeMiB  int            `json:"dmb_size_mib,omitempty"` // bounce-buffer MiB
 	Topology    *DriveTopology `json:"topology,omitempty"`
+	Socket      string         `json:"socket,omitempty"` // vhost-user-block socket path
 	RateLimiter *RateLimiter   `json:"rate_limiter,omitempty"`
 }
 
