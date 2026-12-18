@@ -323,6 +323,26 @@ func extractLayerFile(path, rootfs string) error {
 	return extractOCITar(r, rootfs)
 }
 
+// extractRootfsFile unpacks a rootfs file of the given format into destDir.
+func extractRootfsFile(path, format, destDir string) error {
+	_ = os.RemoveAll(destDir)
+	if format == "ext4" {
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			return errs.Fail(errs.ExitBuild, "%v", err)
+		}
+		if p, err := util.LookTool("debugfs"); err == nil {
+			if err := util.RunTool(p, "-R", "rdump / "+destDir, path); err == nil {
+				return nil
+			}
+		}
+		return errs.Fail(errs.ExitBuild, "unpack ext4 rootfs %s: debugfs (e2fsprogs) required to convert format; install e2fsprogs or pull without --format", path)
+	}
+	if _, err := util.LookTool("unsquashfs"); err != nil {
+		return err
+	}
+	return util.RunTool("unsquashfs", "-d", destDir, "-q", path)
+}
+
 // extractRootfsToDir unpacks an existing Koto image (squashfs or ext4) into destDir for layered builds.
 func extractRootfsToDir(img *Image, destDir string) error {
 	_ = os.RemoveAll(destDir)

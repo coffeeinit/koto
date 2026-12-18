@@ -1,0 +1,97 @@
+package image
+
+import (
+	"archive/tar"
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/coffeeinit/koto/internal/util"
+)
+
+func TestFormatFlagsAndNotice(t *testing.T) {
+	if f, err := resolveFormatFlags("", true, false); err != nil || f != "ext4" {
+		t.Fatalf("ext4 alias: %q %v", f, err)
+	}
+	if _, err := resolveFormatFlags("ext4", false, true); err == nil {
+		t.Fatal("conflicting format flags accepted")
+	}
+	if _, err := NormalizeFormat("btrfs"); err == nil {
+		t.Fatal("invalid format accepted")
+	}
+	n := FormatNotice("squashfs")
+	for _, want := range []string{"read-only", "/var/log", "--format ext4", "--writable-overlay"} {
+		if !strings.Contains(n, want) {
+			t.Fatalf("notice missing %q: %s", want, n)
+		}
+	}
+	ev := formatEvent("pull", "squashfs", "abc", 10, "done")
+	if !ev.ReadOnly || ev.Format != "squashfs" || len(ev.Writable) != 4 || ev.Warning == "" {
+		t.Fatalf("bad format event %+v", ev)
+	}
+	if ev := formatEvent("pull", "ext4", "abc", 10, "done"); ev.ReadOnly || ev.Warning != "" {
+		t.Fatalf("bad ext4 event %+v", ev)
+	}
+}
+
+func TestConversionSyntheticLayer(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	add := func(h *tar.Header, body []byte) {
+		h.Size = int64(len(body))
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(&tar.Header{Name: "etc/old.conf", Mode: 0o644, Typeflag: tar.TypeReg}, []byte("old"))
+	add(&tar.Header{Name: "etc/.wh.old.conf", Mode: 0o644, Typeflag: tar.TypeReg}, nil)
+	add(&tar.Header{Name: "bin/app", Mode: 0o4755, Typeflag: tar.TypeReg,
+		PAXRecords: map[string]string{"SCHILY.xattr.user.koto": "1"}}, []byte("x"))
+	add(&tar.Header{Name: "bin/app-link", Mode: 0o755, Typeflag: tar.TypeLink, Linkname: "bin/app"}, nil)
+	add(&tar.Header{Name: "bin/app-sym", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "/bin/app"}, nil)
+	add(&tar.Header{Name: "run/pipe", Mode: 0o644, Typeflag: tar.TypeFifo}, nil)
+	sparse := make([]byte, 256<<10)
+	sparse[0] = 'A'
+	add(&tar.Header{Name: "data/sparse.bin", Mode: 0o644, Typeflag: tar.TypeReg}, sparse)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := extractOCITar(&buf, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/old.conf")); !os.IsNotExist(err) {
+		t.Fatal("whiteout not applied")
+	}
+	a, _ := os.Stat(filepath.Join(root, "bin/app"))
+	b, _ := os.Stat(filepath.Join(root, "bin/app-link"))
+	if !os.SameFile(a, b) {
+		t.Fatal("hardlink not preserved")
+	}
+	if a.Mode()&os.ModeSetuid == 0 {
+		t.Fatalf("setuid mode lost: %v", a.Mode())
+	}
+	if target, _ := os.Readlink(filepath.Join(root, "bin/app-sym")); target != "/bin/app" {
+		t.Fatalf("symlink target %q", target)
+	}
+	if st, err := os.Stat(filepath.Join(root, "run/pipe")); err != nil || st.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("fifo missing: %v %v", st, err)
+	}
+	st, _ := os.Stat(filepath.Join(root, "data/sparse.bin"))
+	if st.Size() != int64(len(sparse)) {
+		t.Fatalf("sparse size %d", st.Size())
+	}
+	if alloc := allocatedBytes(t, filepath.Join(root, "data/sparse.bin")); alloc >= st.Size() {
+		t.Fatalf("sparse file allocated %d of %d", alloc, st.Size())
+	}
+}
+
+func allocatedBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	return util.AllocatedBytes(path)
+}

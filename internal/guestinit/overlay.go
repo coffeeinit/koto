@@ -8,13 +8,20 @@ import (
 
 // mountWritableRoot creates a writable OverlayFS root over the immutable
 // SquashFS image. Its upper layer is temporary and stored in /run.
-func mountWritableRoot() error {
-	const (
-		base  = "/run/koto-overlay"
-		lower = base + "/lower"
-		upper = base + "/upper"
-		work  = base + "/work"
-	)
+func mountWritableRoot(overlayDevice string) error {
+	base := "/run/koto-overlay"
+	if overlayDevice != "" {
+		base = "/run/koto-overlay-disk"
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			return fmt.Errorf("create overlay mountpoint: %w", err)
+		}
+		if err := syscall.Mount(overlayDevice, base, "ext4", 0, ""); err != nil {
+			return fmt.Errorf("mount writable overlay volume %s: %w", overlayDevice, err)
+		}
+	}
+	lower := "/run/koto-overlay/lower"
+	upper := base + "/upper"
+	work := base + "/work"
 
 	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("make root mounts private: %w", err)
@@ -30,6 +37,9 @@ func mountWritableRoot() error {
 		return fmt.Errorf("bind rootfs as overlay lower layer: %w", err)
 	}
 
+	if err := os.MkdirAll("/workspace", 0o755); err != nil {
+		return fmt.Errorf("create overlay mountpoint /workspace: %w", err)
+	}
 	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work)
 	if err := syscall.Mount("overlay", "/workspace", "overlay", 0, opts); err != nil {
 		return fmt.Errorf("mount writable overlay: %w", err)
@@ -48,7 +58,8 @@ func mountWritableRoot() error {
 	}
 
 	// Preserve the base mounts after the root switch.
-	for _, name := range []string{"proc", "sys", "dev", "tmp", "run"} {
+	for _, name := range []string{"proc", "sys", "dev", "tmp", "run", "var/log", "var/tmp"} {
+		_ = os.MkdirAll("/"+name, 0o755)
 		source := "/oldroot/" + name
 		target := "/" + name
 

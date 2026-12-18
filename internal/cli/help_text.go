@@ -97,6 +97,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   -p [HOST_IP:]HOST:GUEST     Publish a port (default: NO ports forwarded)
   -v SRC:DST[:ro]             Volume name or host folder (repeatable)
   --tmpfs PATH[:size=64m,mode=1777]   Memory-backed folder (repeatable)
+  --writable-overlay VOLUME   Persistent overlay upper on ext4 volume (squashfs root)
   --network NAME|none         Network (default "default", localhost isolated)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
@@ -160,14 +161,14 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
 	"inspect": "usage: koto inspect [--json|-o json] [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--fs squashfs|ext4] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
+	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
 Builds microVM images step-by-step (Step 1/N .. Step N/N) strictly from koto.yml
 YAML image recipes (no Dockerfile or external container daemon), pairs vmlinux kernels,
 preserves /init symlinks, installs /koto-init, and packs squashfs (zstd) or ext4.
 CONTEXT may be a local directory or a GitHub/Git URL (e.g. https://github.com/user/repo#main:subdir).
 `,
-	"convert": `usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]
+	"convert": `usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]
 
 Converts exclusive OCI images (oci-layout dir, oci-archive:, oci://) or Docker images
 (docker save tar, docker-archive:, docker://, registry refs) into native Koto microVM
@@ -199,7 +200,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
 	"tag":  "usage: koto tag SRC DST\n",
 	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
 	"push": "usage: koto push [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\n",
-	"pull": "usage: koto pull [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\n",
+	"pull": "usage: koto pull [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
 	"vm": `usage: koto vm <verb>
 
   export NAME -o FILE              Move a VM with its volumes as one file
@@ -348,9 +349,9 @@ const (
 	UsageConsole                     = "usage: koto console <attach|detach|logs|inspect> NAME"
 	UsageConsoleDetach               = "usage: koto console detach NAME"
 	UsageConsoleInspect              = "usage: koto console inspect NAME"
-	UsageConvert                     = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
-	UsageConvert5190                 = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]\n"
-	UsageConvert58A7                 = "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--fs squashfs|ext4] [--source-format auto|oci|docker]"
+	UsageConvert                     = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]"
+	UsageConvert5190                 = "usage: koto convert [SRC | -f koto.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]\n"
+	UsageConvert58A7                 = "usage: koto convert [SRC | -f koto.yml] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]"
 	UsageCp                          = "usage: koto cp SRC DST (guest side is NAME:/path)"
 	UsageCpuTemplate                 = "usage: koto cpu-template <list|show|init|validate|helper>"
 	UsageCpuTemplateInit             = "usage: koto cpu-template init [-o FILE]"

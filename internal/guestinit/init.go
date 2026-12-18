@@ -15,17 +15,24 @@ import (
 func RunInit() int {
 	mountBase()
 	makeDevLinks()
+	cfg := readConfig()
 
-	if err := mountWritableRoot(); err != nil {
-		guestLogf("fatal: writable root setup failed: %v", err)
-		fmt.Fprintf(os.Stderr, "koto-init: fatal: %v\n", err)
-		syscall.Sync()
-		powerOff()
-		return 125
+	if cfg.RootfsFormat != "ext4" {
+		if err := mountWritableRoot(cfg.WritableOverlayDevice); err != nil {
+			if cfg.WritableOverlayDevice != "" {
+				guestLogf("fatal: persistent writable overlay failed: %v", err)
+				fmt.Fprintf(os.Stderr, "koto-init: fatal: %v\n", err)
+				syscall.Sync()
+				powerOff()
+				return 125
+			}
+			// Overlay unavailable (kernel without overlayfs): tmpfs
+			// mounts below still give writable /tmp /run /var/log /var/tmp.
+			guestLogf("writable overlay unavailable (%v); continuing with tmpfs writable paths", err)
+		}
 	}
 
 	copyEtc()
-	cfg := readConfig()
 	applyHostname(cfg)
 	writeResolv(cfg)
 

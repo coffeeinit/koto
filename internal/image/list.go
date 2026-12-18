@@ -32,6 +32,9 @@ func ImagesCmd(rest []string) error {
 			"ImageID":    img.ID,
 			"Digest":     img.Digest,
 			"Size":       util.HumanSize(img.Size),
+			"size_bytes": img.Size,
+			"format":     img.RootfsFormat,
+			"read_only":  img.RootfsFormat != "ext4",
 			"Created":    util.Ago(img.Created),
 			"Labels":     img.Config.Labels,
 		})

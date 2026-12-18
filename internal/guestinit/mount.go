@@ -13,8 +13,15 @@ func mountBase() {
 	_ = syscall.Mount("proc", "/proc", "proc", 0, "")
 	_ = syscall.Mount("sysfs", "/sys", "sysfs", 0, "")
 	_ = syscall.Mount("devtmpfs", "/dev", "devtmpfs", 0, "")
-	_ = syscall.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755")
-	_ = syscall.Mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777")
+	_ = syscall.Mount("tmpfs", "/run", "tmpfs", 0, "mode=0755,size=67108864")
+	_ = syscall.Mount("tmpfs", "/tmp", "tmpfs", 0, "mode=1777,size=268435456")
+	for _, d := range []struct{ path, opts string }{
+		{"/var/log", "mode=0755,size=67108864"},
+		{"/var/tmp", "mode=1777,size=134217728"},
+	} {
+		_ = os.MkdirAll(d.path, 0o755)
+		_ = syscall.Mount("tmpfs", d.path, "tmpfs", 0, d.opts)
+	}
 }
 
 // copyEtc copies the image /etc to a writable tmpfs and binds it over /etc.

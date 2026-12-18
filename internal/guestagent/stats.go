@@ -67,6 +67,10 @@ func CmdStats(rest []string) error {
 			"Mem":  fmt.Sprintf("%s / %s", util.HumanSize(int64(s.MemUsed)), util.HumanSize(int64(s.MemTotal))),
 			"Disk": fmt.Sprintf("%s / %s", util.HumanSize(int64(s.DiskRead)), util.HumanSize(int64(s.DiskWrite))),
 			"Net":  fmt.Sprintf("%s / %s", util.HumanSize(int64(s.NetRX)), util.HumanSize(int64(s.NetTX))),
+			// Numeric fields for UI/widgets (koto-central): never parse human strings.
+			"cpu_percent": s.CPUPercent, "mem_used_bytes": s.MemUsed, "mem_total_bytes": s.MemTotal,
+			"disk_read_bytes": s.DiskRead, "disk_write_bytes": s.DiskWrite,
+			"net_rx_bytes": s.NetRX, "net_tx_bytes": s.NetTX,
 		})
 	}
 	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "CPU", Header: "CPU"}, {Key: "Mem", Header: "MEM"}, {Key: "Disk", Header: "DISK R/W"}, {Key: "Net", Header: "NET RX/TX"}}

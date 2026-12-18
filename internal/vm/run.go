@@ -70,6 +70,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Slice("p,publish", &ports)
 	fs.Slice("v,volume", &vols)
 	fs.Slice("tmpfs", &tmpfsSpecs)
+	var writableOverlay string
+	fs.Str("writable-overlay", &writableOverlay)
 	fs.Str("network,net", &netName)
 	fs.Str("ip", &ip)
 	fs.Str("restart", &restart)
@@ -328,6 +330,15 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 
+	if writableOverlay != "" {
+		vol, verr := volume.Load(writableOverlay)
+		if verr != nil {
+			return errs.Fail(errs.ExitUsage, "--writable-overlay %q: volume not found (create it first: koto volume create --format ext4 %s)", writableOverlay, writableOverlay)
+		}
+		if vol.EffectiveFormat() != "ext4" || vol.ReadOnly {
+			return errs.Fail(errs.ExitUsage, "--writable-overlay %q must be a writable ext4 volume (format=%s readOnly=%v)", writableOverlay, vol.EffectiveFormat(), vol.ReadOnly)
+		}
+	}
 	img, err := image.EnsureImageForRun(imageArg, ymlFile, pullPolicy)
 	if err != nil {
 		return err
@@ -615,7 +626,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		StopSignal: stopSignal, StopTimeout: stopTimeout,
 		BootArgs: strings.Join(kernelArgs, " "),
 		Labels:   labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
-		Balloon: balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
+		WritableOverlay: writableOverlay,
+		Balloon:         balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
 		Jailer: jailSpec, SeccompMode: seccompMode, SeccompFilter: seccompFilter,
 		Network: netName, DNS: dnsList,
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,

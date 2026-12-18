@@ -404,8 +404,8 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "build", "koto.yml")
-	rep.emit(progressEvent{Stage: "build", Status: "completed", Digest: digest, Size: size,
-		Message: fmt.Sprintf("Successfully built %s (%s)  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))})
+	rep.emit(formatEvent("build", fsFormat, digest, size,
+		fmt.Sprintf("Successfully built %s (%s)  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))))
 	return nil
 }
 

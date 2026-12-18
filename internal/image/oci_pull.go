@@ -15,7 +15,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
@@ -605,9 +607,10 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(rel, os.FileMode(hdr.Mode)&0o777); err != nil {
+			if err := root.MkdirAll(rel, os.FileMode(hdr.Mode)&0o7777); err != nil {
 				return fmt.Errorf("create OCI directory %s: %w", rel, err)
 			}
+			applyTarMeta(root, rel, hdr)
 
 		case tar.TypeSymlink:
 			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
@@ -660,7 +663,7 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 				return fmt.Errorf("write OCI file %s: %w", rel, err)
 			}
 
-			_, copyErr := io.Copy(f, tr)
+			copyErr := copySparse(f, tr)
 			closeErr := f.Close()
 
 			if copyErr != nil {
@@ -669,6 +672,129 @@ func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
 			if closeErr != nil {
 				return fmt.Errorf("close OCI file %s: %w", rel, closeErr)
 			}
+			applyTarMeta(root, rel, hdr)
+		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+				return fmt.Errorf("create device parent %s: %w", rel, err)
+			}
+			_ = root.RemoveAll(rel)
+			mode := uint32(hdr.Mode) & 0o7777
+			dev := 0
+			switch hdr.Typeflag {
+			case tar.TypeChar:
+				mode |= syscall.S_IFCHR
+				dev = int(unixMkdev(uint32(hdr.Devmajor), uint32(hdr.Devminor)))
+			case tar.TypeBlock:
+				mode |= syscall.S_IFBLK
+				dev = int(unixMkdev(uint32(hdr.Devmajor), uint32(hdr.Devminor)))
+			case tar.TypeFifo:
+				mode |= syscall.S_IFIFO
+			}
+			// Device nodes need privilege on the host; inside the guest
+			// devtmpfs provides /dev anyway. Skip with a clear note
+			// rather than failing the whole conversion.
+			if err := syscall.Mknod(filepath.Join(root.Name(), rel), mode, dev); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: skipping device node %s (%v); guest devtmpfs provides /dev at boot\n", rel, err)
+			} else {
+				applyTarMeta(root, rel, hdr)
+			}
+		default:
+			return fmt.Errorf("unsupported OCI layer entry type %d for %s: cannot convert faithfully; report this image", hdr.Typeflag, rel)
 		}
 	}
+}
+
+// applyTarMeta preserves ownership (when privileged) and xattrs from
+// PAX records (SCHILY.xattr.*). Best-effort: unprivileged extraction
+// keeps modes, which is what squashfs packing records.
+func applyTarMeta(root *os.Root, rel string, hdr *tar.Header) {
+	// Ownership first: chown clears setuid/setgid bits.
+	if os.Geteuid() == 0 {
+		_ = root.Chown(rel, hdr.Uid, hdr.Gid)
+	}
+	// Preserve setuid/setgid/sticky (OpenFile rejects them at create).
+	_ = syscall.Chmod(filepath.Join(root.Name(), rel), uint32(hdr.Mode)&0o7777)
+	for k, v := range hdr.PAXRecords {
+		if name, ok := strings.CutPrefix(k, "SCHILY.xattr."); ok {
+			_ = lsetxattr(filepath.Join(root.Name(), rel), name, []byte(v))
+		}
+	}
+}
+
+func unixMkdev(major, minor uint32) uint64 {
+	return uint64(major&0xfff)<<8 | uint64(minor&0xff) | uint64(minor&^0xff)<<12 | uint64(major&^0xfff)<<32
+}
+
+// copySparse copies, seeking over all-zero blocks so sparse files in
+// layers stay sparse on disk (and pack smaller).
+func copySparse(dst *os.File, src io.Reader) error {
+	buf := make([]byte, 64<<10)
+	var pending int64
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			zero := true
+			for _, b := range chunk {
+				if b != 0 {
+					zero = false
+					break
+				}
+			}
+			if zero {
+				pending += int64(n)
+			} else {
+				if pending > 0 {
+					if _, serr := dst.Seek(pending, io.SeekCurrent); serr != nil {
+						return serr
+					}
+					pending = 0
+				}
+				if _, werr := dst.Write(chunk); werr != nil {
+					return werr
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if pending > 0 {
+		// Extend to full size without allocating the zero tail.
+		cur, err := dst.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return err
+		}
+		return dst.Truncate(cur + pending)
+	}
+	return nil
+}
+
+// lsetxattr via raw syscall (no x/sys dependency; slim binary).
+func lsetxattr(path, name string, value []byte) error {
+	num := uintptr(189) // amd64 SYS_LSETXATTR
+	if runtime.GOARCH == "arm64" {
+		num = 6
+	}
+	p, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return err
+	}
+	n, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	var vp unsafe.Pointer
+	if len(value) > 0 {
+		vp = unsafe.Pointer(&value[0])
+	}
+	_, _, errno := syscall.Syscall6(num, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(n)),
+		uintptr(vp), uintptr(len(value)), 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }

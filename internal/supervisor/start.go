@@ -189,6 +189,8 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		DisableDNS:      disableDNS,
 		StopSignal:      stopSig,
 		RootfsPath:      img.Rootfs(),
+		RootfsFormat:    img.RootfsFormat,
+		RootReadWrite:   img.RootfsFormat == "ext4",
 		ConfigDrivePath: vm.ConfigDrive(v.Name),
 		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
 	}
@@ -227,6 +229,9 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 			mi.ScratchPath = filepath.Join(vm.Dir(v.Name), fmt.Sprintf("host-%d.ext4", i))
 		}
 		in.Mounts = append(in.Mounts, mi)
+	}
+	if v.WritableOverlay != "" {
+		in.WritableOverlayPath = volume.Path(v.WritableOverlay)
 	}
 	for _, t := range v.Tmpfs {
 		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})

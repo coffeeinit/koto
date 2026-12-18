@@ -91,12 +91,12 @@ func df(args []string) error {
 		volSize += volume.UsedBytes(v.Name)
 	}
 	rows := []map[string]any{
-		{"Type": "Images", "Count": len(imgs), "Size": util.HumanSize(imgSize)},
-		{"Type": "Kernels", "Count": kernelCount(), "Size": util.HumanSize(kernelSize)},
-		{"Type": "VMs", "Count": len(vms), "Size": util.HumanSize(vmSize)},
-		{"Type": "Volumes", "Count": len(vols), "Size": util.HumanSize(volSize)},
-		{"Type": "Shared (deduped)", "Count": 0, "Size": util.HumanSize(shared)},
-		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + kernelSize + vmSize + volSize)},
+		{"Type": "Images", "Count": len(imgs), "Size": util.HumanSize(imgSize), "size_bytes": imgSize},
+		{"Type": "Kernels", "Count": kernelCount(), "Size": util.HumanSize(kernelSize), "size_bytes": kernelSize},
+		{"Type": "VMs", "Count": len(vms), "Size": util.HumanSize(vmSize), "size_bytes": vmSize},
+		{"Type": "Volumes", "Count": len(vols), "Size": util.HumanSize(volSize), "size_bytes": volSize},
+		{"Type": "Shared (deduped)", "Count": 0, "Size": util.HumanSize(shared), "size_bytes": shared},
+		{"Type": "Total", "Count": len(imgs) + len(vms) + len(vols), "Size": util.HumanSize(imgSize + kernelSize + vmSize + volSize), "size_bytes": imgSize + kernelSize + vmSize + volSize},
 	}
 	cols := []cli.Column{{Key: "Type", Header: "TYPE"}, {Key: "Count", Header: "COUNT"}, {Key: "Size", Header: "SIZE"}}
 	return cli.RenderRows(rows, cols, lf, "Type")

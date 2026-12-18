@@ -40,10 +40,11 @@ func RemoveInRootfs(root string, remove, keep []string) {
 // EnsureGuestDirs creates the folders that the guest needs at boot without
 // overwriting user symlinks like /init -> /sbin/tini.
 func EnsureGuestDirs(root string) {
-	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root", "workspace"} {
+	for _, d := range []string{"proc", "sys", "dev", "tmp", "run", "etc", "root", "workspace", "var/log", "var/tmp"} {
 		_ = os.MkdirAll(filepath.Join(root, d), 0o755)
 	}
 	_ = os.Chmod(filepath.Join(root, "tmp"), 0o1777)
+	_ = os.Chmod(filepath.Join(root, "var/tmp"), 0o1777)
 }
 
 // PackRootfs installs /koto-init and packs the read-only squashfs (zstd).
@@ -84,7 +85,8 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
 	}
-	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet")
+	// -mkfs-time 0: reproducible image timestamp; file mtimes/owners preserved.
+	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet", "-mkfs-time", "0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "mksquashfs: %v\n%s", err, strings.TrimSpace(string(out)))
 	}

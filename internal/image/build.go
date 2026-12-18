@@ -54,6 +54,9 @@ func Build(rest []string) error {
 	fs.Str("f,file", &ymlFile)
 	fs.Str("t,tag", &tag)
 	fs.Str("fs,format,rootfs-format", &fsFormat)
+	var wantExt4, wantSquash bool
+	fs.Bool("ext4", &wantExt4)
+	fs.Bool("squashfs", &wantSquash)
 	fs.Slice("label,l", &labels)
 	fs.Slice("strip", &stripPaths)
 	fs.Bool("no-cache", &noCache)
@@ -61,6 +64,11 @@ func Build(rest []string) error {
 	args, err := fs.Parse(rest, cli.UsageByCmd["build"])
 	if err != nil {
 		return err
+	}
+	if f, ferr := resolveFormatFlags(fsFormat, wantExt4, wantSquash); ferr != nil {
+		return ferr
+	} else {
+		fsFormat = f
 	}
 	rep := newProgressReporter("build", jsonProgress)
 	if err := buildCmd(args, ymlFile, tag, fsFormat, labels, stripPaths, rep); err != nil {

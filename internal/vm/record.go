@@ -161,6 +161,7 @@ type KotoVM struct {
 	Ports            []network.PortMap     `json:"Ports,omitempty"`
 	Mounts           []VMMount             `json:"Mounts,omitempty"`
 	Tmpfs            []TmpfsMount          `json:"Tmpfs,omitempty"`
+	WritableOverlay  string                `json:"WritableOverlay,omitempty"` // ext4 volume name for persistent overlay upper
 	Pmem             []VMPmemConfig        `json:"Pmem,omitempty"`
 	Passthrough      []VMPassthroughConfig `json:"Passthrough,omitempty"`
 	Balloon          *BalloonConfig        `json:"Balloon,omitempty"`
