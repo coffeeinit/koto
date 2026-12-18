@@ -210,6 +210,11 @@ func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, r
 	if os.Geteuid() != 0 {
 		return errs.Fail(errs.ExitHost, "packer builder (chroot backend) needs root; on a KVM host the builder microVM backend will run steps isolated — re-run with sudo")
 	}
+	if plan.Provider == "php" {
+		if err := ensureComposer(builderRootfs, rep); err != nil {
+			return err
+		}
+	}
 	appDir := filepath.Join(builderRootfs, "app")
 	if err := util.CopyTree(contextDir, appDir); err != nil {
 		return errs.Fail(errs.ExitBuild, "copy context into builder rootfs: %v", err)
@@ -226,7 +231,7 @@ func executePlanInBuilder(plan *packer.Plan, contextDir, builderRootfs string, r
 			case "exec":
 				cmd := exec.Command("/bin/sh", "-c", c.Cmd)
 				cmd.Dir = "/app"
-				cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "CI=true"}
+				cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "CI=true", "COMPOSER_ALLOW_SUPERUSER=1", "COMPOSER_HOME=/root/.composer"}
 				cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: builderRootfs}
 				cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 				if err := cmd.Run(); err != nil {

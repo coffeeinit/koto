@@ -144,6 +144,28 @@ func bootArgsFor(v *vm.KotoVM, img *image.Image) (string, error) {
 	}), nil
 }
 
+// vmRootfsPath: squashfs images are shared read-only. An ext4 image
+// is writable, so each VM gets its own reflink/sparse copy in its VM
+// dir on first start: writes survive restart, are deleted with the VM
+// (rm/recreate starts fresh), and never pollute the shared image or
+// other VMs. Persistent data belongs on an ext4 volume.
+func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
+	if img.RootfsFormat != "ext4" {
+		return img.Rootfs(), nil
+	}
+	dst := filepath.Join(vm.Dir(v.Name), "rootfs.ext4")
+	if util.FileExists(dst) {
+		return dst, nil
+	}
+	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
+		return "", err
+	}
+	if err := util.CloneFile(img.Rootfs(), dst, 0o600); err != nil {
+		return "", errs.Fail(errs.ExitFailed, "copy ext4 rootfs for vm %s: %v", v.Name, err)
+	}
+	return dst, nil
+}
+
 // buildDrives prepares the config drive and the drive list for one VM.
 func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	user := img.Config.User
@@ -179,6 +201,10 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	} else {
 		dnsServers = v.DNS
 	}
+	rootfsPath, err := vmRootfsPath(v, img)
+	if err != nil {
+		return nil, err
+	}
 	in := bootcfg.ConfigInput{
 		Hostname:        v.Hostname,
 		Command:         image.MergeCommand(&imgCopy, v.Command),
@@ -189,7 +215,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		DisableDNS:      disableDNS,
 		StopSignal:      stopSig,
 		KeepAlive:       !v.AutoRemove,
-		RootfsPath:      img.Rootfs(),
+		RootfsPath:      rootfsPath,
 		RootfsFormat:    img.RootfsFormat,
 		RootReadWrite:   img.RootfsFormat == "ext4",
 		ConfigDrivePath: vm.ConfigDrive(v.Name),

@@ -573,7 +573,7 @@ func EntropyCmd(rest []string) error {
 			if rl == nil {
 				rl = &fc.RateLimiter{}
 			}
-			rl.Ops = &fc.TokenBucket{Size: opsSize, RefillTime: opsRefill}
+			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
 		}
 		v.Entropy = &EntropyConfig{Enabled: true, RateLimiter: rl}
 		if err := saveOrFail(v); err != nil {
@@ -607,9 +607,14 @@ func SerialCmd(rest []string) error {
 		return nil
 	case "set":
 		var outPath, bwStr string
+		var bwBurst, bwRefill, opsSize, opsRefill int
 		fs := cli.NewFlags()
 		fs.Str("out-path", &outPath)
 		fs.Str("bw-bytes", &bwStr)
+		fs.Int("bw-burst", &bwBurst)
+		fs.Int("bw-refill", &bwRefill)
+		fs.Int("ops-size", &opsSize)
+		fs.Int("ops-refill", &opsRefill)
 		args, err := fs.Parse(rest[2:], cli.UsageVmSerialSet)
 		if err != nil {
 			return err
@@ -623,7 +628,19 @@ func SerialCmd(rest []string) error {
 			if err != nil || sz < 1 {
 				return errs.Fail(errs.ExitUsage, "invalid --bw-bytes %q", bwStr)
 			}
-			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, RefillTime: 1000}}
+			if bwRefill <= 0 {
+				bwRefill = 1000
+			}
+			rl = &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: sz, OneTimeBurst: int64(bwBurst), RefillTime: int64(bwRefill)}}
+		}
+		if opsSize > 0 {
+			if opsRefill <= 0 {
+				opsRefill = 1000
+			}
+			if rl == nil {
+				rl = &fc.RateLimiter{}
+			}
+			rl.Ops = &fc.TokenBucket{Size: int64(opsSize), RefillTime: int64(opsRefill)}
 		}
 		v.Serial = &SerialConfig{OutPath: outPath, RateLimiter: rl}
 		if err := saveOrFail(v); err != nil {
@@ -725,11 +742,17 @@ func EnclaveCmd(rest []string) error {
 		}
 		return cli.InspectObjects([]any{v.Enclave}, "")
 	case "set":
-		var enabled bool
-		var file string
+		var enabled, debugMode, directMode, overcommit, accounting bool
+		var file, cpuIDs, hotplugMode string
 		fs := cli.NewFlags()
 		fs.Bool("enabled", &enabled)
 		fs.Str("f,file", &file)
+		fs.Str("cpu-ids", &cpuIDs)
+		fs.Bool("debug-mode", &debugMode)
+		fs.Bool("direct-mode", &directMode)
+		fs.Bool("cpu-overcommit", &overcommit)
+		fs.Bool("cpu-accounting", &accounting)
+		fs.Str("hotplug-mode", &hotplugMode)
 		args, err := fs.Parse(rest[2:], cli.UsageVmEnclaveSet)
 		if err != nil {
 			return err
@@ -746,6 +769,22 @@ func EnclaveCmd(rest []string) error {
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				return errs.Fail(errs.ExitUsage, "invalid enclave config json: %v", err)
 			}
+			enabled = true
+		}
+		if cpuIDs != "" {
+			for _, part := range strings.Split(cpuIDs, ",") {
+				n, err := strconv.Atoi(strings.TrimSpace(part))
+				if err != nil || n < 0 {
+					return errs.Fail(errs.ExitUsage, "invalid --cpu-ids %q (want comma list, e.g. 0,1,2)", cpuIDs)
+				}
+				cfg.CPUIDs = append(cfg.CPUIDs, n)
+			}
+			enabled = true
+		}
+		if debugMode || directMode || overcommit || accounting || hotplugMode != "" {
+			cfg.DebugMode, cfg.DirectMode = debugMode, directMode
+			cfg.CPUOvercommit, cfg.CPUAccounting = overcommit, accounting
+			cfg.HotplugMode = hotplugMode
 			enabled = true
 		}
 		raw, _ := json.Marshal(cfg)

@@ -192,7 +192,7 @@ koto volume create --size 2G --format ext4 myvol
 koto run -d --name db -v myvol:/data postgres:alpine
 ```
 
-Volumes survive VM removal unless explicitly deleted. Formats: `ext4` (writable, check/resize/backup/snapshot), `squashfs` (read-only bundles), `raw`. Ephemeral guest-RAM mounts via `--tmpfs /cache:size=64M,mode=0755` or `tmpfs:` in `koto.yml`.
+Volumes survive VM removal unless explicitly deleted. For databases use the recommended squashfs image + ext4 volume at the data directory — see [docs/DATABASES.md](docs/DATABASES.md) (PostgreSQL/MariaDB/SQLite, all four inside/outside × ext4/squashfs modes). Formats: `ext4` (writable, check/resize/backup/snapshot), `squashfs` (read-only bundles), `raw`. Ephemeral guest-RAM mounts via `--tmpfs /cache:size=64M,mode=0755` or `tmpfs:` in `koto.yml`.
 
 ## CLI reference
 

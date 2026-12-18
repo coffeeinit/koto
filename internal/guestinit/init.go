@@ -92,9 +92,12 @@ func RunInit() int {
 		return 127
 	}
 	wl.setPID(cmd.Process.Pid)
-	guestLogf("started %s pid=%d cwd=%s", cfg.Command[0], cmd.Process.Pid, cmd.Dir)
+	guestLogf("started argv=%q pid=%d cwd=%s", cfg.Command, cmd.Process.Pid, cmd.Dir)
 	code := reapLoop(cmd.Process.Pid)
-	guestLogf("workload exited code=%d", code)
+	guestLogf("workload exited code=%d argv=%q", code, cfg.Command)
+	if code == 0 {
+		guestLogf("hint: workload exited 0; if this is a server image it daemonized or its entrypoint got no server args (check argv above, e.g. nginx needs -g 'daemon off;')")
+	}
 	fmt.Fprintf(os.Stdout, "koto-init: workload exited code=%d\n", code)
 	wl.setPID(0)
 	if cfg.KeepAlive {

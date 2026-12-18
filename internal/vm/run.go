@@ -139,10 +139,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return err
 	}
 
-	// Optional koto.yml loading so referencing -f koto.yml (or cwd koto.yml) hydrates unset parameters.
+	// Optional koto.yml loading: -f hydrates unset parameters. A cwd
+	// koto.yml is only auto-loaded when NO image argument was given
+	// (project run); otherwise an unrelated recipe in the cwd would
+	// hijack e.g. `koto run nginx:alpine` with its cmd/workdir
+	// (nginx entrypoint + /bin/sh exited 0, nothing listening).
 	var loadedYML *image.KotoYML
 	resolvedYMLPath := ymlFile
-	if resolvedYMLPath == "" {
+	if resolvedYMLPath == "" && len(args) == 0 {
 		for _, cand := range []string{"koto.yml", "koto.yaml"} {
 			if util.FileExists(cand) {
 				resolvedYMLPath = cand

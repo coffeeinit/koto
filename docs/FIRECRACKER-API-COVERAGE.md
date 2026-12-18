@@ -89,3 +89,54 @@ optional endpoints/fields are non-breaking upstream (minor bump),
 deprecated fields (e.g. `cpu_template`, vsock `vsock_id`) may be
 removed only at a major bump. CI patterns from upstream `.buildkite`
 are tracked in `docs/CI.md`.
+
+## Audit 2026-12-18 (test-all expansion)
+
+Re-verified against the table above: **45/45 operations have a typed
+client method and a CLI command; none missed.** Proof layers:
+
+1. `internal/fc/swagger_coverage_test.go` — all 45 method/path/body
+   shapes against a mock `api.sock` (runs in `go test ./...`).
+2. `scripts/koto-test-all.sh` swagger section — safe live subset on a
+   real KVM VM: GET /, /version, /vm/config, /machine-config,
+   /balloon, /balloon/statistics, PATCH /balloon/statistics, GET
+   /mmds, PUT /actions FlushMetrics, PATCH /vm pause/resume, plus
+   `vm api raw` GET / and /version.
+3. Pre-boot PUTs (boot-source, cpu-config, drives, network-interfaces,
+   vsock, logger, metrics, machine-config, mmds/config, entropy,
+   serial, hotplug/memory, enclave, pmem, device-passthrough, balloon)
+   are exercised by every VM start with the matching flags; Firecracker
+   rejects most of them after InstanceStart, so they are not re-run
+   against a running VM. Destructive DELETEs (drives/pmem/
+   network-interfaces/device-passthrough) need throwaway devices and
+   stay mock-tested until a dedicated hotplug test VM exists.
+
+Known limit, not a missed endpoint: no live KVM proof yet for
+enclave/device-passthrough/pmem/hotplug-memory (needs specific host
+hardware/config); CLI + typed client + mock test exist for each.
+
+## Field-level audit vs main 1.20.0-dev (2026-12-18)
+
+Pinned target stays **1.19.0 stable** (never pin `-dev`). Fields below
+are in the 1.19.0 swagger already unless marked 1.20-only; all are
+`omitempty` typed fields, omitted when unset, so 1.19 hosts never see
+unknown keys.
+
+| Field | Where | Typed | CLI |
+|---|---|---|---|
+| enclave `cpu_ids/debug_mode/direct_mode/cpu_overcommit/cpu_accounting/hotplug_mode/numa_nodes` | PUT/GET /enclave | `fc.EnclaveConfig` | `vm enclave set --cpu-ids --debug-mode --direct-mode --cpu-overcommit --cpu-accounting --hotplug-mode` or `-f` JSON (numa_nodes via `-f`) |
+| `dmb_size_mib` | drives, network-interfaces, vsock | yes | `vm drive attach --dmb-size-mib`, `vm network-interface add --dmb-size-mib`, `vm vsock set --dmb-size-mib` |
+| `sync_snapshot_files` | PUT /snapshot/create | yes | `snapshot create --sync-files` |
+| `clock_realtime` | PUT /snapshot/load | yes | `snapshot restore --clock-realtime` |
+| snapshot `huge_pages` (Snapshot\|None\|Transparent\|2M) | PUT /snapshot/load | yes | `snapshot restore --huge-pages` |
+| `mtu`, `queues` | PUT /network-interfaces | yes | `vm network-interface add --mtu --queues` |
+| `discard`, `image_format` Raw\|Vmdk, `blk_size`, `num_queues`, topology, socket | PUT /drives | yes | `vm drive attach --discard --image-format --blk-size --num-queues` |
+| serial `rate_limiter` | PUT /serial | yes | `vm serial set --bw-bytes --bw-burst --bw-refill --ops-size --ops-refill` |
+| machine `mem_backend` File\|SharedMemfd | PUT/PATCH /machine-config | yes | `vm machine-config set --mem-backend File:/path\|SharedMemfd:/path` |
+| `pcie_hotplug_ports` 0..31 | PUT/PATCH /machine-config | yes | `run --pcie-hotplug-ports`, `vm machine-config set --pcie-hotplug-ports` |
+| snapshot `mem_backend` SharedMemfd, drive/pmem/network/vsock overrides | PUT /snapshot/load | yes | `snapshot restore --mem-backend --drive-override --pmem-override --network-override --vsock-override` |
+
+1.20-only: nothing in the audited field list is 1.20-only — every
+field above exists in 1.19.0. If 1.20.0 adds fields, they land here
+marked **1.20-only** and stay omitted on 1.19 hosts until the pin
+moves. Re-diff on 1.20.0 tag.
