@@ -2,6 +2,8 @@
 # koto installer — checks host, installs deps, Firecracker v1.19.0,
 # koto to /usr/local/bin, state in /var/lib/koto, one shared vmlinux.
 # Idempotent. Usage: sudo ./install.sh [--yes] [--dry-run] [--uninstall [--purge]]
+# Downloads show a progress bar, time out on stalls, and resume partials.
+# Mirrors: sudo env KOTO_KERNEL_URL=<url> KOTO_FC_URL=<url> ./install.sh
 set -euo pipefail
 
 FC_VERSION="v1.19.0"
@@ -69,12 +71,62 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# Partial downloads live outside $TMP so re-running install.sh resumes
+# (-C -) instead of restarting a ~44MB kernel from zero every time.
+DL_CACHE="${KOTO_DOWNLOAD_CACHE:-${TMPDIR:-/tmp}/koto-install-cache}"
 sha_check() { # file expected
   if [ "$DRY" = 1 ]; then say "DRY-RUN: verify sha256 $1 == $2"; return 0; fi
   echo "$2  $1" | sha256sum -c - >/dev/null || { echo "sha256 MISMATCH: $1" >&2; exit 1; }
   say "ok  sha256 verified: $(basename "$1")"; }
-fetch() { # url dest
-  if [ "$DRY" = 1 ]; then say "DRY-RUN: curl -fsSL --retry 3 -o $2 $1"; : >"$2"; else curl -fsSL --retry 3 -o "$2" "$1"; fi; }
+human_size() { # bytes -> human
+  awk -v b="$1" 'BEGIN{ if(b>=1048576) printf "%.1f MiB", b/1048576;
+    else if(b>=1024) printf "%.1f KiB", b/1024; else printf "%d B", b }'; }
+remote_size() { # url -> bytes or empty (HEAD, short timeout, never fatal)
+  curl -fsSLI --connect-timeout 15 --max-time 30 "$1" 2>/dev/null \
+    | tr -d '\r' | awk 'tolower($1)=="content-length:"{n=$2} END{print n}'; }
+# fetch URL DEST SHA256 [FALLBACK_URL] [ENV_HINT]
+# Progress bar, 15s connect timeout, abort if <10KiB/s for 30s (stalled
+# mirror looks like a hang otherwise), resume partials with -C -.
+fetch() {
+  local url="$1" dest="$2" sha="${3:-}" fallback="${4:-}" env_hint="${5:-}"
+  local part="$DL_CACHE/$(basename "$dest").part"
+  if [ "$DRY" = 1 ]; then
+    say "DRY-RUN: download $url -> $dest (progress bar, resume from $part${fallback:+, fallback $fallback})"
+    : >"$dest"; return 0; fi
+  mkdir -p "$DL_CACHE"
+  if [ -n "$sha" ] && [ -f "$part" ] && echo "$sha  $part" | sha256sum -c - >/dev/null 2>&1; then
+    say "ok  $(basename "$dest") already downloaded (cached, sha256 ok)"; mv "$part" "$dest"; return 0; fi
+  local try_url size rc
+  # A user-supplied mirror (KOTO_KERNEL_URL/KOTO_FC_URL) goes first — they
+  # set it because the official source was slow/blocked; official is fallback.
+  for try_url in "$fallback" "$url"; do
+    [ -n "$try_url" ] || continue
+    [ "$try_url" = "$url" ] && [ -n "$fallback" ] && [ "$fallback" != "$url" ] && say "mirror failed; falling back to official: $try_url"
+    size="$(remote_size "$try_url" || true)"
+    if [ -n "${size:-}" ]; then say "downloading $(basename "$dest") ($(human_size "$size")) from $try_url"
+    else say "downloading $(basename "$dest") (size unknown) from $try_url"; fi
+    [ -s "$part" ] && say "resuming partial download: $(human_size "$(stat -c%s "$part" 2>/dev/null || stat -f%z "$part")") already fetched"
+    rc=0
+    curl -fL --progress-bar --connect-timeout 15 \
+      --speed-limit 10240 --speed-time 30 \
+      --retry 3 --retry-delay 2 -C - -o "$part" "$try_url" || rc=$?
+    if [ "$rc" = 33 ]; then # server refused resume range: start fresh once
+      say "server does not support resume; restarting download from scratch"
+      rm -f "$part"; rc=0
+      curl -fL --progress-bar --connect-timeout 15 \
+        --speed-limit 10240 --speed-time 30 \
+        --retry 3 --retry-delay 2 -o "$part" "$try_url" || rc=$?
+    fi
+    if [ "$rc" = 0 ]; then mv "$part" "$dest"; return 0; fi
+    echo "download failed (curl exit $rc): $try_url" >&2
+    [ "$rc" = 28 ] && echo "  connection timed out / stalled below 10KiB/s for 30s — slow or blocked mirror" >&2
+  done
+  echo "ERROR: could not download $(basename "$dest")." >&2
+  echo "  Partial file kept at $part — re-running install.sh resumes it." >&2
+  [ -n "$env_hint" ] && echo "  Use a mirror:  sudo env $env_hint=<mirror-url> ./install.sh" >&2
+  echo "  Check network/DNS/proxy, then re-run; afterwards verify with: koto doctor" >&2
+  exit 4
+}
 
 # --- Firecracker + jailer ------------------------------------------------
 if command -v firecracker >/dev/null && firecracker --version 2>/dev/null | grep -q "1\.19\.0" \
@@ -83,7 +135,7 @@ if command -v firecracker >/dev/null && firecracker --version 2>/dev/null | grep
 else
   eval "fc_sha=\$FC_SHA256_$ARCH"
   tgz="firecracker-$FC_VERSION-$ARCH.tgz"
-  fetch "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/$tgz" "$TMP/$tgz"
+  fetch "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/$tgz" "$TMP/$tgz" "$fc_sha" "${KOTO_FC_URL:-}" "KOTO_FC_URL"
   sha_check "$TMP/$tgz" "$fc_sha"
   if [ "$DRY" = 0 ]; then tar -xzf "$TMP/$tgz" -C "$TMP"
     srun install -m 0755 "$TMP/release-$FC_VERSION-$ARCH/firecracker-$FC_VERSION-$ARCH" "$PREFIX/firecracker"
@@ -116,7 +168,7 @@ kdest="$KOTO_HOME/kernels/fc-$KERNEL_VERSION/vmlinux"
 if [ -f "$kdest" ] && [ "$DRY" = 0 ] && echo "$k_sha  $kdest" | sha256sum -c - >/dev/null 2>&1; then
   say "ok  vmlinux $KERNEL_VERSION already present (single shared file)"
 else
-  fetch "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/$KERNEL_CI/$ARCH/vmlinux-$KERNEL_VERSION" "$TMP/vmlinux"
+  fetch "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/$KERNEL_CI/$ARCH/vmlinux-$KERNEL_VERSION" "$TMP/vmlinux" "$k_sha" "${KOTO_KERNEL_URL:-}" "KOTO_KERNEL_URL"
   sha_check "$TMP/vmlinux" "$k_sha"
   srun install -d -m 0700 "$KOTO_HOME/kernels/fc-$KERNEL_VERSION"
   srun install -m 0600 "$TMP/vmlinux" "$kdest"
