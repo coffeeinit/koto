@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -40,11 +41,23 @@ func main() {
 	}
 	var ee errs.ExitError
 	if errors.As(err, &ee) {
-		if ee.Msg != "" {
-			util.Logf("%s", ee.Msg)
-		}
+		reportError(ee.Code, ee.Msg)
 		os.Exit(ee.Code)
 	}
-	util.Logf("%v", err)
+	reportError(errs.ExitFailed, err.Error())
 	os.Exit(errs.ExitFailed)
+}
+
+// reportError prints a human error, or structured JSON on stderr when
+// KOTO_JSON_ERRORS=1 (for UI/backend callers): {"error":"...","code":N}.
+func reportError(code int, msg string) {
+	if msg == "" {
+		return
+	}
+	if os.Getenv("KOTO_JSON_ERRORS") == "1" {
+		b, _ := json.Marshal(map[string]any{"error": msg, "code": code})
+		fmt.Fprintln(os.Stderr, string(b))
+		return
+	}
+	util.Logf("%s", msg)
 }

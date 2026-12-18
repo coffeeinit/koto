@@ -130,9 +130,12 @@ func RenameCmd(rest []string) error {
 
 // InspectCmd implements koto inspect [-f FORMAT] NAME... It looks at VMs, volumes, networks and images.
 func InspectCmd(rest []string) error {
-	var format string
+	var format, output string
+	var asJSON bool
 	fs := cli.NewFlags()
 	fs.Str("f,format", &format)
+	fs.Str("o,output", &output)
+	fs.Bool("json", &asJSON)
 	args, err := fs.Parse(rest, cli.UsageByCmd["inspect"])
 	if err != nil {
 		return err
@@ -163,5 +166,9 @@ func InspectCmd(rest []string) error {
 		}
 		return errs.NotFound("object", name)
 	}
+	if output != "" && output != "json" && output != "table" {
+		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
+	}
+	_ = asJSON // inspect is JSON by default; --json/-o json accepted for UI consistency
 	return cli.InspectObjects(objs, format)
 }

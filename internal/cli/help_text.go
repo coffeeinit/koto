@@ -158,7 +158,7 @@ Copy files in or out of a VM. The guest side is NAME:/path.
 `,
 	"stats":   "usage: koto stats [--json] NAME...\n\nOne-shot CPU, memory, disk and network sample per VM.\n",
 	"top":     "usage: koto top NAME...\n\nProcesses running in the guest.\n",
-	"inspect": "usage: koto inspect [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
+	"inspect": "usage: koto inspect [--json|-o json] [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
 	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
 	"build": `usage: koto build [-f koto.yml] [-t NAME:TAG] [--fs squashfs|ext4] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
@@ -299,7 +299,7 @@ compose.yml or koto-compose.yml in the current directory.
   df                  Show disk usage
 `,
 	"info":     "usage: koto info [--json]\n",
-	"doctor":   "usage: koto doctor\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
+	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\n",
 	"version":  "usage: koto version [--json]\n",
 	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",
 	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",

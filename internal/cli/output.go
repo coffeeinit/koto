@@ -18,11 +18,13 @@ type ListFlags struct {
 	Quiet   bool
 	Filters []string
 	Format  string
+	Output  string // -o/--output: ""|table|json (UI/backend friendly)
 }
 
 // AddListFlags registers the shared list flags on f.
 func AddListFlags(f *FlagSpec, lf *ListFlags) {
 	f.Bool("json", &lf.JSON)
+	f.Str("o,output", &lf.Output)
 	f.Bool("q,quiet", &lf.Quiet)
 	f.Slice("filter", &lf.Filters)
 	f.Str("format", &lf.Format)
@@ -101,6 +103,17 @@ func RenderRows(rows []map[string]any, cols []Column, lf ListFlags, idKey string
 	if err != nil {
 		return err
 	}
+	// UI-ready aliases: -o json / --output json / --format json == --json.
+	switch lf.Output {
+	case "", "table":
+	case "json":
+		lf.JSON = true
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", lf.Output)
+	}
+	if lf.Format == "json" {
+		lf.JSON, lf.Format = true, ""
+	}
 	switch {
 	case lf.Format != "":
 		for _, row := range rows {
@@ -142,6 +155,9 @@ func RenderRows(rows []map[string]any, cols []Column, lf ListFlags, idKey string
 
 // InspectObjects prints full records as JSON, or with a Go template when format is set.
 func InspectObjects(objs []any, format string) error {
+	if format == "json" {
+		format = ""
+	}
 	if format != "" {
 		for _, o := range objs {
 			if err := RenderTemplate(format, o); err != nil {

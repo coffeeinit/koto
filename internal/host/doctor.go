@@ -1,6 +1,7 @@
 package host
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,27 +20,57 @@ func homeDir() string { return state.Home() }
 
 // DoctorCmd implements koto doctor. It checks the host and exits with code 4 when a required item is missing.
 func DoctorCmd(rest []string) error {
-	args, err := cli.NewFlags().Parse(rest, cli.UsageByCmd["doctor"])
+	var asJSON bool
+	var output string
+	fs := cli.NewFlags()
+	fs.Bool("json", &asJSON)
+	fs.Str("o,output", &output)
+	args, err := fs.Parse(rest, cli.UsageByCmd["doctor"])
 	if err != nil {
 		return err
 	}
 	if len(args) > 0 {
 		return errs.Fail(errs.ExitUsage, "doctor takes no arguments")
 	}
+	if output == "json" {
+		asJSON = true
+	} else if output != "" && output != "table" {
+		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
+	}
+	type doctorCheck struct {
+		Name   string `json:"name"`
+		Status string `json:"status"` // ok|warn|fail
+		Detail string `json:"detail,omitempty"`
+	}
+	var checks []doctorCheck
 	failed := false
+	record := func(status, label, detail string) {
+		checks = append(checks, doctorCheck{label, status, strings.TrimSpace(detail)})
+		if asJSON {
+			return
+		}
+		switch status {
+		case "ok":
+			util.Outf("ok    %s%s", label, detail)
+		case "warn":
+			util.Logf("warn  %s%s", label, detail)
+		default:
+			util.Logf("FAIL  %s%s", label, detail)
+		}
+	}
 	check := func(ok bool, label, detail string) {
 		if ok {
-			util.Outf("ok    %s%s", label, detail)
+			record("ok", label, detail)
 		} else {
-			util.Logf("FAIL  %s%s", label, detail)
+			record("fail", label, detail)
 			failed = true
 		}
 	}
 	warn := func(ok bool, label, detail string) {
 		if ok {
-			util.Outf("ok    %s%s", label, detail)
+			record("ok", label, detail)
 		} else {
-			util.Logf("warn  %s%s", label, detail)
+			record("warn", label, detail)
 		}
 	}
 	kvm := false
@@ -75,9 +106,14 @@ func DoctorCmd(rest []string) error {
 		free := int64(st.Bavail) * st.Bsize
 		warn(free > 1<<30, "disk space", " "+util.HumanSize(free)+" free in "+homeDir())
 	}
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"ok": !failed, "checks": checks}, "", "  ")
+		fmt.Println(string(b))
+	} else if !failed {
+		fmt.Println("all checks passed")
+	}
 	if failed {
 		return errs.Fail(errs.ExitHost, "host check failed")
 	}
-	fmt.Println("all checks passed")
 	return nil
 }

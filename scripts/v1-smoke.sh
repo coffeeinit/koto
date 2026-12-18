@@ -33,4 +33,11 @@ check vm-health-usage 2 -- vm health
 check mmds-version-usage 2 -- vm mmds version set ghost v9
 check metrics-flush-usage 2 -- vm metrics flush
 check firewall-usage 2 -- network firewall add
+check ps-json-alias 0 -- ps -o json
+check ps-format-json 0 -- ps --format json
+check images-json 0 -- images --json
+check volume-json 0 -- volume ls -o json
+check network-json 0 -- network ls --json
+"$KOTO" doctor --json >/tmp/koto-smoke.out 2>&1; d=$?; if { [ "$d" -eq 0 ] || [ "$d" -eq 4 ]; } && grep -q '"checks"' /tmp/koto-smoke.out; then echo "ok   doctor-json (exit $d)"; else echo "FAIL doctor-json exit $d"; fail=1; fi
+KOTO_JSON_ERRORS=1 "$KOTO" inspect --json ghost >/tmp/koto-smoke.out 2>&1; d=$?; if [ "$d" -eq 3 ] && grep -q '"code":3' /tmp/koto-smoke.out; then echo "ok   json-error (exit $d)"; else echo "FAIL json-error exit $d"; cat /tmp/koto-smoke.out; fail=1; fi
 exit $fail
