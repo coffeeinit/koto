@@ -1198,7 +1198,7 @@ Flags are part of the command interface. They are not separate commands.
 | `koto vm metrics export <name>` | `-o` |
 | `koto vm mmds config set <vm>` | `--ipv4`, `--version`, `--disable-host-get` |
 | `koto vm mmds set <vm>` | `-f` |
-| `koto vm network-interface add <vm>` | `--host-dev`, `--mac`, `--mtu`, `--queues`, `--dmb-size` |
+| `koto vm network-interface add <vm>` | `--host-dev`, `--mac`, `--mtu`, `--dmb-size` |
 | `koto vm network-interface rate-limit set <vm> <iface-id>` | `--rx-bw`, `--rx-refill`, `--rx-burst`, `--rx-ops`, `--rx-ops-refill`, `--tx-bw`, `--tx-refill`, `--tx-burst`, `--tx-ops`, `--tx-ops-refill` |
 | `koto vm network-interface rm <vm> <iface-id>` | `--force` |
 | `koto vm pmem add <vm>` | `--id`, `--path`, `--root`, `--readonly` |

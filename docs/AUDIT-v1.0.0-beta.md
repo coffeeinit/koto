@@ -38,3 +38,10 @@ Registry search SKIP when no registry running is expected.
 ## Release gate
 Owner merges main, tags v1.0.0-beta after test-all green except
 registry SKIP. No tag/merge/publish by agent.
+
+## Final verification (bb83ea5 + fix)
+Every claimed item in FIRECRACKER-DOCS-AUDIT/API-COVERAGE re-checked
+against code/help/tests; binary built, node metrics run. One false
+claim found and fixed: network-interface `--queues` was parsed but
+silently unused (non-swagger) — flag/help/doc removed, now errors
+as unknown flag. All other claims verified present.

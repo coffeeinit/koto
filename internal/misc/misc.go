@@ -162,7 +162,7 @@ _koto_completions() {
     network) COMPREPLY=( $(compgen -W "create ls inspect connect disconnect update policy dns route prune rm ip nat firewall" -- "${cur}") ) ;;
     jailer) COMPREPLY=( $(compgen -W "status verify config cgroups limits netns inspect logs cleanup start stop" -- "${cur}") ) ;;
     security) COMPREPLY=( $(compgen -W "check profile" -- "${cur}") ) ;;
-    cpu-template) COMPREPLY=( $(compgen -W "list show init validate" -- "${cur}") ) ;;
+    cpu-template) COMPREPLY=( $(compgen -W "list show init validate helper" -- "${cur}") ) ;;
     snapshot) COMPREPLY=( $(compgen -W "create ls inspect restore export import prune rm" -- "${cur}") ) ;;
     registry) COMPREPLY=( $(compgen -W "ls add inspect login logout rm search" -- "${cur}") ) ;;
     kernel) COMPREPLY=( $(compgen -W "ls install inspect verify use remove" -- "${cur}") ) ;;

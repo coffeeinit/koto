@@ -129,7 +129,7 @@ unknown keys.
 | `sync_snapshot_files` | PUT /snapshot/create | yes | `snapshot create --sync-files` |
 | `clock_realtime` | PUT /snapshot/load | yes | `snapshot restore --clock-realtime` |
 | snapshot `huge_pages` (Snapshot\|None\|Transparent\|2M) | PUT /snapshot/load | yes | `snapshot restore --huge-pages` |
-| `mtu`, `queues` | PUT /network-interfaces | yes | `vm network-interface add --mtu --queues` |
+| `mtu` | PUT /network-interfaces | yes | `vm network-interface add --mtu` |
 | `discard`, `image_format` Raw\|Vmdk, `blk_size`, `num_queues`, topology, socket | PUT /drives | yes | `vm drive attach --discard --image-format --blk-size --num-queues` |
 | serial `rate_limiter` | PUT /serial | yes | `vm serial set --bw-bytes --bw-burst --bw-refill --ops-size --ops-refill` |
 | machine `mem_backend` File\|SharedMemfd | PUT/PATCH /machine-config | yes | `vm machine-config set --mem-backend File:/path\|SharedMemfd:/path` |

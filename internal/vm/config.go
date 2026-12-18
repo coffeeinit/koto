@@ -2092,8 +2092,8 @@ func NetworkInterfaceCmd(rest []string) error {
 			v.MAC, v.IP, v.TapName(), v.MAC, v.Eth0MTU, v.Eth0DmbSizeMiB,
 			rlJSON(v.RxRateLimiter), rlJSON(v.TxRateLimiter))
 		for _, e := range v.ExtraInterfaces {
-			util.Outf("%s %s %s host_dev_name=%s guest_mac=%s ip=%s mtu=%d dmb_size_mib=%d queues=%d rx_rate_limiter=%s tx_rate_limiter=%s",
-				e.ID, e.MAC, e.HostDev, e.HostDev, e.MAC, e.IP, e.MTU, e.DmbSizeMiB, e.Queues,
+			util.Outf("%s %s %s host_dev_name=%s guest_mac=%s ip=%s mtu=%d dmb_size_mib=%d rx_rate_limiter=%s tx_rate_limiter=%s",
+				e.ID, e.MAC, e.HostDev, e.HostDev, e.MAC, e.IP, e.MTU, e.DmbSizeMiB,
 				rlJSON(e.RxRateLimiter), rlJSON(e.TxRateLimiter))
 		}
 	case "set":
@@ -2204,13 +2204,12 @@ func NetworkInterfaceCmd(rest []string) error {
 		util.Outf("%s", ifaceID)
 	case "add":
 		var id, hostDev, mac string
-		var mtu, queues, dmb int
+		var mtu, dmb int
 		fs := cli.NewFlags()
 		fs.Str("id", &id)
 		fs.Str("host-dev", &hostDev)
 		fs.Str("mac", &mac)
 		fs.Int("mtu", &mtu)
-		fs.Int("queues", &queues)
 		fs.Int("dmb-size-mib,dmb-size", &dmb)
 		rlFlags := registerNetRateLimitFlags(fs)
 		if _, err := fs.Parse(rest[2:], cli.UsageVmNetworkInterfaceAdd); err != nil {
@@ -2275,7 +2274,7 @@ func NetworkInterfaceCmd(rest []string) error {
 			}
 		}
 		v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{
-			ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, Queues: queues, DmbSizeMiB: dmb,
+			ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, DmbSizeMiB: dmb,
 			RxRateLimiter: rx, TxRateLimiter: tx,
 		})
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {

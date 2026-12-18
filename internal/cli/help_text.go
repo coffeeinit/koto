@@ -716,7 +716,7 @@ to clear it.
 	UsageVmNetwork                      = "usage: koto vm network <ls|add|remove>"
 	UsageVmNetworkAdd                   = "usage: koto vm network add NAME NETWORK"
 	UsageVmNetworkInterface             = "usage: koto vm network-interface %s VM"
-	UsageVmNetworkInterfaceAdd          = "usage: koto vm network-interface add VM --id ID [--host-dev TAP] [--mac MAC] [--mtu N] [--queues N] [--dmb-size-mib N] [--rx-bw BYTES] [--tx-bw BYTES]"
+	UsageVmNetworkInterfaceAdd          = "usage: koto vm network-interface add VM --id ID [--host-dev TAP] [--mac MAC] [--mtu N] [--dmb-size-mib N] [--rx-bw BYTES] [--tx-bw BYTES]"
 	UsageVmNetworkInterfaceD0F8         = "usage: koto vm network-interface <ls|add|set|rm|mac|rate-limit>"
 	UsageVmNetworkInterfaceRateLimit    = "usage: koto vm network-interface rate-limit <set|rm> VM IFACE-ID"
 	UsageVmNetworkInterfaceRateLimitRm  = "usage: koto vm network-interface rate-limit rm VM IFACE-ID"
