@@ -227,7 +227,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 					return errs.Fail(errs.ExitBuild, "copy %s: %v", sRel, err)
 				}
 				if info.IsDir() {
-					if err := util.CopyTree(srcAbs, dstAbs); err != nil {
+					if err := copyContextDir(contextDir, srcAbs, dstAbs, loadKotoIgnore(contextDir)); err != nil {
 						return errs.Fail(errs.ExitBuild, "copy dir: %v", err)
 					}
 				} else {

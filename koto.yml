@@ -14,5 +14,6 @@ memory: 256MiB
 cpu_template: None
 tmpfs:
   - /tmp:size=64M,mode=1777
+  # squashfs defaults also add /run, /var/log, /var/tmp automatically
 isolate_localhost: true
 egress: nat

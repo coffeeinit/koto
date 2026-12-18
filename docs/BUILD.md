@@ -69,3 +69,26 @@ https://www.varcore.dev/blog/container-image-builds-buildkit-buildah-and-kaniko-
 - Networking: Firecracker provides virtio-net/TAP only; filtering
   and NAT are host responsibilities (koto: TAP+bridge+NAT+nftables,
   localhost isolation by default). Same split as AWS's design.
+
+## Build sources
+
+Local directory (context = koto.yml directory):
+
+    koto build -f ./koto.yml [-t NAME:TAG] [--format ext4|squashfs] [--json]
+    koto run -f ./koto.yml IMAGE
+
+`copy:`/`files:` entries resolve inside the context; paths escaping
+it are rejected. `.kotoignore` in the context root excludes paths
+(glob per line, `#` comments, trailing `/` = directory); `.git` is
+always excluded.
+
+GitHub / git URL (shallow clone, koto.yml found at repo root or
+subdir, clone removed after build, credentials in URLs are redacted
+from logs/errors and never stored):
+
+    koto build github.com/owner/repo[@ref][#subdir] [--json]
+    koto build https://github.com/owner/repo.git#branch:subdir
+    koto convert github.com/owner/repo@ref
+
+This is the entry point koto-central calls: backend runs the build
+on the host and streams `--json` NDJSON progress to the UI.
