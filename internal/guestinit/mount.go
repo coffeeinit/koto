@@ -172,16 +172,49 @@ func copyTree(src, dst string) error {
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			info, _ := d.Info()
+			mode := os.FileMode(0o755)
+			if info != nil {
+				mode = info.Mode().Perm()
+			}
+			if err := os.MkdirAll(target, mode); err != nil {
+				return err
+			}
+			_ = os.Chmod(target, mode)
+			if info != nil {
+				if st, ok := info.Sys().(*syscall.Stat_t); ok {
+					_ = os.Chown(target, int(st.Uid), int(st.Gid))
+				}
+			}
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
 			return err
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			// Preserve symlinks (e.g. /etc/nginx/modules ->
+			// /usr/lib/nginx/modules); dropping them breaks apps.
+			link, err := os.Readlink(p)
+			if err != nil {
+				return nil
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			return os.Symlink(link, target)
+		}
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		return copyFile(p, target, info.Mode().Perm())
+		if err := copyFile(p, target, info.Mode().Perm()); err != nil {
+			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			_ = os.Chown(target, int(st.Uid), int(st.Gid))
+		}
+		return nil
 	})
 }
 

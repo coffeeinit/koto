@@ -146,8 +146,8 @@ if [ -e /dev/kvm ]; then
   run vm-exec ok exec_retry "$VM" /bin/sh -c 'echo exec-ok; uname -a'
   run vm-logs ok "$KOTO" logs "$VM"
   run vm-port ok "$KOTO" port "$VM3"
-  run http-port-check ok --timeout 120 sh -c 'for i in $(seq 1 30); do curl -fsS -m 3 http://127.0.0.1:18080/ && exit 0; sleep 2; done; echo "curl 127.0.0.1:18080 failed, diagnostics:"; ss -tlnp 2>/dev/null | grep -E "18080|:80 " || true; sudo nft list ruleset 2>/dev/null | grep -B2 -A2 18080 || nft list ruleset 2>/dev/null | grep -B2 -A2 18080 || true; cat /proc/sys/net/ipv4/conf/kotobr0/route_localnet 2>/dev/null || true; exit 1'
-  run http-guest-ip ok --timeout 60 sh -c "ip=\$(\"$KOTO\" inspect \"$VM3\" | grep -o '\"GuestIP\": \"[^\"]*\"' | head -1 | cut -d'\"' -f4); echo guest=\$ip; curl -fsS -m 5 http://\$ip/ | head -3"
+  run http-port-check ok --timeout 120 sh -c 'for i in $(seq 1 30); do curl -fsS -m 3 http://127.0.0.1:18080/ && exit 0; sleep 2; done; echo "curl 127.0.0.1:18080 failed, diagnostics:"; ss -tlnp 2>/dev/null | grep -E "18080|:80 " || true; sudo nft list ruleset 2>/dev/null | grep -B2 -A2 18080 || nft list ruleset 2>/dev/null | grep -B2 -A2 18080 || true; cat /proc/sys/net/ipv4/conf/kotobr0/route_localnet 2>/dev/null || true; echo "--- nginx VM logs tail ---"; '"$KOTO"' logs '"$VM3"' 2>&1 | tail -40; echo "--- guest net ---"; '"$KOTO"' exec '"$VM3"' /bin/sh -c "ip addr; ip route; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || cat /proc/net/tcp; ps aux 2>/dev/null || ps" 2>&1 | tail -40; exit 1'
+  run http-guest-ip ok --timeout 60 sh -c "ip=\$(\"$KOTO\" inspect \"$VM3\" | grep -o '\"GuestIP\": \"[^\"]*\"' | head -1 | cut -d'\"' -f4); echo guest=\$ip; out=\$(curl -fsS -m 5 http://\$ip/) || exit 1; printf '%s\n' \"\$out\" | head -3"
   run vm-stats ok "$KOTO" stats "$VM"
   run vm-inspect ok "$KOTO" inspect "$VM"
   run vm-machine-config ok "$KOTO" vm machine-config show "$VM"

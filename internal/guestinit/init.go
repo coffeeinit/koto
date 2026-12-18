@@ -35,6 +35,7 @@ func RunInit() int {
 	// After the overlay pivot (or fallback): fresh writable tmpfs
 	// paths preserving image dir skeletons (nginx log/cache dirs).
 	mountWritableTmpfs()
+	bringUpInterfaces()
 	makeDevLinks()
 	copyEtc()
 	applyHostname(cfg)

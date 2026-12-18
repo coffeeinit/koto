@@ -4,17 +4,21 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -42,6 +46,77 @@ type ociManifest struct {
 	Manifests     []ociDescriptor `json:"manifests"`
 }
 
+// Pull download tuning. No total client timeout: a large layer on a
+// slow link legitimately takes >60s (php layer stream died at the old
+// 60s http.Client.Timeout). Instead: dial/TLS/header timeouts, a
+// per-read idle watchdog, and per-layer retry with backoff. Completed
+// layers live in the blob cache, so a retry/resume never re-downloads
+// layers already fetched.
+var (
+	pullAttempts    = 4
+	pullIdleTimeout = 30 * time.Second
+	pullBackoff     = time.Second
+)
+
+func pullHTTPClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
+	}}
+}
+
+// idleWatchdog cancels ctx when no bytes arrive for pullIdleTimeout.
+type idleWatchdog struct {
+	last   atomic.Int64
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func startIdleWatchdog(ctx context.Context) (context.Context, *idleWatchdog) {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &idleWatchdog{cancel: cancel, done: make(chan struct{})}
+	w.touch()
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-w.done:
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, w.last.Load())) > pullIdleTimeout {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, w
+}
+func (w *idleWatchdog) touch() { w.last.Store(time.Now().UnixNano()) }
+func (w *idleWatchdog) stop()  { close(w.done); w.cancel() }
+
+type idleReader struct {
+	r io.Reader
+	w *idleWatchdog
+}
+
+func (r idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.w.touch()
+	}
+	return n, err
+}
+
+func pullSleep(attempt int) {
+	if pullBackoff > 0 {
+		time.Sleep(pullBackoff << attempt)
+	}
+}
+
 // PullOCINative downloads an OCI/Docker image using the standard Distribution v2 HTTP API
 // into bundleDir ({bundleDir}/config.json + {bundleDir}/rootfs) with SHA256 digest checks
 // and whiteout handling, without needing skopeo or umoci.
@@ -51,7 +126,7 @@ func PullOCINative(ref ImageRef, bundleDir string) error {
 
 func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) error {
 	baseURL, repo := registryBaseURL(ref)
-	hc := &http.Client{Timeout: 60 * time.Second}
+	hc := pullHTTPClient()
 
 	accept := strings.Join([]string{
 		"application/vnd.oci.image.manifest.v1+json",
@@ -313,6 +388,35 @@ func PushOCINative(ref ImageRef, layerTar, cfgData []byte, annotationRef string)
 }
 
 func ociRequest(hc *http.Client, targetURL, accept, credHost, bearer string) ([]byte, string, error) {
+	var lastErr error
+	for attempt := 0; attempt < pullAttempts; attempt++ {
+		data, tok, err := ociRequestOnce(hc, targetURL, accept, credHost, bearer)
+		if err == nil {
+			return data, tok, nil
+		}
+		lastErr = err
+		if tok != "" {
+			bearer = tok
+		}
+		if !retryablePullErr(err) {
+			break
+		}
+		pullSleep(attempt)
+	}
+	return nil, bearer, lastErr
+}
+
+func retryablePullErr(err error) bool {
+	msg := err.Error()
+	for _, code := range []string{"HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404"} {
+		if strings.Contains(msg, code) {
+			return false
+		}
+	}
+	return true
+}
+
+func ociRequestOnce(hc *http.Client, targetURL, accept, credHost, bearer string) ([]byte, string, error) {
 	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
 		return nil, bearer, errs.Fail(errs.ExitFailed, "%v", err)
@@ -427,11 +531,42 @@ func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost,
 // fetchAndExtractLayer extracts a layer, downloading it into the
 // content-addressed blob cache only when absent. Returns cached=true
 // when no network download happened.
-func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) (bool, error) {
-	if path, ok := cachedBlob(expectedDigest); ok {
-		return true, extractBlobFile(path, rootfs)
+type extractError struct{ err error }
+
+func wrapExtract(err error) error {
+	if err == nil {
+		return nil
 	}
-	req, err := http.NewRequest("GET", blobURL, nil)
+	return extractError{err}
+}
+
+func (e extractError) Error() string { return e.err.Error() }
+
+func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) (bool, error) {
+	var lastErr error
+	for attempt := 0; attempt < pullAttempts; attempt++ {
+		cached, err := fetchAndExtractLayerOnce(hc, blobURL, expectedDigest, credHost, bearer, rootfs)
+		if err == nil {
+			return cached, nil
+		}
+		lastErr = err
+		var ee extractError
+		if errors.As(err, &ee) || !retryablePullErr(err) {
+			break
+		}
+		// Completed layers are in the blob cache; only this layer retries.
+		pullSleep(attempt)
+	}
+	return false, lastErr
+}
+
+func fetchAndExtractLayerOnce(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) (bool, error) {
+	if path, ok := cachedBlob(expectedDigest); ok {
+		return true, wrapExtract(extractBlobFile(path, rootfs))
+	}
+	ctx, watchdog := startIdleWatchdog(context.Background())
+	defer watchdog.stop()
+	req, err := http.NewRequestWithContext(ctx, "GET", blobURL, nil)
 	if err != nil {
 		return false, errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -452,7 +587,7 @@ func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, be
 			if terr != nil {
 				return false, terr
 			}
-			req2, _ := http.NewRequest("GET", blobURL, nil)
+			req2, _ := http.NewRequestWithContext(ctx, "GET", blobURL, nil)
 			req2.Header.Set("Authorization", "Bearer "+newTok)
 			resp, err = hc.Do(req2)
 			if err != nil {
@@ -479,7 +614,7 @@ func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, be
 	}
 	defer os.Remove(tmpBlob.Name()) // partial download cleanup
 	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmpBlob, hasher), resp.Body); err != nil {
+	if _, err := io.Copy(io.MultiWriter(tmpBlob, hasher), idleReader{resp.Body, watchdog}); err != nil {
 		tmpBlob.Close()
 		return false, errs.Fail(errs.ExitFailed, "stream layer: %v", err)
 	}
@@ -502,10 +637,10 @@ func fetchAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, be
 		} else {
 			_ = os.Chmod(cachePath, 0o600)
 		}
-		return false, extractBlobFile(cachePath, rootfs)
+		return false, wrapExtract(extractBlobFile(cachePath, rootfs))
 	}
 	defer os.Remove(tmpName)
-	return false, extractBlobFile(tmpName, rootfs)
+	return false, wrapExtract(extractBlobFile(tmpName, rootfs))
 }
 
 // extractBlobFile extracts a (possibly gzipped) layer tar from disk.
