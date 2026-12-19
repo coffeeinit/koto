@@ -235,10 +235,64 @@ add chain inet koto forward { type filter hook forward priority -1; policy accep
 	return nil
 }
 
+// tapAddArgs builds the `ip tuntap add` argv for a VM tap. A positive
+// ownerUID adds `user <uid> group <gid>`: Firecracker under the jailer
+// runs as that uid/gid and TUNSETIFF on a root-owned tap fails with
+// "Operation not permitted" at network-interfaces setup. ownerUID <= 0
+// keeps the historic root-owned tap for unjailed Firecracker (root).
+func tapAddArgs(tap string, ownerUID, ownerGID int) []string {
+	args := []string{"tuntap", "add", "dev", tap, "mode", "tap"}
+	if ownerUID > 0 {
+		args = append(args, "user", strconv.Itoa(ownerUID), "group", strconv.Itoa(ownerGID))
+	}
+	return args
+}
+
+// tapHasCarrier reports whether a tap has carrier, i.e. a process holds
+// it open (a running Firecracker). A stale tap left by a stopped or
+// failed VM has no carrier. Read errors count as carrier present so a
+// live tap is never deleted on a guess.
+func tapHasCarrier(tap string) bool {
+	data, err := os.ReadFile("/sys/class/net/" + tap + "/carrier")
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(data)) == "1"
+}
+
+// tapRecreateDecision decides what VMNetUp does with a pre-existing tap.
+// ip tuntap has no chown, so a jailer-owned tap replaces a stale one
+// (delete + recreate with owner). A tap with carrier belongs to a
+// running VM and must never be deleted.
+func tapRecreateDecision(ownerUID int, exists, carrierUp bool) (recreate bool, err error) {
+	if !exists || ownerUID <= 0 {
+		return false, nil
+	}
+	if carrierUp {
+		return false, errs.Fail(errs.ExitFailed, "tap device is in use by a running process; refusing to recreate it for jailer ownership")
+	}
+	return true, nil
+}
+
 // VMNetUp creates a tap device for a VM and attaches it to the bridge.
-func VMNetUp(tap, bridge string) error {
-	if !linkExists(tap) {
-		if err := util.RunTool("ip", "tuntap", "add", "dev", tap, "mode", "tap"); err != nil {
+// ownerUID/ownerGID name the jailer uid/gid in jailer mode (tap owned
+// by them so jailed Firecracker can open it); pass 0, 0 unjailed.
+func VMNetUp(tap, bridge string, ownerUID, ownerGID int) error {
+	exists := linkExists(tap)
+	recreate, err := tapRecreateDecision(ownerUID, exists, exists && tapHasCarrier(tap))
+	if err != nil {
+		return err
+	}
+	if recreate {
+		// Stale tap from an earlier start (root-owned, or owned by a
+		// previous jailer uid): no chown exists, so recreate it.
+		if err := util.RunTool("ip", "link", "del", tap); err != nil {
+			return err
+		}
+		exists = false
+	}
+	if !exists {
+		if err := util.RunTool("ip", tapAddArgs(tap, ownerUID, ownerGID)...); err != nil {
 			return err
 		}
 	}

@@ -88,7 +88,26 @@ func prepareRestore(name string) error {
 	if err := network.HostSetup(n); err != nil {
 		return err
 	}
-	if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
+	// Jailed Firecracker needs a tap owned by the jailer uid/gid;
+	// mirror the supervisor spec resolution (sidecar, then record).
+	var spec jailer.Spec
+	if loaded, lerr := jailer.LoadSpec(v.Name); lerr == nil && loaded.Enabled {
+		spec = loaded
+	}
+	if v.Jailer != nil && v.Jailer.Enabled {
+		spec = *v.Jailer
+	}
+	tapUID, tapGID := 0, 0
+	if spec.Enabled {
+		tapUID, tapGID = spec.UID, spec.GID
+		if tapUID <= 0 {
+			tapUID = 1000
+		}
+		if tapGID <= 0 {
+			tapGID = 1000
+		}
+	}
+	if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 		return err
 	}
 	ports, err := network.PortsUp(v.Ports, v.IP, n)

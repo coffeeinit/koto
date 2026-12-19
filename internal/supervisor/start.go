@@ -33,6 +33,33 @@ import (
 // guestCID is the vsock context id of the guest.
 const guestCID = 3
 
+// jailerTapOwner returns the uid/gid that must own the VM tap devices:
+// the jailer uid/gid in jailer mode, so jailed Firecracker can open the
+// tap (TUNSETIFF on a root-owned tap fails with EPERM). Resolution
+// mirrors Supervise: an enabled sidecar spec, overridden by an enabled
+// record spec; uid/gid default to 1000 like BuildJailerArgs. Unjailed
+// VMs return 0, 0 and keep root-owned taps.
+func jailerTapOwner(v *vm.KotoVM) (uid, gid int) {
+	var spec jailer.Spec
+	if loaded, err := jailer.LoadSpec(v.Name); err == nil && loaded.Enabled {
+		spec = loaded
+	}
+	if v.Jailer != nil && v.Jailer.Enabled {
+		spec = *v.Jailer
+	}
+	if !spec.Enabled {
+		return 0, 0
+	}
+	uid, gid = spec.UID, spec.GID
+	if uid <= 0 {
+		uid = 1000
+	}
+	if gid <= 0 {
+		gid = 1000
+	}
+	return uid, gid
+}
+
 // StartVM starts a VM. With foreground set, it runs the supervisor in this process.
 // Otherwise it starts a detached supervisor process.
 func StartVM(v *vm.KotoVM, foreground bool) error {
@@ -86,7 +113,8 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		if err := network.HostSetup(effNet); err != nil {
 			return err
 		}
-		if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
+		tapUID, tapGID := jailerTapOwner(v)
+		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
 		}
 		for _, e := range v.ExtraInterfaces {
@@ -100,7 +128,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			if err := network.HostSetup(effectiveVMNetwork(v, en)); err != nil {
 				return err
 			}
-			if err := network.VMNetUp(e.HostDev, en.Bridge); err != nil {
+			if err := network.VMNetUp(e.HostDev, en.Bridge, tapUID, tapGID); err != nil {
 				return err
 			}
 		}
