@@ -185,12 +185,15 @@ func install(name, file, version string) error {
 		}
 	}
 	if src == file {
-		if err := util.CloneFile(file, dst, 0o600); err != nil {
+		if err := util.CloneFile(file, dst, 0o644); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
-	} else if err := util.LinkOrClone(src, dst, 0o600); err != nil {
+	} else if err := util.LinkOrClone(src, dst, 0o644); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	// Jailer uid must read the kernel in the chroot. Hardlinks share
+	// one inode, so repair mode here for old 0600 installs too.
+	_ = os.Chmod(dst, 0o644)
 	k := &Kernel{Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}
 	if err := util.WriteJSON(filepath.Join(dirOf(name), "kernel.json"), k); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)

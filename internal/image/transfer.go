@@ -34,6 +34,50 @@ func ResolveRegistryRef(s string) (ImageRef, error) {
 	return ref, nil
 }
 
+// loadImageForPush finds the local image to push to ref. The
+// destination registry is not part of the local identity: an image
+// pulled as docker.io/nginx:alpine must push to
+// localhost:5000/nginx:alpine without a manual tag first, the same
+// way ResolveImage finds it by unqualified name. Lookup order:
+// exact registry record, then no-registry record, then any local
+// image with the same repo:tag, preferring docker.io, then
+// no-registry, then the first match.
+func loadImageForPush(ref ImageRef) (*Image, error) {
+	if img, err := LoadImage(ref); err == nil {
+		return img, nil
+	}
+	if ref.Registry != "" {
+		if img, err := LoadImage(ImageRef{Repo: ref.Repo, Tag: ref.Tag}); err == nil {
+			return img, nil
+		}
+	}
+	var local, fallback *Image
+	for _, img := range ListImages() {
+		if img.Name != ref.Repo || img.Tag != ref.Tag {
+			continue
+		}
+		switch img.Registry {
+		case "docker.io":
+			return img, nil
+		case "":
+			if local == nil {
+				local = img
+			}
+		default:
+			if fallback == nil {
+				fallback = img
+			}
+		}
+	}
+	if local != nil {
+		return local, nil
+	}
+	if fallback != nil {
+		return fallback, nil
+	}
+	return nil, errs.NotFound("image", ref.String())
+}
+
 // PushCmd implements `koto push [REGISTRY/]REPO:TAG` purely via Koto's native OCI Distribution v2 client
 // (no docker daemon or skopeo required).
 func PushCmd(rest []string) error {
@@ -51,12 +95,11 @@ func PushCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
-	img, err := LoadImage(ref)
+	img, err := loadImageForPush(ref)
 	if err != nil {
-		img, err = LoadImage(ImageRef{Repo: ref.Repo, Tag: ref.Tag})
-		if err != nil {
-			return errs.NotFound("image", args[0])
-		}
+		return errs.Fail(errs.ExitNotFound,
+			"image %q not found locally; pull it first (koto pull %s) or tag a local image as %s",
+			args[0], ImageRef{Repo: ref.Repo, Tag: ref.Tag}.String(), args[0])
 	}
 	if err := state.EnsureHome(); err != nil {
 		return err

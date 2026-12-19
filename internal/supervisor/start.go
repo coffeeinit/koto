@@ -33,6 +33,33 @@ import (
 // guestCID is the vsock context id of the guest.
 const guestCID = 3
 
+// jailerTapOwner returns the uid/gid that must own the VM tap devices:
+// the jailer uid/gid in jailer mode, so jailed Firecracker can open the
+// tap (TUNSETIFF on a root-owned tap fails with EPERM). Resolution
+// mirrors Supervise: an enabled sidecar spec, overridden by an enabled
+// record spec; uid/gid default to 1000 like BuildJailerArgs. Unjailed
+// VMs return 0, 0 and keep root-owned taps.
+func jailerTapOwner(v *vm.KotoVM) (uid, gid int) {
+	var spec jailer.Spec
+	if loaded, err := jailer.LoadSpec(v.Name); err == nil && loaded.Enabled {
+		spec = loaded
+	}
+	if v.Jailer != nil && v.Jailer.Enabled {
+		spec = *v.Jailer
+	}
+	if !spec.Enabled {
+		return 0, 0
+	}
+	uid, gid = spec.UID, spec.GID
+	if uid <= 0 {
+		uid = 1000
+	}
+	if gid <= 0 {
+		gid = 1000
+	}
+	return uid, gid
+}
+
 // StartVM starts a VM. With foreground set, it runs the supervisor in this process.
 // Otherwise it starts a detached supervisor process.
 func StartVM(v *vm.KotoVM, foreground bool) error {
@@ -86,7 +113,8 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		if err := network.HostSetup(effNet); err != nil {
 			return err
 		}
-		if err := network.VMNetUp(v.TapName(), n.Bridge); err != nil {
+		tapUID, tapGID := jailerTapOwner(v)
+		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
 		}
 		for _, e := range v.ExtraInterfaces {
@@ -100,7 +128,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			if err := network.HostSetup(effectiveVMNetwork(v, en)); err != nil {
 				return err
 			}
-			if err := network.VMNetUp(e.HostDev, en.Bridge); err != nil {
+			if err := network.VMNetUp(e.HostDev, en.Bridge, tapUID, tapGID); err != nil {
 				return err
 			}
 		}
@@ -176,7 +204,7 @@ func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
 	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
 		return "", err
 	}
-	if err := util.CloneFile(img.Rootfs(), dst, 0o600); err != nil {
+	if err := util.CloneFile(img.Rootfs(), dst, 0o644); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "copy ext4 rootfs for vm %s: %v", v.Name, err)
 	}
 	return dst, growExt4ToDiskSize(v, dst)
@@ -204,7 +232,7 @@ func ensureVMOverlay(v *vm.KotoVM) (string, error) {
 	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, sizeArg); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "create overlay disk for vm %s: %v", v.Name, err)
 	}
-	_ = os.Chmod(dst, 0o600)
+	_ = os.Chmod(dst, 0o644) // jailer uid gets ownership at stage time
 	return dst, nil
 }
 
@@ -482,7 +510,8 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			if seccompFile != "" && strings.HasSuffix(strings.ToLower(seccompFile), ".bpf") {
 				toStage = append(toStage, seccompFile)
 			}
-			chrootMap, err = jailer.StageIntoChroot(chrootRoot, toStage)
+			_ = jailer.CleanStaleChroot(chrootRoot)
+			chrootMap, err = jailer.StageIntoChrootFor(chrootRoot, toStage, jailSpec.UID, jailSpec.GID)
 			if err != nil {
 				pw.Close()
 				<-copyDone
@@ -935,8 +964,15 @@ func consoleExitCode(path string) int {
 // KillProcess sends SIGKILL to the Firecracker process of a VM record.
 func KillProcess(v *vm.KotoVM) {
 	cur, err := vm.ReadRecord(v.Name)
-	if err == nil && cur.FCPID > 0 {
-		_ = syscall.Kill(cur.FCPID, syscall.SIGKILL)
+	if err != nil {
+		cur = v
+	}
+	// Kill firecracker/jailer and supervisor. Stale pids from an exited
+	// record still hold the chroot binary and drives; rm must reap them.
+	for _, pid := range []int{cur.FCPID, cur.PID, v.FCPID, v.PID} {
+		if pid > 0 && pid != os.Getpid() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
 

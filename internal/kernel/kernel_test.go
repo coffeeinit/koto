@@ -32,3 +32,24 @@ func TestKernelInstallVerifyAndUse(t *testing.T) {
 		t.Fatalf("kernel rm -f (force=true): %v", err)
 	}
 }
+
+func TestKernelInstallModeJailerReadable(t *testing.T) {
+	t.Setenv("KOTO_HOME", filepath.Join(t.TempDir(), "koto"))
+	if err := state.EnsureHome(); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "vmlinux")
+	if err := os.WriteFile(src, []byte("\x7fELFdummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := install("fc-test", src, "6.1"); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(dirOf("fc-test"), "vmlinux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o644 {
+		t.Fatalf("kernel mode = %v, want 0644", st.Mode())
+	}
+}

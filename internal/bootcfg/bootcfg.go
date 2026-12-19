@@ -202,6 +202,9 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 		return nil, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	err := util.RunTool("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-d", in.SeedDir, in.ConfigDrivePath, "8M")
+	if err == nil {
+		_ = os.Chmod(in.ConfigDrivePath, 0o644) // jailer uid reads config drive
+	}
 	_ = os.RemoveAll(in.SeedDir)
 	if err != nil {
 		return nil, err

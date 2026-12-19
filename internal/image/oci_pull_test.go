@@ -43,6 +43,7 @@ func shaHex(b []byte) string {
 }
 
 func TestPullOCINativeWithLayersAndWhiteouts(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
 
 	layer1 := makeGzipTar(t, map[string]string{

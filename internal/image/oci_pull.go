@@ -60,6 +60,10 @@ var (
 
 func pullHTTPClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{
+		// Honor HTTPS_PROXY/NO_PROXY like Docker and curl; a custom
+		// Transport with no Proxy field dials direct and breaks
+		// pulls on proxied networks (TLS handshake garbage).
+		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
