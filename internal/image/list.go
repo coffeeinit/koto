@@ -6,6 +6,18 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
+// displayRepository is the REPOSITORY column value, Docker-style:
+// the registry prefix shows for non-docker.io images so duplicate
+// repo:tag rows from different registries stay distinguishable
+// (localhost:5000/nginx vs nginx). docker.io and local images print
+// bare, like Docker. Raw Name/Registry stay in the JSON row.
+func displayRepository(img *Image) string {
+	if img.Registry != "" && img.Registry != "docker.io" {
+		return img.Registry + "/" + img.Name
+	}
+	return img.Name
+}
+
 // ImagesCmd implements koto images.
 func ImagesCmd(rest []string) error {
 	var digests bool
@@ -27,7 +39,9 @@ func ImagesCmd(rest []string) error {
 	}
 	for _, img := range ListImages() {
 		rows = append(rows, map[string]any{
-			"Repository": img.Name,
+			"Repository": displayRepository(img),
+			"Name":       img.Name,
+			"Registry":   img.Registry,
 			"Tag":        img.Tag,
 			"ImageID":    img.ID,
 			"Digest":     img.Digest,
