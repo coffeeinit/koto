@@ -15,6 +15,7 @@ import (
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/misc"
 	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/nodeagent"
 	"github.com/coffeeinit/koto/internal/osbase"
 	"github.com/coffeeinit/koto/internal/profile"
 	"github.com/coffeeinit/koto/internal/security"
@@ -136,6 +137,18 @@ func dispatch(argv []string) error {
 	case "port-forward":
 		return vm.PortForward(rest)
 	case "agent":
+		// Node agent verbs dial Central outbound. Guest agent verbs
+		// keep their VM argument form: agent status VM.
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "join", "run", "leave":
+				return nodeagent.Group(rest, agentExecutor)
+			case "status":
+				if len(rest) == 1 {
+					return nodeagent.Group(rest, agentExecutor)
+				}
+			}
+		}
 		return guestagent.AgentGroup(rest)
 	case "events":
 		return events.CommandAt(state.StatePath("events.log"), rest)

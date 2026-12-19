@@ -49,7 +49,7 @@ Storage and networking
 Snapshots, access and observability
   snapshot create|ls|inspect|restore|export|import|prune|rm
   checkpoint create|restore|ls
-  agent install|status|restart|logs
+  agent join|run|status|leave (node) · agent install|status|restart|logs VM (guest)
   console attach|detach|logs|inspect
   metrics host|node|firecracker
   jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
@@ -354,7 +354,7 @@ registration is v1.1; role is standalone.
   logs [--tail N]    Last N console-log lines per VM, prefixed [vm] (default 50, capped at 1000 per VM)
 `,
 	"version":  "usage: koto version [--json]\n",
-	"agent":    "usage: koto agent <install|status|restart|logs> VM\n\nThe guest agent is /koto-init (PID 1) over vsock. install verifies it answers; restart needs a VM restart.\n",
+	"agent":    "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM\n\nNode agent dials Central outbound; no inbound port. join --central <url> --token <join-token> [--name N] [--region R] [--label k=v]. The guest agent is /koto-init (PID 1) over vsock.\n",
 	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",
 	"port":     "usage: koto port <publish|ls|inspect|update|rm> [VM] [HOST:GUEST[/tcp|udp]]\n\nNo host ports are published unless you ask.\n",
 	"init":     "usage: koto init [--simple|--full|--compose]\n\nWrites a starter koto.yml (Simple Docker-like YAML by default, or Full koto: 1 with --full).\n",
@@ -409,6 +409,7 @@ registration is v1.1; role is standalone.
 const (
 	UsageAgent                       = "usage: koto agent %s VM"
 	UsageAgent4622                   = "usage: koto agent <install|status|restart|logs> VM"
+	UsageAgentNode                   = "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM (guest agent)\n\n  join    --central <url> --token <join-token> [--name N] [--region R] [--label k=v]...\n  run     outbound loop to Central; no inbound port\n  status  show node agent config (no token value)\n  leave   remove node agent config\n"
 	UsageApply                       = "usage: koto apply [-f FILE] [--dry-run]"
 	UsageAttach                      = "usage: koto attach NAME"
 	UsageBuildCache                  = "usage: koto build cache <ls|prune>"

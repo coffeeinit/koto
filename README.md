@@ -256,6 +256,31 @@ The companion `koto-registry` is a pure-Go OCI Distribution v2 server with plugg
 | `4` | Host problem |
 | `5` | Build failed |
 
+## Central node agent (outbound)
+
+Central is the control plane. Each node runs the agent. The agent
+dials out to Central HTTPS. Central never dials the node. The node
+opens no inbound port, so it works behind NAT.
+
+```bash
+# 1. In Central: Nodes -> Create join token. Copy the join command.
+# 2. On the node (token lives 15 minutes, one use):
+koto agent join --central https://central.example.com --token <join-token> --region mumbai --label pool=general
+# 3. Run the agent (or install deploy/koto-agent.service):
+koto agent run
+koto agent status   # node agent config, no token value
+koto agent leave    # remove agent config
+```
+
+Join trades the one-time token for a node token. Config rests at
+`$KOTO_HOME/agent.json` with mode `0600`. The agent sends a heartbeat
+each 10 seconds, VM sync on change plus a full sync each 60 seconds,
+and long-polls Central for commands. It runs each command on local VM
+operations and posts the result. Reconnect uses exponential backoff.
+SIGTERM stops the loop clean. Guest agent verbs keep their form:
+`koto agent status VM`.
+
+
 ## Development and testing
 
 ```bash
