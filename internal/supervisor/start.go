@@ -176,7 +176,7 @@ func vmRootfsPath(v *vm.KotoVM, img *image.Image) (string, error) {
 	if err := os.MkdirAll(vm.Dir(v.Name), 0o700); err != nil {
 		return "", err
 	}
-	if err := util.CloneFile(img.Rootfs(), dst, 0o600); err != nil {
+	if err := util.CloneFile(img.Rootfs(), dst, 0o644); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "copy ext4 rootfs for vm %s: %v", v.Name, err)
 	}
 	return dst, growExt4ToDiskSize(v, dst)
@@ -204,7 +204,7 @@ func ensureVMOverlay(v *vm.KotoVM) (string, error) {
 	if err := util.RunTool("mkfs.ext4", "-q", "-F", dst, sizeArg); err != nil {
 		return "", errs.Fail(errs.ExitFailed, "create overlay disk for vm %s: %v", v.Name, err)
 	}
-	_ = os.Chmod(dst, 0o600)
+	_ = os.Chmod(dst, 0o644) // jailer uid gets ownership at stage time
 	return dst, nil
 }
 
@@ -482,7 +482,8 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			if seccompFile != "" && strings.HasSuffix(strings.ToLower(seccompFile), ".bpf") {
 				toStage = append(toStage, seccompFile)
 			}
-			chrootMap, err = jailer.StageIntoChroot(chrootRoot, toStage)
+			_ = jailer.CleanStaleChroot(chrootRoot)
+			chrootMap, err = jailer.StageIntoChrootFor(chrootRoot, toStage, jailSpec.UID, jailSpec.GID)
 			if err != nil {
 				pw.Close()
 				<-copyDone
@@ -935,8 +936,15 @@ func consoleExitCode(path string) int {
 // KillProcess sends SIGKILL to the Firecracker process of a VM record.
 func KillProcess(v *vm.KotoVM) {
 	cur, err := vm.ReadRecord(v.Name)
-	if err == nil && cur.FCPID > 0 {
-		_ = syscall.Kill(cur.FCPID, syscall.SIGKILL)
+	if err != nil {
+		cur = v
+	}
+	// Kill firecracker/jailer and supervisor. Stale pids from an exited
+	// record still hold the chroot binary and drives; rm must reap them.
+	for _, pid := range []int{cur.FCPID, cur.PID, v.FCPID, v.PID} {
+		if pid > 0 && pid != os.Getpid() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
 

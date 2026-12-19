@@ -130,6 +130,11 @@ func rmOne(name string, force bool, c Cmds) error {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
+	if !running && (v.FCPID > 0 || v.PID > 0) && c.ForceKill != nil {
+		// Exited record, live stale process: reap before folder delete
+		// so the chroot firecracker binary and drives are released.
+		c.ForceKill(v)
+	}
 	CleanupVM(v)
 	util.Outf("%s", name)
 	return nil

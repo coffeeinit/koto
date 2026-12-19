@@ -509,5 +509,9 @@ func CleanupVM(v *KotoVM) {
 		}
 	}
 	_ = os.RemoveAll(Dir(v.Name))
+	// Drop jail state too: stale chroot dev nodes and the old
+	// firecracker binary break the next VM with the same name.
+	_ = os.RemoveAll(state.StatePath("jailer", v.Name))
+	_ = os.RemoveAll(filepath.Dir(jailer.ChrootRoot(jailer.DefaultSpec(), v.Name)))
 	state.EmitEvent("vm", v.Name, "rm", "")
 }

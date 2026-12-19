@@ -194,6 +194,16 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 
 // StageIntoChroot links or copies host files into <chroot>/root/<base> for jailed Firecracker access.
 func StageIntoChroot(chrootRoot string, paths []string) (map[string]string, error) {
+	return StageIntoChrootFor(chrootRoot, paths, 1000, 1000)
+}
+
+// StageIntoChrootFor stages files and makes each one usable by the
+// jailer uid/gid. Staged files are hardlinks to shared host files
+// (kernel, rootfs, drives) often created 0600 root; Firecracker runs
+// as the jailer uid and boot-source then fails Permission denied.
+// Chown to the jailer uid/gid keeps mode tight; when chown is not
+// possible (non-root), add other read/write so the jailer can use it.
+func StageIntoChrootFor(chrootRoot string, paths []string, uid, gid int) (map[string]string, error) {
 	if err := os.MkdirAll(chrootRoot, 0o700); err != nil {
 		return nil, errs.Fail(errs.ExitHost, "create jailer chroot: %v", err)
 	}
@@ -210,9 +220,54 @@ func StageIntoChroot(chrootRoot string, paths []string) (map[string]string, erro
 				return nil, errs.Fail(errs.ExitHost, "stage %s into jailer chroot: %v", hostPath, cerr)
 			}
 		}
+		if err := ensureJailerAccess(dst, uid, gid); err != nil {
+			return nil, errs.Fail(errs.ExitHost, "stage %s into jailer chroot: %v", hostPath, err)
+		}
 		mapped[hostPath] = "/" + base
 	}
 	return mapped, nil
+}
+
+// RemoveStaleExec unlinks a prior firecracker binary in the chroot.
+// A stale process can hold that inode as its running text; the jailer
+// then fails to overwrite it with Text file busy. Unlink is safe: the
+// old inode stays alive for the old process, new start gets a new file.
+func RemoveStaleExec(chrootRoot string) error {
+	err := os.Remove(filepath.Join(chrootRoot, "firecracker"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// CleanStaleChroot removes stale jail runtime files before a start.
+// A prior jail leaves /dev/net/tun and sockets in the chroot; the
+// jailer binary then fails mknod with File exists. Staged drive and
+// kernel files stay; StageIntoChrootFor relinks them each start.
+func CleanStaleChroot(chrootRoot string) error {
+	for _, rel := range []string{"dev", filepath.Join("run", "api.sock"), filepath.Join("run", "vsock.sock")} {
+		if err := os.RemoveAll(filepath.Join(chrootRoot, rel)); err != nil {
+			return err
+		}
+	}
+	return RemoveStaleExec(chrootRoot)
+}
+
+// ensureJailerAccess makes one staged file readable and writable by
+// the jailer uid/gid. Drives need write; kernel and rootfs need read.
+// Owner change on a hardlink changes the shared inode owner, which
+// keeps 0600 files private to the jailer uid instead of root.
+func ensureJailerAccess(path string, uid, gid int) error {
+	if uid > 0 || gid > 0 {
+		if err := os.Chown(path, uid, gid); err == nil {
+			return os.Chmod(path, 0o644)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.Chmod(path, info.Mode().Perm()|0o066)
 }
 
 // Group implements koto jailer <verb>.

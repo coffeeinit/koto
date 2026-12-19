@@ -111,6 +111,10 @@ func DoctorCmd(rest []string) error {
 	jStatus, jLabel, jDetail := jailerDoctorCheck(jailer.Probe())
 	record(jStatus, jLabel, jDetail)
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
+	if st, err := os.Stat(config.KernelPath()); err == nil {
+		ok, detail := kernelModeCheck(st.Mode().Perm(), config.KernelPath())
+		warn(ok, "kernel mode", detail)
+	}
 	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
 		_, err := exec.LookPath(t)
 		check(err == nil, "tool "+t, "")
@@ -196,4 +200,14 @@ func cpuVirtFlag(cpuinfo string) string {
 // version (e.g. "Firecracker v1.19.0" matches "1.19.0").
 func versionMatches(line, target string) bool {
 	return strings.Contains(line, "v"+target) || strings.Contains(line, " "+target)
+}
+
+// kernelModeCheck flags a kernel the jailer uid cannot read. Kernel
+// files were installed 0600 root and hardlinked into jail chroots;
+// Firecracker as jailer uid then fails boot-source Permission denied.
+func kernelModeCheck(mode os.FileMode, path string) (bool, string) {
+	if mode&0o004 != 0 {
+		return true, " " + mode.String() + " (jailer readable)"
+	}
+	return false, " " + mode.String() + " has no other-read; jailer cannot read kernel (fix: sudo chmod 644 " + path + ")"
 }
