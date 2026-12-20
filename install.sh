@@ -66,12 +66,32 @@ fi
 [ "$(uname -s)" = Linux ] || { echo "koto needs Linux" >&2; exit 4; }
 ARCH="$(uname -m)"; case "$ARCH" in x86_64|aarch64) ;; *) echo "unsupported arch: $ARCH" >&2; exit 4;; esac
 say "== host: Linux $ARCH"
+
+# Who will actually run koto? Under `sudo ./install.sh` that is $SUDO_USER,
+# not root — root always passes the /dev/kvm read/write test and would hide
+# a missing kvm-group membership until first VM boot.
+KVM_USER="${SUDO_USER:-$(id -un)}"
+kvm_access() {
+  if [ "$(id -un)" = "$KVM_USER" ]; then
+    [ -r /dev/kvm ] && [ -w /dev/kvm ]
+  else
+    sudo -n -u "$KVM_USER" sh -c 'test -r /dev/kvm && test -w /dev/kvm' 2>/dev/null
+  fi
+}
 if [ -e /dev/kvm ]; then
-  [ -r /dev/kvm ] && [ -w /dev/kvm ] && say "ok  /dev/kvm read/write" \
-    || say "WARN /dev/kvm exists but not read/write for $(id -un) — add user to kvm group: sudo usermod -aG kvm $(id -un) (re-login)"
-else say "WARN /dev/kvm missing — enable VT-x/AMD-V in BIOS / nested virtualisation; VMs will not boot"; fi
+  if kvm_access; then
+    say "ok  /dev/kvm read/write for $KVM_USER"
+  else
+    say "WARN /dev/kvm exists but not read/write for $KVM_USER — add user to kvm group: sudo usermod -aG kvm $KVM_USER (re-login)"
+    confirm "Continue anyway? VMs will not boot for $KVM_USER until this is fixed." || exit 4
+  fi
+else
+  say "WARN /dev/kvm missing — enable VT-x/AMD-V in BIOS / nested virtualisation; VMs will not boot"
+  confirm "Continue anyway? VMs will not boot on this host." || exit 4
+fi
 grep -Eq 'flags.*\b(vmx|svm)\b' /proc/cpuinfo 2>/dev/null && say "ok  CPU virt flags (vmx/svm)" \
   || say "WARN no vmx/svm CPU flag found"
+  
 
 # --- required tools -----------------------------------------------------
 declare -A PKG_APT=( [ip]=iproute2 [nft]=nftables [mkfs.ext4]=e2fsprogs [mksquashfs]=squashfs-tools [git]=git [curl]=curl )
