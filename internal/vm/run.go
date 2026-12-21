@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/config"
@@ -112,9 +113,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("seccomp", &seccompMode)
 	fs.Str("seccomp-filter", &seccompFilter)
 	fs.Str("egress", &egress)
-	fs.Slice("egress-allow", &egressAllow)
+	fs.Slice("egress-allow,allow-out", &egressAllow)
 	fs.Slice("egress-deny", &egressDeny)
-	fs.Slice("inbound-allow", &inboundAllow)
+	fs.Slice("inbound-allow,allow-in", &inboundAllow)
+	var ttlStr, profileName string
+	var firewallWiden bool
+	fs.Str("ttl,timeout", &ttlStr)
+	fs.Str("profile", &profileName)
+	fs.Bool("firewall-widen", &firewallWiden)
 	fs.Bool("allow-localhost", &allowLocalhost)
 	fs.Slice("dns", &dnsList)
 
@@ -279,6 +285,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			}
 			if len(inboundAllow) == 0 && len(prof.InboundAllow) > 0 {
 				inboundAllow = append(inboundAllow, prof.InboundAllow...)
+			}
+			if ttlStr == "" && prof.TTL != "" {
+				ttlStr = prof.TTL
+			}
+			if profileName == "" && prof.Profile != "" {
+				profileName = prof.Profile
 			}
 			if !allowLocalhost && prof.IsolateLocalhost != nil {
 				vBool := *prof.IsolateLocalhost
@@ -531,6 +543,69 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if egress != "" && egress != "nat" && egress != "none" && egress != "restricted" {
 		return errs.Fail(errs.ExitUsage, "invalid --egress %q (nat|none|restricted)", egress)
 	}
+	if _, err := network.ValidateAllowEntries(append(append([]string{}, egressAllow...), inboundAllow...)); err != nil {
+		return err
+	}
+	if profileName != "" && profileName != "ai-agent" {
+		return errs.Fail(errs.ExitUsage, "unknown --profile %q (ai-agent)", profileName)
+	}
+	if profileName == "ai-agent" && len(ports) > 0 {
+		return errs.Fail(errs.ExitUsage, "profile ai-agent forbids published ports (remove -p or drop the profile)")
+	}
+	ttlSeconds := 0
+	if ttlStr != "" {
+		d, derr := time.ParseDuration(ttlStr)
+		if derr != nil || d <= 0 {
+			return errs.Fail(errs.ExitUsage, "invalid --ttl %q (e.g. 30m, 2h)", ttlStr)
+		}
+		ttlSeconds = int(d.Seconds())
+	} else if profileName == "ai-agent" {
+		ttlSeconds = 1800
+	}
+	// Deny-by-default egress for new VMs: open NAT only when the user
+	// wrote egress: nat / --egress nat, or explicitly chose a network
+	// whose record says outbound: nat.
+	if egress == "" {
+		if len(egressAllow) > 0 {
+			egress = "restricted"
+		} else if netName != "" && netName != "none" && netName != errs.DefaultNetworkName {
+			if nrec, nerr := network.Load(netName); nerr == nil && network.EffectiveOutbound(nrec) == "nat" {
+				egress = "nat"
+			} else {
+				egress = "none"
+			}
+		} else {
+			egress = "none"
+		}
+	}
+	// Image-level policy: inherit baked policy; run-time may only
+	// narrow it. Widening needs explicit --firewall-widen (warns).
+	if img.Config.Policy != nil {
+		pol := img.Config.Policy
+		widening := network.WideningEntries(egressAllow, pol.AllowOut)
+		wideningIn := network.WideningEntries(inboundAllow, pol.AllowIn)
+		egressWiden := egress == "nat" && pol.Default != "nat"
+		if (len(widening) > 0 || len(wideningIn) > 0 || egressWiden) && !firewallWiden {
+			return errs.Fail(errs.ExitUsage,
+				"run would widen image %s baked firewall policy (%s): widening allow_out=%v allow_in=%v egress_nat=%v; narrow the request, rebuild the image with the new allowlist, or pass --firewall-widen to override explicitly",
+				img.Ref().String(), pol.Summary(), widening, wideningIn, egressWiden)
+		}
+		if firewallWiden && (len(widening) > 0 || len(wideningIn) > 0 || egressWiden) {
+			util.Logf("warning: --firewall-widen overrides image %s baked firewall policy (%s)", img.Ref().String(), pol.Summary())
+			state.EmitEvent("vm", name, "firewall-widen", img.Ref().String())
+		}
+		if len(egressAllow) == 0 && len(pol.AllowOut) > 0 && egress != "nat" {
+			egressAllow = append([]string{}, pol.AllowOut...)
+			egress = "restricted"
+		}
+		if len(inboundAllow) == 0 && len(pol.AllowIn) > 0 {
+			inboundAllow = append([]string{}, pol.AllowIn...)
+		}
+		if pol.Default == "nat" && egress == "none" && len(egressAllow) == 0 {
+			// Image baked open egress; VM deny-default still wins
+			// unless user explicitly asked nat (handled above).
+		}
+	}
 	if allowLocalhost {
 		bFalse := false
 		isolateLocalhostPtr = &bFalse
@@ -761,6 +836,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Network: netName, DNS: dnsList,
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
 		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
+		Profile: profileName, TTLSeconds: ttlSeconds,
 		Restart: restart, AutoRemove: autoRemove,
 		HealthCheck: firstNonEmpty(liveness, readiness, startup),
 		Liveness:    liveness, Readiness: readiness, StartupProbe: startup,
@@ -913,6 +989,17 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 
 	if jailerWarning != "" {
 		util.Logf("%s", jailerWarning)
+	}
+	{
+		published := "none"
+		if len(v.Ports) > 0 {
+			parts := make([]string, 0, len(v.Ports))
+			for _, pm := range v.Ports {
+				parts = append(parts, pm.String())
+			}
+			published = strings.Join(parts, ",")
+		}
+		util.Logf("network: %s, published: %s", network.FirewallSummary(v.Egress, v.EgressAllow, v.InboundAllow), published)
 	}
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {

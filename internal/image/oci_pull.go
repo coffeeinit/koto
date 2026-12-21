@@ -211,23 +211,38 @@ func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) (strin
 	cached := 0
 	for idx, layer := range m.Layers {
 		blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, layer.Digest)
+		short := util.ShortDigest(layer.Digest)
+		layerStart := time.Now()
+		// Truthful cache check first: CACHED only on a verified blob-cache hit.
+		if _, hit := cachedBlob(layer.Digest); hit {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size, Cached: true,
+				Message: fmt.Sprintf("=> CACHED %s %s", short, formatElapsed(0))})
+		} else {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size,
+				Message: fmt.Sprintf("=> downloading %s %s / %s", short, formatTransferSize(0), formatTransferSize(layer.Size))})
+		}
 		wasCached, err := fetchAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs)
 		if err != nil {
 			return "", err
 		}
-		note := ""
 		if wasCached {
 			cached++
 			deduped += layer.Size
-			note = " (cached, deduped)"
+		} else {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size,
+				Message: fmt.Sprintf("=> downloading %s %s / %s %s", short, formatTransferSize(layer.Size), formatTransferSize(layer.Size), formatElapsed(time.Since(layerStart)))})
 		}
 		rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
 			Digest: layer.Digest, Size: layer.Size, DedupedBytes: deduped, CachedLayers: cached,
-			Message: fmt.Sprintf("  layer %d/%d  %s (%s)%s", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size), note)})
+			ElapsedMs: time.Since(layerStart).Milliseconds(),
+			Message:   fmt.Sprintf("=> extracting %s %s", short, formatElapsed(time.Since(layerStart)))})
 	}
 	if deduped > 0 {
 		rep.emit(progressEvent{Stage: "dedup", Status: "completed", DedupedBytes: deduped, CachedLayers: cached,
-			Message: fmt.Sprintf("dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
+			Message: fmt.Sprintf("=> dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
 	}
 	return manifestDigest, nil
 }

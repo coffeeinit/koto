@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
@@ -27,6 +28,11 @@ type BuildOptions struct {
 	SizeMiB      int
 	SquashfsComp string
 	Progress     *progressReporter
+	// FirewallSummary is printed in build output so deny-by-default
+	// is visible (empty = compute deny-default line).
+	FirewallSummary string
+	// Policy is baked into the image record (nil = deny-default policy).
+	Policy *ImagePolicy
 }
 
 // ParseBuildSteps parses ordered Koto YAML step strings (e.g. "RUN ...", "COPY a b", "SYMLINK tgt link").
@@ -138,8 +144,76 @@ func StepsFromLegacyYML(y *KotoYML) []BuildStep {
 	})
 }
 
+// contextTransferSize sums build-context file sizes honouring
+// .kotoignore and always skipping .git, for the BuildKit-style
+// "transferring context" line. Best-effort: unreadable entries are
+// skipped here and reported properly by the COPY step itself.
+func contextTransferSize(contextDir string) int64 {
+	pats := loadKotoIgnore(contextDir)
+	var total int64
+	_ = filepath.WalkDir(contextDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, rerr := filepath.Rel(contextDir, path)
+		if rerr != nil || rel == "." {
+			return nil
+		}
+		if rel == ".git" || strings.HasPrefix(rel, ".git"+string(os.PathSeparator)) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if kotoIgnored(pats, rel, d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, ierr := d.Info(); ierr == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}
+
+// copySourceInContext resolves a COPY source and proves it stays
+// inside the build context: lexical ".." escapes, the old prefix bug
+// (/x/app admitting /x/app-evil), and symlinks pointing outside are
+// all rejected.
+func copySourceInContext(contextDir, sRel string) (string, error) {
+	ctxAbs, err := filepath.Abs(contextDir)
+	if err != nil {
+		return "", err
+	}
+	srcAbs := filepath.Clean(filepath.Join(ctxAbs, sRel))
+	rel, err := filepath.Rel(ctxAbs, srcAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", errs.Fail(errs.ExitBuild, "copy path %q escapes build context", sRel)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(srcAbs); rerr == nil {
+		ctxResolved, cerr := filepath.EvalSymlinks(ctxAbs)
+		if cerr != nil {
+			ctxResolved = ctxAbs
+		}
+		rrel, rerr := filepath.Rel(ctxResolved, resolved)
+		if rerr != nil || rrel == ".." || strings.HasPrefix(rrel, ".."+string(os.PathSeparator)) {
+			return "", errs.Fail(errs.ExitBuild, "copy path %q escapes build context (symlink to %s)", sRel, resolved)
+		}
+		return resolved, nil
+	}
+	return srcAbs, nil
+}
+
 // buildLocal executes a Koto YAML image recipe step-by-step using Koto's own rootfs engine
-// (no external Docker/Buildah daemon or Dockerfile required), printing Step 1/N .. N/N output.
+// (no external Docker/Buildah daemon or Dockerfile required), printing
+// Docker BuildKit-style progress: [+] Building header, [internal]
+// lines, [stage-0 i/N] steps with measured times, => # subprocess
+// output, exporting/naming. Plain append-only, no ANSI codes.
 func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, steps []BuildStep, labels, stripPaths, keepPaths []string, y *KotoYML, opts BuildOptions) error {
 	rep := opts.Progress
 	if rep == nil {
@@ -169,10 +243,42 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 
 	ic := ImageConfig{Labels: map[string]string{}}
 	history := make([]HistoryStep, 0, len(steps)+2)
-	totalSteps := len(steps) + 2
+	totalSteps := len(steps) + 2 // stage steps + INSTALL /koto-init + PACK
+
+	ymlName := filepath.Base(srcName)
+	if ymlName == "." || ymlName == "/" || ymlName == "" {
+		ymlName = "koto.yml"
+	}
+	_, ignoreErr := os.Stat(filepath.Join(contextDir, ".kotoignore"))
+	hasIgnore := ignoreErr == nil
+	internalTotal := 3 // load definition, transferring koto.yml, transferring context
+	if hasIgnore {
+		internalTotal++
+	}
+	// Header total: internal + stage steps + firewall + exporting + naming.
+	rep.beginBuild(internalTotal + totalSteps + 4)
+	t0 := time.Now()
+	rep.internal("load build definition from "+ymlName, time.Since(t0))
+	var ymlSize int64
+	if st, serr := os.Stat(srcName); serr == nil {
+		ymlSize = st.Size()
+	}
+	rep.internal(fmt.Sprintf("transferring %s: %s", ymlName, formatTransferSize(ymlSize)), 0)
+	if hasIgnore {
+		rep.internal("load .kotoignore", 0)
+	}
+	tCtx := time.Now()
+	ctxSize := contextTransferSize(contextDir)
+	rep.internal(fmt.Sprintf("transferring context: %s", formatTransferSize(ctxSize)), time.Since(tCtx))
+	fwSummary := opts.FirewallSummary
+	if fwSummary == "" {
+		fwSummary = "firewall: default deny (in: deny, out: deny) — nothing goes out unless allow_out lists it in koto.yml"
+	}
+	rep.plain("firewall", fwSummary, 0)
 
 	for _, st := range steps {
-		rep.step("step", st.Number, totalSteps, fmt.Sprintf("Step %d/%d : %s", st.Number, totalSteps, st.Raw))
+		stepStart := time.Now()
+		stepCached := false
 		switch st.Instruction {
 		case "FROM":
 			fields := strings.Fields(st.Args)
@@ -183,23 +289,30 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			if idx >= len(fields) {
 				return errs.Fail(errs.ExitBuild, "invalid from in %s", srcName)
 			}
-			baseName := fields[idx]
+			baseName := ResolveDistrolessRef(fields[idx])
 			if baseName == "scratch" {
 				if err := os.MkdirAll(rootDir, 0o755); err != nil {
 					return errs.Fail(errs.ExitBuild, "%v", err)
 				}
 				break
 			}
-			baseImg, err := resolveOrPullBase(baseName, rep)
+			baseImg, cached, err := resolveOrPullBase(baseName, rep)
 			if err != nil {
 				return err
 			}
+			stepCached = cached
 			if err := extractRootfsToDir(baseImg, rootDir); err != nil {
 				return err
 			}
 			ic = baseImg.Config
 			if ic.Labels == nil {
 				ic.Labels = map[string]string{}
+			}
+			if IsDistrolessRef(fields[idx]) {
+				ic.Labels["org.koto.image-type"] = "distroless"
+				if ic.User == "" {
+					ic.User = "65532:65532"
+				}
 			}
 			if kernelRef == "" && baseImg.Kernel != "" {
 				kernelRef = baseImg.Kernel
@@ -218,9 +331,9 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			dstRel := strings.TrimPrefix(filepath.Clean("/"+srcList[len(srcList)-1]), "/")
 			dstAbs := filepath.Join(rootDir, dstRel)
 			for _, sRel := range srcList[:len(srcList)-1] {
-				srcAbs := filepath.Clean(filepath.Join(contextDir, sRel))
-				if !strings.HasPrefix(srcAbs, contextDir) {
-					return errs.Fail(errs.ExitBuild, "copy path %q escapes build context", sRel)
+				srcAbs, cerr := copySourceInContext(contextDir, sRel)
+				if cerr != nil {
+					return cerr
 				}
 				info, err := os.Stat(srcAbs)
 				if err != nil {
@@ -279,12 +392,16 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 
 			// Run the build command inside the chroot.
 			cmd := exec.Command("chroot", rootDir, "/bin/sh", "-c", shellCmd)
-			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			outW := newLinePrefixWriter(rep.w)
+			errW := newLinePrefixWriter(os.Stderr)
+			cmd.Stdout, cmd.Stderr = outW, errW
 			if rep.json {
 				// Keep stdout pure NDJSON; guest build output goes to stderr.
-				cmd.Stdout = os.Stderr
+				cmd.Stdout = errW
 			}
 			runErr := cmd.Run()
+			outW.Flush()
+			errW.Flush()
 
 			// Restore the original resolver file.
 			if dnsExisted {
@@ -338,7 +455,10 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			ic.Entrypoint = parseStepCommand(st.Args)
 		case "CMD":
 			ic.Cmd = parseStepCommand(st.Args)
+		default:
+			return errs.Fail(errs.ExitBuild, "unknown build step %q in %s (supported: FROM COPY ADD RUN SYMLINK ENV LABEL WORKDIR USER STOPSIGNAL EXPOSE ENTRYPOINT CMD)", st.Raw, srcName)
 		}
+		rep.buildStep(st.Number, totalSteps, st.Raw, time.Since(stepStart), stepCached)
 		history = append(history, HistoryStep{Step: st.Raw, Size: util.DirSize(rootDir)})
 	}
 
@@ -354,15 +474,15 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	}
 	EnsureGuestDirs(rootDir)
 
-	rep.step("step", len(steps)+1, totalSteps, fmt.Sprintf("Step %d/%d : INSTALL /koto-init (preserving any /init symlink)", len(steps)+1, totalSteps))
+	rep.buildStep(len(steps)+1, totalSteps, "INSTALL /koto-init (preserving any /init symlink)", 0, false)
 	history = append(history, HistoryStep{Step: "install /koto-init", Size: 0})
 
 	var outRootfs, stepLabel string
 	var digest string
 	var size int64
 	var err error
+	packStart := time.Now()
 	if fsFormat == "ext4" {
-		rep.step("pack", totalSteps, totalSteps, fmt.Sprintf("Step %d/%d : PACK rootfs.ext4", totalSteps, totalSteps))
 		outRootfs = filepath.Join(tmp, "rootfs.ext4")
 		digest, size, err = PackRootfsExt4(rootDir, outRootfs, opts.SizeMiB)
 		stepLabel = "pack ext4"
@@ -371,7 +491,6 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		if comp == "" {
 			comp = "zstd"
 		}
-		rep.step("pack", totalSteps, totalSteps, fmt.Sprintf("Step %d/%d : PACK rootfs.squashfs (%s)", totalSteps, totalSteps, comp))
 		outRootfs = filepath.Join(tmp, "rootfs.squashfs")
 		digest, size, err = PackRootfsWithComp(rootDir, outRootfs, comp)
 		stepLabel = "pack squashfs (" + comp + ")"
@@ -379,6 +498,15 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	if err != nil {
 		return err
 	}
+	packRaw := "PACK rootfs." + fsFormat
+	if fsFormat != "ext4" {
+		comp := opts.SquashfsComp
+		if comp == "" {
+			comp = "zstd"
+		}
+		packRaw += " (" + comp + ")"
+	}
+	rep.buildStep(totalSteps, totalSteps, packRaw, time.Since(packStart), false)
 	history = append(history, HistoryStep{Step: stepLabel, Size: size})
 
 	for _, l := range labels {
@@ -387,6 +515,16 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		}
 	}
 	ApplyYMLRuntime(&ic, y)
+	pol := opts.Policy
+	if pol == nil {
+		pol = &ImagePolicy{Default: "deny", Jailer: true, Seccomp: "advanced"}
+	}
+	pol.RootfsFormat = fsFormat
+	pol.Exposed = append([]string{}, ic.Exposed...)
+	if pol.User == "" {
+		pol.User = ic.User
+	}
+	ic.Policy = pol
 	img := &Image{
 		Name: ref.Repo, Registry: ref.Registry, Tag: ref.Tag,
 		ID: util.ShortDigest(digest), Digest: digest, Size: size,
@@ -405,45 +543,53 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	state.EmitEvent("image", img.Ref().String(), "build", "koto.yml")
+	rep.plain("isolation", pol.IsolationSummary(), 0)
+	rep.plain("export", fmt.Sprintf("exporting to image (%s, %s)", fsFormat, util.HumanSize(size)), 0)
+	rep.plain("export", fmt.Sprintf("naming to %s (%s)", img.Ref().String(), util.ShortDigest(digest)), 0)
+	rep.finishBuild()
 	rep.emit(formatEvent("build", fsFormat, digest, size,
 		fmt.Sprintf("Successfully built %s (%s)  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))))
 	return nil
 }
 
-func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, error) {
+// resolveOrPullBase returns the base image and whether it was already
+// in the local store (truthful CACHED FROM; a pulled base is not).
+func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, bool, error) {
 	if strings.HasPrefix(baseName, "oci://") || strings.HasPrefix(baseName, "docker://") ||
 		strings.HasPrefix(baseName, "oci-archive:") || strings.HasPrefix(baseName, "docker-archive:") ||
 		strings.HasPrefix(baseName, "oci-dir:") {
 		tmpTag := "koto-base-" + util.RandSuffix(6) + ":latest"
 		if err := convertSingleSource(baseName, nil, nil, convertOptions{TargetTag: tmpTag, progress: rep}); err != nil {
-			return nil, errs.Fail(errs.ExitBuild, "convert base %s: %v", baseName, err)
+			return nil, false, errs.Fail(errs.ExitBuild, "convert base %s: %v", baseName, err)
 		}
-		return ResolveImage(tmpTag)
+		img, err := ResolveImage(tmpTag)
+		return img, false, err
 	}
 	if baseImg, err := ResolveImage(baseName); err == nil {
-		return baseImg, nil
+		return baseImg, true, nil
 	}
 	if pullRef, err := ResolvePullRef(baseName); err == nil {
 		if baseImg, err := LoadImage(pullRef); err == nil {
-			return baseImg, nil
+			return baseImg, true, nil
 		}
 	}
-	rep.stage("base-image", "progress", " ---> base image "+baseName+" not cached locally; pulling via OCI v2...")
+	rep.plain("base-image", "resolve "+baseName+" (not in local store, pulling via OCI v2)", 0)
 	pullArgs := []string{baseName}
 	if rep != nil && rep.json {
 		pullArgs = []string{"--json", baseName}
 	}
 	if perr := PullCmd(pullArgs); perr != nil {
-		return nil, errs.Fail(errs.ExitBuild, "base image %s not found locally and pull failed: %v", baseName, perr)
+		return nil, false, errs.Fail(errs.ExitBuild, "base image %s not found locally and pull failed: %v", baseName, perr)
 	}
 	if baseImg, err := ResolveImage(baseName); err == nil {
-		return baseImg, nil
+		return baseImg, false, nil
 	}
 	pullRef, err := ResolvePullRef(baseName)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return LoadImage(pullRef)
+	img, err := LoadImage(pullRef)
+	return img, false, err
 }
 
 func parseStepCommand(args string) []string {

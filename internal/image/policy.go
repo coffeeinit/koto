@@ -1,0 +1,166 @@
+package image
+
+// Image-level isolation policy: baked into the image at build time,
+// stored in image.json (Config.Policy), mirrored to OCI labels
+// org.koto.firewall.* / org.koto.isolation.* so it survives
+// push/pull/save/load, and covered by PolicyDigest so editing
+// image.json to widen policy is detected on load/run.
+// Run-time may only narrow it; widening needs --firewall-widen.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/coffeeinit/koto/internal/network"
+)
+
+// ImagePolicy is the isolation policy baked into an image.
+type ImagePolicy struct {
+	Default      string   `json:"Default"` // deny|nat (deny = deny both ways except allows)
+	AllowOut     []string `json:"AllowOut,omitempty"`
+	AllowIn      []string `json:"AllowIn,omitempty"`
+	Jailer       bool     `json:"Jailer"`
+	Seccomp      string   `json:"Seccomp,omitempty"`
+	User         string   `json:"User,omitempty"`
+	RootfsFormat string   `json:"RootfsFormat,omitempty"`
+	Exposed      []string `json:"Exposed,omitempty"`
+}
+
+// PolicyFromYML builds the baked policy from koto.yml runtime fields.
+// Default is deny unless the recipe explicitly wrote egress: nat.
+func PolicyFromYML(y *KotoYML) *ImagePolicy {
+	p := &ImagePolicy{Default: "deny", Jailer: true, Seccomp: "advanced"}
+	if y == nil {
+		return p
+	}
+	dr := y.DefaultRun
+	p.AllowOut = append([]string{}, dr.EgressAllow...)
+	p.AllowIn = append([]string{}, dr.InboundAllow...)
+	if dr.Egress == "nat" {
+		p.Default = "nat"
+	}
+	if dr.Seccomp != "" {
+		p.Seccomp = dr.Seccomp
+	}
+	if dr.Jailer != nil {
+		p.Jailer = dr.Jailer.Enabled
+	}
+	if dr.User != "" {
+		p.User = dr.User
+	}
+	return p
+}
+
+// Summary is the build/inspect one-liner.
+func (p *ImagePolicy) Summary() string {
+	if p == nil {
+		return "firewall: default deny (in: deny, out: deny) [no baked policy: pulled/legacy image]"
+	}
+	if p.Default == "nat" {
+		return "firewall: outbound OPEN (egress: nat baked into image), inbound deny except published ports"
+	}
+	return network.FirewallSummary("", p.AllowOut, p.AllowIn) + " [baked into image]"
+}
+
+// IsolationSummary is the second build line.
+func (p *ImagePolicy) IsolationSummary() string {
+	if p == nil {
+		return "isolation: jailer on, seccomp advanced, rootfs squashfs ro [defaults]"
+	}
+	jailer := "on"
+	if !p.Jailer {
+		jailer = "off (explicit in koto.yml)"
+	}
+	ro := "ro"
+	if p.RootfsFormat == "ext4" {
+		ro = "rw"
+	}
+	user := p.User
+	if user == "" {
+		user = "image default"
+	}
+	return fmt.Sprintf("isolation: jailer %s, seccomp %s, user %s, rootfs %s %s",
+		jailer, p.Seccomp, user, p.RootfsFormat, ro)
+}
+
+// mirrorPolicyLabels writes org.koto.* labels from the policy.
+func mirrorPolicyLabels(img *Image) {
+	p := img.Config.Policy
+	if p == nil {
+		return
+	}
+	if img.Config.Labels == nil {
+		img.Config.Labels = map[string]string{}
+	}
+	l := img.Config.Labels
+	l["org.koto.firewall.default"] = p.Default
+	l["org.koto.firewall.allow_out"] = strings.Join(p.AllowOut, ",")
+	l["org.koto.firewall.allow_in"] = strings.Join(p.AllowIn, ",")
+	l["org.koto.isolation.jailer"] = fmt.Sprint(p.Jailer)
+	l["org.koto.isolation.seccomp"] = p.Seccomp
+}
+
+// PolicyFromLabels reconstructs a policy from OCI labels (pull/load of
+// an OCI-exported koto image). Nil when no koto policy labels exist:
+// pulled foreign images then get deny-default at run time.
+func PolicyFromLabels(labels map[string]string) *ImagePolicy {
+	def, ok := labels["org.koto.firewall.default"]
+	if !ok || def == "" {
+		return nil
+	}
+	split := func(s string) []string {
+		if strings.TrimSpace(s) == "" {
+			return nil
+		}
+		return strings.Split(s, ",")
+	}
+	return &ImagePolicy{
+		Default:  def,
+		AllowOut: split(labels["org.koto.firewall.allow_out"]),
+		AllowIn:  split(labels["org.koto.firewall.allow_in"]),
+		Jailer:   labels["org.koto.isolation.jailer"] != "false",
+		Seccomp:  labels["org.koto.isolation.seccomp"],
+	}
+}
+
+// ComputePolicyDigest hashes rootfs digest + canonical config/policy.
+// Same rootfs + widened policy => different PolicyDigest. The rootfs
+// Digest/ID stay as before (compatibility); PolicyDigest is the
+// tamper-evidence field verified on load.
+func ComputePolicyDigest(img *Image) string {
+	cfg := img.Config
+	if cfg.Policy != nil {
+		p := *cfg.Policy
+		p.AllowOut = append([]string{}, p.AllowOut...)
+		p.AllowIn = append([]string{}, p.AllowIn...)
+		p.Exposed = append([]string{}, p.Exposed...)
+		sort.Strings(p.AllowOut)
+		sort.Strings(p.AllowIn)
+		sort.Strings(p.Exposed)
+		cfg.Policy = &p
+	}
+	canonical, _ := json.Marshal(struct {
+		Digest string
+		Format string
+		Config ImageConfig
+	}{img.Digest, img.RootfsFormat, cfg})
+	sum := sha256.Sum256(canonical)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// VerifyPolicyDigest errors when a stored PolicyDigest does not match
+// the record contents (edited image.json). Legacy records without a
+// PolicyDigest are accepted (deny-default applies at run).
+func VerifyPolicyDigest(img *Image) error {
+	if img.PolicyDigest == "" {
+		return nil
+	}
+	if ComputePolicyDigest(img) != img.PolicyDigest {
+		return fmt.Errorf("image %s policy digest mismatch: image.json was edited after build (baked firewall/isolation policy is tamper-evident); rebuild the image or restore image.json", img.Ref().String())
+	}
+	return nil
+}

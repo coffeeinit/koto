@@ -126,7 +126,7 @@ func TestPullJSONProgress(t *testing.T) {
 		}
 		stages = append(stages, ev.Stage+"/"+ev.Status)
 	}
-	want := "pull/started,fetch/progress,layer/progress,unpack/progress,prepare/progress,verify/progress,pull/completed"
+	want := "pull/started,fetch/progress,layer/progress,layer/progress,layer/progress,unpack/progress,prepare/progress,verify/progress,pull/completed"
 	if strings.Join(stages, ",") != want {
 		t.Fatalf("stages = %s, want %s", strings.Join(stages, ","), want)
 	}
@@ -135,15 +135,16 @@ func TestPullJSONProgress(t *testing.T) {
 		t.Fatalf("completed event: %+v", last)
 	}
 
-	// Human output is unchanged (--force: a plain re-pull now skips
+	// Human output is BuildKit-style (--force: a plain re-pull now skips
 	// as already up to date, covered by TestPullAlreadyUpToDateCached).
 	out, err = captureStdout(t, func() error { return PullCmd([]string{"--force", ref}) })
 	if err != nil {
 		t.Fatalf("pull: %v\n%s", err, out)
 	}
 	for _, line := range []string{
-		"latest: Pulling from ", "[1/4] Fetching OCI manifest",
-		"  layer 1/1  ", "[2/4] Unpacked", "[3/4] Preparing", "[4/4] Verifying",
+		"=> resolve ", "=> [internal] load metadata for ",
+		"=> CACHED ", "=> extracting ", // --force re-pull: blob cache hit, truthfully CACHED "=> unpacked OCI rootfs",
+		"=> [stage-0 1/1] INSTALL /koto-init", "=> verifying rootfs sha256",
 	} {
 		if !strings.Contains(out, line) {
 			t.Fatalf("human pull output %q missing %q", out, line)

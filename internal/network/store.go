@@ -59,7 +59,7 @@ func EnsureDefault() (*Network, error) {
 		Mode:             "bridge",
 		Bridge:           errs.DefaultBridge,
 		IsolateLocalhost: true,
-		Outbound:         "nat",
+		Outbound:         "none", // deny-by-default; egress: nat is explicit opt-out
 		InboundDefault:   "deny",
 		Created:          util.NowStamp(),
 	}

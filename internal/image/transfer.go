@@ -248,11 +248,11 @@ func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format str
 					remote = img.SourceDigest
 				}
 				if remote == img.SourceDigest {
-					rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
+					rep.stage("pull", "started", "=> resolve "+ref.String())
 					rep.emit(progressEvent{Stage: "pull", Status: "completed", Cached: true,
 						Digest: img.Digest, Size: img.Size, Format: img.RootfsFormat,
 						ReadOnly: img.RootfsFormat != "ext4", Writable: WritablePaths,
-						Message: ref.String() + ": already up to date (cached)"})
+						Message: "=> CACHED " + ref.String() + " (already up to date)"})
 					return nil
 				}
 				rep.stage("pull", "progress", ref.String()+": manifest changed ("+util.ShortDigest(img.SourceDigest)+" -> "+util.ShortDigest(remote)+"), updating...")
@@ -268,21 +268,21 @@ func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format str
 	defer os.RemoveAll(tmp)
 
 	bundle := filepath.Join(tmp, "bundle")
-	rep.stage("pull", "started", ref.Tag+": Pulling from "+ref.String())
-	rep.step("fetch", 1, 4, "[1/4] Fetching OCI manifest & blobs via HTTP v2 ("+ref.Registry+")")
+	rep.stage("pull", "started", "=> resolve "+ref.String()+" ("+ref.Registry+")")
+	rep.step("fetch", 1, 4, "=> [internal] load metadata for "+ref.String())
 	manifestDigest, err := pullOCINative(ref, bundle, rep)
 	if err != nil {
 		return err
 	}
-	rep.step("unpack", 2, 4, "[2/4] Unpacked OCI rootfs & whiteout layers cleanly")
-	rep.step("prepare", 3, 4, "[3/4] Preparing /koto-init & microVM rootfs")
+	rep.step("unpack", 2, 4, "=> unpacked OCI rootfs & whiteout layers")
+	rep.step("prepare", 3, 4, "=> [stage-0 1/1] INSTALL /koto-init & pack microVM rootfs")
 	img, err := imageFromBundleFormat(ref, bundle, format)
 	if err != nil {
 		return err
 	}
 	img.SourceDigest = manifestDigest
 
-	rep.step("verify", 4, 4, "[4/4] Verifying rootfs SHA256 digest")
+	rep.step("verify", 4, 4, "=> verifying rootfs sha256 digest")
 	digest, err := util.SHA256File(img.Rootfs())
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "verify: %v", err)

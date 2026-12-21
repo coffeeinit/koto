@@ -129,3 +129,24 @@ registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
 - `koto manifest inspect REF`, `koto manifest create REF MANIFEST...`
   for multi-arch indexes. `search|history|commit|export|import` are
   top-level Docker-style aliases.
+
+## Image-level isolation (baked at build time)
+
+The `firewall:` block and isolation defaults are baked into the image
+itself, not just the VM: `image.json` carries `Config.Policy`
+(default deny, allow_out, allow_in, jailer, seccomp, user, rootfs
+format, exposed ports), mirrored to OCI labels `org.koto.firewall.*`
+so policy survives push/pull/save/load, and covered by
+`PolicyDigest` (sha256 of rootfs digest + canonical config/policy).
+Editing `image.json` to widen policy fails load with a digest
+mismatch. Build output prints `=> firewall:` and `=> isolation:`
+lines; `koto images` shows a FIREWALL column; `koto image inspect`
+shows the full policy.
+
+Run-time inherits the baked policy with no flags. Flags, run
+`-f koto.yml`, compose, apply and node-agent vm.create may only
+narrow it (subset allowlist); widening errors naming the image
+policy, unless explicit `--firewall-widen` (warning + event log).
+Pulled foreign OCI images with no baked policy default to deny both
+ways; distroless/scratch builds bake deny-default even without a
+`firewall:` block. Example: `examples/ai-agent/koto.yml`.

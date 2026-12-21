@@ -229,7 +229,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			}
 			steps := StepsFromLegacyYML(y)
 			rep.image = ref.String()
-			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{Progress: rep})
+			return buildLocal(ref, ymlPath, contextDir, defaultFS, resolveYMLKernelRef(y, y.SourceKernel), steps, labels, stripPaths, nil, y, BuildOptions{Progress: rep, FirewallSummary: PolicyFromYML(y).Summary(), Policy: PolicyFromYML(y)})
 		}
 		return errs.Fail(errs.ExitUsage, "%s defines no images: section (or top-level from:) to build", ymlPath)
 	}
@@ -240,8 +240,17 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 	} else {
 		if match, ok := findYMLImage(y, tag); ok {
 			selected = append(selected, match)
+		} else if len(y.Images) == 1 {
+			// Single-image koto.yml: -t names the output image, like
+			// docker build -t. It need not repeat name:/tag: in the file.
+			// Multi-image files keep -t as a selector (error below).
+			selected = append(selected, y.Images[0])
 		} else {
-			return errs.NotFound("koto.yml image", tag)
+			names := make([]string, 0, len(y.Images))
+			for _, yi := range y.Images {
+				names = append(names, yi.Name)
+			}
+			return errs.Fail(errs.ExitNotFound, "koto.yml image %q not found in %s (defined images: %s; use -t with one of these, or omit -t to build all)", tag, ymlPath, strings.Join(names, ", "))
 		}
 	}
 
@@ -277,9 +286,11 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		}
 		var sizeMiB int
 		if yi.Size != "" {
-			if sz, err := util.ParseSize(yi.Size); err == nil {
-				sizeMiB = int(sz >> 20)
+			sz, err := util.ParseSize(yi.Size)
+			if err != nil {
+				return errs.Fail(errs.ExitUsage, "image %s: invalid size %q in %s: %v", yi.Name, yi.Size, ymlPath, err)
 			}
+			sizeMiB = int(sz >> 20)
 		}
 		kRef := resolveYMLKernelRef(y, yi.Kernel)
 		if kRef == "" {
@@ -291,11 +302,12 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no build steps (set from/packages/copy/symlinks/run/steps)", yi.Name, ymlPath)
 		}
 		rep.image = ref.String()
-		rep.stage("build", "started", "building microVM image "+ref.String()+" ("+imgFS+") from "+ymlPath+" (koto.yml)")
 		err = buildLocal(ref, ymlPath, imgCtx, imgFS, kRef, steps, labels, append(append([]string{}, stripPaths...), yi.Strip...), yi.Keep, y, BuildOptions{
-			SizeMiB:      sizeMiB,
-			SquashfsComp: yi.SquashfsComp,
-			Progress:     rep,
+			SizeMiB:         sizeMiB,
+			SquashfsComp:    yi.SquashfsComp,
+			Progress:        rep,
+			FirewallSummary: PolicyFromYML(y).Summary(),
+			Policy:          PolicyFromYML(y),
 		})
 		if perImgCleanup != nil {
 			perImgCleanup()

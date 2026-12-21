@@ -21,7 +21,7 @@ type Network struct {
 	NATDisabled      bool                `json:"NATDisabled,omitempty"`
 	IsolateLocalhost bool                `json:"IsolateLocalhost,omitempty"` // block VM -> host 127.0.0.0/8 & local host IPs
 	Outbound         string              `json:"Outbound,omitempty"`         // nat|none|restricted
-	OutboundAllow    []string            `json:"OutboundAllow,omitempty"`    // CIDR[:PORT[/proto]]
+	OutboundAllow    []string            `json:"OutboundAllow,omitempty"`    // domain|*.domain|URL|CIDR[:PORT[/proto]]
 	OutboundDeny     []string            `json:"OutboundDeny,omitempty"`     // CIDR[:PORT[/proto]]
 	InboundDefault   string              `json:"InboundDefault,omitempty"`   // deny|allow (default deny)
 	InboundAllow     []string            `json:"InboundAllow,omitempty"`     // CIDR[:PORT[/proto]]
@@ -43,7 +43,9 @@ func EffectiveIsolateLocalhost(n *Network) bool {
 	return n.Driver == "" && n.Outbound == "" && n.InboundDefault == ""
 }
 
-// EffectiveOutbound resolves the outbound policy ("nat", "none", or "restricted").
+// EffectiveOutbound resolves the outbound policy ("nat", "none", or
+// "restricted"). Deny-by-default: empty outbound is "none"; open NAT
+// egress requires an explicit outbound/egress: nat in the record.
 func EffectiveOutbound(n *Network) string {
 	if n == nil {
 		return "none"
@@ -51,10 +53,13 @@ func EffectiveOutbound(n *Network) string {
 	if n.NATDisabled || n.Driver == "isolated" || n.Outbound == "none" {
 		return "none"
 	}
-	if n.Outbound == "restricted" {
+	if n.Outbound == "restricted" || len(n.OutboundAllow) > 0 && n.Outbound != "nat" {
 		return "restricted"
 	}
-	return "nat"
+	if n.Outbound == "nat" {
+		return "nat"
+	}
+	return "none"
 }
 
 // EffectiveInboundDefault returns "deny" (default) or "allow".

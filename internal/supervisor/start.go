@@ -113,6 +113,29 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		if err := network.HostSetup(effNet); err != nil {
 			return err
 		}
+		// Per-VM firewall, rebuilt on every start (reboot-safe), plus
+		// network firewall chain re-apply. Siblings cannot rewrite it.
+		iso := true
+		if v.IsolateLocalhost != nil {
+			iso = *v.IsolateLocalhost
+		}
+		pol := network.VMFirewallPolicy{
+			VMName: v.Name, GuestIP: v.IP, Gateway: n.Gateway, Bridge: n.Bridge,
+			Outbound: v.Egress, AllowOut: append(append([]string{}, n.OutboundAllow...), v.EgressAllow...),
+			AllowIn: append(append([]string{}, n.InboundAllow...), v.InboundAllow...),
+			DenyOut: v.EgressDeny, InboundDefault: network.EffectiveInboundDefault(n),
+			IsolateLocalhost: iso,
+		}
+		if pol.Outbound == "" {
+			pol.Outbound = network.EffectiveOutbound(n)
+		}
+		if err := network.ApplyVMFirewall(pol); err != nil {
+			return err
+		}
+		_ = network.ApplyFirewall(n)
+		if entries, verr := network.ValidateAllowEntries(pol.AllowOut); verr == nil && network.HasDomainEntries(entries) {
+			ensureDNSFilterDaemon()
+		}
 		tapUID, tapGID := jailerTapOwner(v)
 		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
@@ -261,11 +284,16 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		dnsServers = v.DNS
 	} else if n, err := network.Load(v.Network); err == nil {
 		eff := effectiveVMNetwork(v, n)
-		if len(v.DNS) > 0 {
+		allowAll := append(append([]string{}, n.OutboundAllow...), v.EgressAllow...)
+		entries, _ := network.ValidateAllowEntries(allowAll)
+		if network.HasDomainEntries(entries) {
+			// Guest DNS forced to the host-side filter on the gateway.
+			dnsServers = []string{n.Gateway}
+		} else if len(v.DNS) > 0 {
 			dnsServers = v.DNS
 		} else if len(eff.DNS) > 0 {
 			dnsServers = eff.DNS
-		} else if network.EffectiveOutbound(eff) == "none" {
+		} else if network.EffectiveOutbound(eff) != "nat" {
 			disableDNS = true
 		}
 	} else {
@@ -408,6 +436,18 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 	}()
 
+	if v.TTLSeconds > 0 {
+		ttl := time.Duration(v.TTLSeconds) * time.Second
+		time.AfterFunc(ttl, func() {
+			cur, err := vm.ReadRecord(name)
+			if err != nil {
+				return
+			}
+			cur.StopRequested = true
+			_ = vm.Save(cur)
+			KillProcess(cur)
+		})
+	}
 	for {
 		v, err = vm.Load(name)
 		if err != nil {

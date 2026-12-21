@@ -143,6 +143,16 @@ func DoctorCmd(rest []string) error {
 		}
 		warn(total != "" && total != "0", "hugetlb pool (for --huge-pages 2M)", " total="+total+" free="+free+" (size via /proc/sys/vm/nr_hugepages; not needed for None/Transparent)")
 	}
+	record("ok", "firewall default", " — deny inbound + deny outbound for new VMs/networks; open egress needs explicit egress: nat; allow_out domains enforced host-side (DNS filter + per-VM nft)")
+	if data, err := os.ReadFile("/sys/devices/system/cpu/smt/control"); err == nil {
+		warn(strings.TrimSpace(string(data)) == "off", "SMT off (side-channel hardening)", " — "+strings.TrimSpace(string(data)))
+	}
+	if data, err := os.ReadFile("/sys/kernel/mm/ksm/run"); err == nil {
+		warn(strings.TrimSpace(string(data)) == "0", "KSM off (side-channel hardening)", " — run="+strings.TrimSpace(string(data)))
+	}
+	if data, err := os.ReadFile("/proc/swaps"); err == nil {
+		warn(len(strings.Split(strings.TrimSpace(string(data)), "\n")) <= 1, "swap off (guest memory not swapped)", "")
+	}
 	fwd, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	warn(strings.TrimSpace(string(fwd)) == "1", "ip_forward enabled", "")
 	var st syscall.Statfs_t

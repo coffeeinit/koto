@@ -1,0 +1,12 @@
+# Distroless: no shell, no apk. Copy a prebuilt static binary in.
+# Build the binary first, e.g.  CGO_ENABLED=0 go build -o app .
+name: hello-distroless
+tag: latest
+from: distroless/static
+format: squashfs
+copy:
+  - src: ./app
+    dst: /app
+cmd: ["/app"]
+# Runtime defaults: user 65532:65532 (nonroot), read-only rootfs,
+# firewall default deny (nothing goes out).

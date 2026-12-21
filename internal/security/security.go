@@ -331,7 +331,12 @@ func check(h Hooks, strict, jsonOut bool) error {
 				warned = true
 				emit("warn", "network %s allows host localhost access", n.Name)
 			}
-			emit("ok", "network %s policy outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
+			if n.Outbound == "nat" {
+				warned = true
+				emit("warn", "network %s outbound=nat OPEN egress (explicit opt-out; default is deny)", n.Name)
+			} else {
+				emit("ok", "network %s firewall default deny outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
+			}
 		}
 	}
 	exposed := 0

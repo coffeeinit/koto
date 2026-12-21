@@ -107,7 +107,7 @@ func createNetwork(args []string) error {
 		} else if len(outAllow) > 0 {
 			outbound = "restricted"
 		} else {
-			outbound = "nat"
+			outbound = "none" // deny-by-default; --outbound nat opens egress explicitly
 		}
 	}
 	if outbound != "nat" && outbound != "none" && outbound != "restricted" {

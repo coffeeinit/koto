@@ -22,6 +22,7 @@ type ImageConfig struct {
 	StopSignal string            `json:"StopSignal,omitempty"`
 	Volumes    []string          `json:"Volumes,omitempty"`
 	Labels     map[string]string `json:"Labels,omitempty"`
+	Policy     *ImagePolicy      `json:"Policy,omitempty"` // baked firewall/isolation policy
 }
 
 // HistoryStep is one build step and its size.
@@ -45,6 +46,7 @@ type Image struct {
 	Digest          string        `json:"Digest"`                    // sha256 of rootfs.squashfs or rootfs.ext4
 	SourceDigest    string        `json:"SourceDigest,omitempty"`    // OCI manifest digest this image was pulled from
 	GuestInitDigest string        `json:"GuestInitDigest,omitempty"` // sha256 of /koto-init baked into rootfs
+	PolicyDigest    string        `json:"PolicyDigest,omitempty"`    // sha256(rootfs digest + canonical config/policy), tamper evidence
 	Size            int64         `json:"Size"`
 	Kernel          string        `json:"Kernel,omitempty"`       // paired vmlinux path or named kernel
 	RootfsFormat    string        `json:"RootfsFormat,omitempty"` // squashfs or ext4
@@ -80,6 +82,9 @@ func LoadImage(ref ImageRef) (*Image, error) {
 	}
 	if img.SchemaVersion > ImageSchemaVersion {
 		return nil, errs.Fail(errs.ExitFailed, "image %s schema_version %d is newer than this koto understands (%d); upgrade koto", ref.String(), img.SchemaVersion, ImageSchemaVersion)
+	}
+	if err := VerifyPolicyDigest(&img); err != nil {
+		return nil, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	return &img, nil
 }
@@ -190,6 +195,10 @@ func ResolveImage(s string) (*Image, error) {
 // physical file and the duplicate bytes are dropped.
 func SaveImage(img *Image) error {
 	img.SchemaVersion = ImageSchemaVersion
+	mirrorPolicyLabels(img)
+	if img.Config.Policy != nil {
+		img.PolicyDigest = ComputePolicyDigest(img)
+	}
 	if img.Digest != "" && util.FileExists(img.Rootfs()) {
 		for _, other := range ListImages() {
 			if other.Digest == img.Digest && other.Dir() != img.Dir() && util.FileExists(other.Rootfs()) {

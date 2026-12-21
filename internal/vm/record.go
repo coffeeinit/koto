@@ -219,6 +219,8 @@ type KotoVM struct {
 	EgressAllow      []string              `json:"EgressAllow,omitempty"`
 	EgressDeny       []string              `json:"EgressDeny,omitempty"`
 	InboundAllow     []string              `json:"InboundAllow,omitempty"`
+	Profile          string                `json:"Profile,omitempty"` // e.g. ai-agent
+	TTLSeconds       int                   `json:"TTLSeconds,omitempty"`
 	IsolateLocalhost *bool                 `json:"IsolateLocalhost,omitempty"`
 	Restart          string                `json:"Restart"`
 	AutoRemove       bool                  `json:"AutoRemove,omitempty"`
@@ -489,6 +491,7 @@ func CleanupVM(v *KotoVM) {
 		return
 	}
 	v.Ports = network.PortsDown(v.Ports)
+	network.RemoveVMFirewall(v.Name, v.IP)
 	for _, e := range v.ExtraInterfaces {
 		if e.HostDev != "" {
 			network.VMNetDown(e.HostDev)

@@ -104,10 +104,15 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
-  --egress nat|none|restricted  Outbound traffic policy for VM
-  --egress-allow CIDR[:PORT]  Allow outbound target when egress=restricted
+  --egress nat|none|restricted  Outbound policy (default: deny; nat = open, explicit)
+  --allow-out ENTRY           Allow outbound: domain[:port], *.domain[:port],
+                              https://host/path, or CIDR[:port] (repeatable;
+                              alias --egress-allow). Nothing else goes out.
   --egress-deny CIDR[:PORT]   Deny outbound target
-  --inbound-allow CIDR[:PORT] Allow inbound source into VM
+  --allow-in ENTRY            Allow inbound source CIDR[:port] (alias --inbound-allow)
+  --profile ai-agent          Deny-default firewall, jailer+seccomp, TTL, no -p
+  --firewall-widen            Explicitly widen image baked firewall policy (warns)
+  --ttl DURATION              Kill VM after e.g. 30m, 2h
   --allow-localhost           Opt out of host localhost (127.0.0.0/8) isolation
   --jailer                    Run Firecracker inside the jailer chroot (default for
                               new VMs when a usable jailer binary is present; explicit

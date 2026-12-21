@@ -177,5 +177,6 @@ func ConfigFromOCI(c OCIConfig) ImageConfig {
 		ic.Volumes = append(ic.Volumes, v)
 	}
 	sort.Strings(ic.Volumes)
+	ic.Policy = PolicyFromLabels(ic.Labels)
 	return ic
 }

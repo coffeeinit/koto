@@ -154,6 +154,8 @@ func dispatch(argv []string) error {
 		return events.CommandAt(state.StatePath("events.log"), rest)
 	case "supervisor":
 		return supervisorCmd(rest)
+	case "__firewall-dns":
+		return network.RunDNSFilter()
 
 	// images
 	case "build":

@@ -78,7 +78,7 @@ func TestPullAlreadyUpToDateCached(t *testing.T) {
 	}
 	events := parseNDJSON(t, out)
 	last := events[len(events)-1]
-	if !last.Cached || last.Status != "completed" || !strings.Contains(last.Message, "already up to date (cached)") {
+	if !last.Cached || last.Status != "completed" || !strings.Contains(last.Message, "=> CACHED") || !strings.Contains(last.Message, "already up to date") {
 		t.Fatalf("cached event: %+v\n%s", last, out)
 	}
 
@@ -129,7 +129,7 @@ func TestPullAlreadyUpToDateCached(t *testing.T) {
 	}
 	// And now it is current again.
 	out, err = captureStdout(t, func() error { return PullCmd([]string{ref}) })
-	if err != nil || !strings.Contains(out, "already up to date (cached)") {
+	if err != nil || !strings.Contains(out, "=> CACHED") {
 		t.Fatalf("pull after re-pack: err=%v\n%s", err, out)
 	}
 }

@@ -134,9 +134,9 @@ func builderBaseImage(provider string) string {
 	switch provider {
 	case "js", "react":
 		return "node:22-alpine"
-	case "php":
+	case "php", "laravel":
 		return "php:8.3-cli-alpine"
-	case "python":
+	case "python", "django", "flask", "fastapi":
 		return "python:3.12-alpine"
 	}
 	return ""

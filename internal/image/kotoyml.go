@@ -10,6 +10,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/yamlx"
 )
@@ -144,10 +145,12 @@ type YMLService struct {
 	EnclaveEnabled   bool
 	Jailer           *YMLJailer
 	Seccomp          string // advanced|basic|off|FILE
-	Egress           string // nat|none|restricted
+	Egress           string // nat|none|restricted (empty = deny-default)
 	EgressAllow      []string
 	EgressDeny       []string
 	InboundAllow     []string
+	Profile          string // e.g. ai-agent
+	TTL              string // e.g. 30m, 2h (supervisor kills VM after)
 	IsolateLocalhost *bool
 	Drives           []YMLDrive
 	Pmem             []struct {
@@ -336,6 +339,7 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			InboundAllow:  yamlx.StrList(nm["inbound_allow"]),
 			Labels:        strMap(yamlx.Map(nm["labels"])),
 		}
+		applyFirewallBlock(yamlx.Map(nm["firewall"]), &netRec.Outbound, &netRec.OutboundAllow, &netRec.InboundAllow)
 		if bVal, ok := yamlx.BoolOk(nm["isolate_localhost"]); ok {
 			netRec.IsolateLocalhost = &bVal
 		}
@@ -567,6 +571,43 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	s.EgressAllow = firstNonEmptySlice(yamlx.StrList(sm["egress_allow"]), yamlx.StrList(sm["outbound_allow"]), yamlx.StrList(defaults["egress_allow"]))
 	s.EgressDeny = firstNonEmptySlice(yamlx.StrList(sm["egress_deny"]), yamlx.StrList(sm["outbound_deny"]), yamlx.StrList(defaults["egress_deny"]))
 	s.InboundAllow = firstNonEmptySlice(yamlx.StrList(sm["inbound_allow"]), yamlx.StrList(defaults["inbound_allow"]))
+	// firewall: {default: deny, allow_out: [...], allow_in: [...]}
+	// Service block wins over defaults block; old egress_* fields keep working.
+	fw := yamlx.Map(sm["firewall"])
+	if len(fw) == 0 {
+		fw = yamlx.Map(defaults["firewall"])
+	}
+	applyFirewallBlock(fw, &s.Egress, &s.EgressAllow, &s.InboundAllow)
+	s.Profile = firstNonEmpty(yamlx.Str(sm["profile"]), yamlx.Str(defaults["profile"]))
+	s.TTL = firstNonEmpty(yamlx.Str(sm["ttl"]), yamlx.Str(sm["timeout"]), yamlx.Str(defaults["ttl"]))
+	if s.Profile == "ai-agent" {
+		// AI-agent preset: deny-default firewall, jailer+seccomp,
+		// capped size, TTL. Explicit fields in the file still win;
+		// published ports are rejected in validation.
+		if s.Egress == "" {
+			if len(s.EgressAllow) > 0 {
+				s.Egress = "restricted"
+			} else {
+				s.Egress = "none"
+			}
+		}
+		if s.Seccomp == "" {
+			s.Seccomp = "advanced"
+		}
+		if s.CPUs == 0 {
+			s.CPUs = 2
+		}
+		if s.Memory == "" {
+			s.Memory = "512M"
+		}
+		if s.TTL == "" {
+			s.TTL = "30m"
+		}
+		if s.IsolateLocalhost == nil {
+			t := true
+			s.IsolateLocalhost = &t
+		}
+	}
 	if bVal, ok := yamlx.BoolOk(sm["isolate_localhost"]); ok {
 		s.IsolateLocalhost = &bVal
 	} else if bVal, ok := yamlx.BoolOk(defaults["isolate_localhost"]); ok {
@@ -738,6 +779,20 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 	}
 	for _, img := range y.Images {
+		if IsDistrolessRef(img.From) || img.From == "scratch" {
+			kind := "distroless"
+			if img.From == "scratch" {
+				kind = "scratch"
+			}
+			if len(img.Packages) > 0 || len(img.Run) > 0 {
+				issues = append(issues, fmt.Sprintf("image %s: %s has no shell/apk; packages:/run: cannot run there — copy a prebuilt artifact, or build with alpine then copy the result", img.Name, kind))
+			}
+			for _, st := range img.Steps {
+				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(st)), "RUN ") {
+					issues = append(issues, fmt.Sprintf("image %s: %s has no shell; RUN step cannot run there — copy a prebuilt artifact", img.Name, kind))
+				}
+			}
+		}
 		if img.UsesDockerfile {
 			issues = append(issues, fmt.Sprintf("image %s: Koto uses YAML recipes only (from/packages/copy/symlinks/run/steps); dockerfile is not supported", img.Name))
 		}
@@ -769,6 +824,15 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if s.Egress != "" && s.Egress != "nat" && s.Egress != "none" && s.Egress != "restricted" {
 			issues = append(issues, fmt.Sprintf("service %s: invalid egress %q (nat|none|restricted)", s.Name, s.Egress))
 		}
+		if _, err := network.ValidateAllowEntries(append(append([]string{}, s.EgressAllow...), s.InboundAllow...)); err != nil {
+			issues = append(issues, fmt.Sprintf("service %s: %v", s.Name, err))
+		}
+		if s.Profile == "ai-agent" && len(s.Ports) > 0 {
+			issues = append(issues, fmt.Sprintf("service %s: profile ai-agent forbids published ports (remove ports: or drop the profile)", s.Name))
+		}
+		if s.Profile != "" && s.Profile != "ai-agent" {
+			issues = append(issues, fmt.Sprintf("service %s: unknown profile %q (ai-agent)", s.Name, s.Profile))
+		}
 		for _, d := range s.Drives {
 			if d.IOEngine != "" && d.IOEngine != "Sync" && d.IOEngine != "Async" {
 				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid io_engine %q", s.Name, d.ID, d.IOEngine))
@@ -781,12 +845,44 @@ func ValidateKotoYML(y *KotoYML) []string {
 			}
 		}
 	}
+	if _, err := network.ValidateAllowEntries(append(append([]string{}, y.DefaultRun.EgressAllow...), y.DefaultRun.InboundAllow...)); err != nil {
+		issues = append(issues, err.Error())
+	}
+	if y.DefaultRun.Profile == "ai-agent" && len(y.DefaultRun.Ports) > 0 {
+		issues = append(issues, "profile ai-agent forbids published ports (remove ports: or drop the profile)")
+	}
 	if y.DefaultRun.CPUTemplate != "" && !fc.IsValidCPUTemplate(y.DefaultRun.CPUTemplate) {
 		if _, ok := y.CustomCPUTemplates[y.DefaultRun.CPUTemplate]; !ok {
 			issues = append(issues, fmt.Sprintf("invalid cpu_template %q", y.DefaultRun.CPUTemplate))
 		}
 	}
 	return issues
+}
+
+// applyFirewallBlock maps firewall: {default, allow_out, allow_in}
+// onto the existing egress fields. default: deny (the default) means
+// nothing goes out except allow_out; default: allow/open is the
+// explicit opt-out equivalent to egress: nat.
+func applyFirewallBlock(fw map[string]any, egress *string, allowOut, allowIn *[]string) {
+	if len(fw) == 0 {
+		return
+	}
+	if v := yamlx.StrList(fw["allow_out"]); len(v) > 0 {
+		*allowOut = v
+	}
+	if v := yamlx.StrList(fw["allow_in"]); len(v) > 0 {
+		*allowIn = v
+	}
+	switch strings.ToLower(yamlx.Str(fw["default"])) {
+	case "allow", "open", "nat":
+		*egress = "nat"
+	case "deny", "":
+		if len(*allowOut) > 0 {
+			*egress = "restricted"
+		} else if *egress == "" {
+			*egress = "none"
+		}
+	}
 }
 
 func strMap(m map[string]any) map[string]string {
