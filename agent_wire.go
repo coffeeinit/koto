@@ -124,7 +124,7 @@ func agentExecutor(cmd nodeagent.Command) nodeagent.Result {
 		if err != nil {
 			return fail(err)
 		}
-		b, _ := json.Marshal(v)
+		b, _ := json.Marshal(v.RedactedCopy())
 		return ok(string(b))
 	case "vm.exec":
 		argv := payloadArgv(cmd)

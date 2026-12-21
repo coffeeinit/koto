@@ -674,7 +674,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			close(tailDone)
 			time.Sleep(250 * time.Millisecond)
 		}
-		code := consoleExitCode(vm.ConsolePath(name))
+		code := consoleExitCodeFrom(vm.ConsolePath(name), consoleOffset)
 		stopRequested := false
 		if disk, err := vm.ReadRecord(name); err == nil {
 			stopRequested = disk.StopRequested
@@ -983,9 +983,21 @@ func tailConsoleToStdout(path string, offset int64, done chan struct{}) {
 	}
 }
 
-// consoleExitCode reads the workload exit code that koto-init writes to the console log.
-func consoleExitCode(path string) int {
-	data, err := os.ReadFile(path)
+// consoleExitCodeFrom reads the workload exit code koto-init wrote
+// after offset (this run only; a stale marker from a previous run
+// must not become this run's exit code).
+func consoleExitCodeFrom(path string, offset int64) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 137
+	}
+	defer f.Close()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return 137
+		}
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return 137
 	}

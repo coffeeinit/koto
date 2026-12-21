@@ -405,6 +405,14 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 
 			// Run the build command inside the chroot.
 			cmd := exec.Command("chroot", rootDir, "/bin/sh", "-c", shellCmd)
+			// Scrub host env: build steps must not inherit
+			// KOTO_TOKEN or other host secrets.
+			cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=dumb"}
+			for _, k := range []string{"LANG", "LC_ALL", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "no_proxy"} {
+				if v, ok := os.LookupEnv(k); ok {
+					cmd.Env = append(cmd.Env, k+"="+v)
+				}
+			}
 			outW := newLinePrefixWriter(rep.w)
 			errW := newLinePrefixWriter(os.Stderr)
 			cmd.Stdout, cmd.Stderr = outW, errW

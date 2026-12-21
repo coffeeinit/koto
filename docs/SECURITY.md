@@ -96,9 +96,11 @@ Example: `examples/package-update/`.
 ## Known gaps (honest)
 
 - Non-profile VMs fall back to unjailed (warned) if jailer missing.
-- Build steps: host network (above); chroot builder runs as root.
-- Node agent to koto-central: HTTP, no mTLS yet; lease/fencing and
-  idempotency incomplete; Central health is shallow.
+- Build steps: host network (above); chroot builder runs as root
+  (host env scrubbed: no KOTO_TOKEN inheritance).
+- Node agent to koto-central: https required (http loopback only,
+  downgrade redirects refused); no mTLS yet; command idempotency
+  and lease/fencing incomplete; Central health is shallow.
 - Snapshot clone must reseed RNG/IDs/MAC/IP/vsock — operator care.
 - Domain allowlists are L3/L4: URL path is not filtered; CDN IP
   sharing and DNS TTL windows apply.
