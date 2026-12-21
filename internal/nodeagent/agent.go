@@ -61,13 +61,26 @@ func (p SyncPolicy) withDefaults() SyncPolicy {
 	return p
 }
 
-// Capacity mirrors the Central node status shape.
+// Capacity mirrors the Central node status shape. The allocatable/
+// allocated fields are additive: Central's scheduler places VMs from
+// VM-record allocation, not host-used noise (docs/SCALE.md).
 type Capacity struct {
 	CPUCores       int `json:"cpu_cores"`
 	MemoryTotalMiB int `json:"memory_total_mib"`
 	MemoryUsedMiB  int `json:"memory_used_mib"`
 	DiskTotalGiB   int `json:"disk_total_gib"`
 	DiskUsedGiB    int `json:"disk_used_gib"`
+	// Allocatable = budget under overcommit limits; Allocated =
+	// sum of non-exited VM records; Free = headroom.
+	AllocatableVCPUs     int   `json:"allocatable_vcpus,omitempty"`
+	AllocatedVCPUs       int   `json:"allocated_vcpus,omitempty"`
+	AllocatableMemoryMiB int64 `json:"allocatable_memory_mib,omitempty"`
+	AllocatedMemoryMiB   int64 `json:"allocated_memory_mib,omitempty"`
+	FreeMemoryMiB        int64 `json:"free_memory_mib,omitempty"`
+	VMsAllocated         int   `json:"vms_allocated,omitempty"`
+	VMsRunning           int   `json:"vms_running,omitempty"`
+	MaxVMs               int   `json:"max_vms,omitempty"`
+	Images               int   `json:"images,omitempty"`
 }
 
 // Status is the heartbeat body. Metrics, VMMetrics and LogLines are
@@ -239,6 +252,17 @@ func CollectStatus(region string, labels map[string]string) Status {
 		free := int64(fs.Bavail) * int64(fs.Bsize)
 		st.Capacity.DiskTotalGiB = int(total >> 30)
 		st.Capacity.DiskUsedGiB = int((total - free) >> 30)
+	}
+	{
+		r := vm.CapacityReport()
+		st.Capacity.AllocatableVCPUs = r.Allocated.VCPUs + r.FreeVCPUs
+		st.Capacity.AllocatedVCPUs = r.Allocated.VCPUs
+		st.Capacity.AllocatedMemoryMiB = r.Allocated.MemoryMiB
+		st.Capacity.FreeMemoryMiB = r.FreeMemoryMiB
+		st.Capacity.AllocatableMemoryMiB = r.Allocated.MemoryMiB + r.FreeMemoryMiB
+		st.Capacity.VMsAllocated = r.Allocated.VMs
+		st.Capacity.VMsRunning = r.Allocated.Running
+		st.Capacity.MaxVMs = r.Limits.MaxVMs
 	}
 	metrics := CollectNodeMetrics()
 	st.Metrics = &metrics

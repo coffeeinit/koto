@@ -5,7 +5,7 @@ BIN        := bin/koto
 INIT_BIN   := bin/koto-init
 PREFIX     ?= /usr/local/bin
 
-.PHONY: koto koto-init koto-full build-all vet test test-race install clean size
+.PHONY: koto koto-init koto-full build-all fmt fmt-check vet test test-race install clean size
 
 # Host CLI + single-binary fallback /koto-init (CGO_ENABLED=0 for fully static binary).
 koto:
@@ -29,6 +29,12 @@ build-all:
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w" -o dist/koto-init-linux-$$arch ./guest; \
 	done
 	cd dist && sha256sum koto-* > SHA256SUMS
+
+fmt:
+	gofmt -w .
+
+fmt-check:
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
 vet:
 	go vet ./...

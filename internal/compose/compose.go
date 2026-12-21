@@ -418,10 +418,57 @@ func vmNameFor(project string, s service) string {
 }
 
 // up starts every service in dependency order. A VM that exists is started; a new one is created.
+// expandReplicas turns deploy.replicas: N into N service copies
+// named PROJECT-SERVICE-001..NNN (via ContainerName), each labelled
+// with its replica group/index. Dependencies still order by the
+// original service name; every replica of a dependency starts
+// before dependents because expansion preserves service grouping.
+func expandReplicas(project string, services []service) ([]service, error) {
+	var out []service
+	for _, s := range services {
+		if s.Replicas <= 1 {
+			out = append(out, s)
+			continue
+		}
+		if len(s.Ports) > 0 {
+			return nil, errs.Fail(errs.ExitUsage,
+				"service %s: deploy.replicas > 1 cannot publish host ports (every replica would bind the same port)", s.Name)
+		}
+		if s.ContainerName != "" {
+			return nil, errs.Fail(errs.ExitUsage,
+				"service %s: container_name cannot be combined with deploy.replicas > 1", s.Name)
+		}
+		base := project + "-" + s.Name
+		for i := 1; i <= s.Replicas; i++ {
+			cp := s
+			cp.ContainerName = vm.ReplicaName(base, i)
+			cp.ReplicaIndex = i
+			cp.Hostname = cp.ContainerName
+			out = append(out, cp)
+		}
+	}
+	return out, nil
+}
+
 func up(file, project string, services []service, c vm.Cmds) error {
-	ordered, err := order(services)
+	expanded, err := expandReplicas(project, services)
 	if err != nil {
 		return err
+	}
+	// Order by original service names, then expand within groups:
+	// order() keys on Name, so order the unexpanded list and map
+	// each service to its replicas in that sequence.
+	orderedSvc, err := order(services)
+	if err != nil {
+		return err
+	}
+	byService := map[string][]service{}
+	for _, s := range expanded {
+		byService[s.Name] = append(byService[s.Name], s)
+	}
+	var ordered []service
+	for _, s := range orderedSvc {
+		ordered = append(ordered, byService[s.Name]...)
 	}
 	byName := map[string]service{}
 	for _, s := range ordered {
@@ -499,6 +546,29 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			return err
 		}
 	}
+	// Scale-down: remove numbered replicas beyond deploy.replicas.
+	for _, s := range services {
+		desired := s.Replicas
+		if desired < 1 {
+			desired = 1
+		}
+		base := project + "-" + s.Name
+		var existing []string
+		byVM := map[string]*vm.KotoVM{}
+		for _, v := range vm.List() {
+			if v.Labels["com.koto.project"] == project && v.Labels["com.koto.service"] == s.Name {
+				existing = append(existing, v.Name)
+				byVM[v.Name] = v
+			}
+		}
+		_, remove := vm.ReplicaDelta(base, desired, existing)
+		for _, name := range remove {
+			v := byVM[name]
+			detachNetworks(name)
+			vm.CleanupVM(v)
+			util.Outf("%s  scaled down (replicas: %d)", name, desired)
+		}
+	}
 	return nil
 }
 
@@ -507,6 +577,10 @@ func runArgs(project string, s service) []string {
 	rargs := []string{"-d", "--name", vmNameFor(project, s),
 		"--label", "com.koto.project=" + project,
 		"--label", "com.koto.service=" + s.Name}
+	if s.ReplicaIndex > 0 {
+		rargs = append(rargs, "--label", "koto.replica.group="+project+"-"+s.Name,
+			"--label", "koto.replica.index="+strconv.Itoa(s.ReplicaIndex))
+	}
 	keys := make([]string, 0, len(s.Labels))
 	for k := range s.Labels {
 		keys = append(keys, k)

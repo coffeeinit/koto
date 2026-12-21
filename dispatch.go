@@ -85,6 +85,9 @@ func dispatch(argv []string) error {
 		if len(rest) > 0 && rest[0] == "top" {
 			return guestagent.CmdTop(rest[1:])
 		}
+		if len(rest) > 0 && rest[0] == "capacity" {
+			return host.CapacityCmd(rest[1:])
+		}
 		return host.InfoCmd(rest)
 
 	// VMs

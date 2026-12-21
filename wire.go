@@ -163,6 +163,19 @@ func securityHooks() security.Hooks {
 			}
 			return out
 		},
+		Images: func() []security.ImageView {
+			var out []security.ImageView
+			for _, img := range image.ListImages() {
+				v := security.ImageView{Name: img.Ref().String()}
+				if img.Config.Policy != nil {
+					v.HasPolicy = true
+					v.Default = img.Config.Policy.Default
+					v.AllowOut = img.Config.Policy.AllowOut
+				}
+				out = append(out, v)
+			}
+			return out
+		},
 		Networks: func() []security.NetworkView {
 			var out []security.NetworkView
 			for _, n := range network.List() {

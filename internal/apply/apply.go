@@ -238,216 +238,264 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	}
 	proj := projectPrefix(y, file)
 	for _, s := range ordered {
-		vmName := serviceVMName(proj, s.Name)
-		if existing, err := vm.Load(vmName); err == nil {
-			if existing.State == "running" || existing.State == "paused" {
-				util.Outf("vm/%s  running", vmName)
+		// replicas: N expands to proj-svc-001..NNN, each inheriting
+		// the service (and image) policy; re-apply is idempotent and
+		// scale-down removes only the numbered delta.
+		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
+			if existing, err := vm.Load(vmName); err == nil {
+				if existing.State == "running" || existing.State == "paused" {
+					util.Outf("vm/%s  running", vmName)
+					continue
+				}
+				if err := c.StartVM(existing, false); err != nil {
+					return err
+				}
+				util.Outf("vm/%s  started", vmName)
 				continue
 			}
-			if err := c.StartVM(existing, false); err != nil {
+			if s.Image == "" {
+				return errs.Fail(errs.ExitUsage, "service %s needs an image", s.Name)
+			}
+			rargs := []string{"-f", file, "--name", vmName, "--label", "com.koto.project=" + proj, "--label", "com.koto.service=" + s.Name}
+			if s.Replicas > 1 {
+				if idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName); ok {
+					rargs = append(rargs, "--label", "koto.replica.group="+serviceVMName(proj, s.Name),
+						"--label", "koto.replica.index="+strconv.Itoa(idx))
+				}
+			}
+			if s.Profile != "" {
+				rargs = append(rargs, "--profile", s.Profile)
+			}
+			if s.TTL != "" {
+				rargs = append(rargs, "--ttl", s.TTL)
+			}
+			if s.Hostname != "" && s.Replicas <= 1 {
+				rargs = append(rargs, "--hostname", s.Hostname)
+			}
+			if s.CPUs > 0 {
+				rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
+			}
+			if s.Memory != "" {
+				rargs = append(rargs, "--memory", s.Memory)
+			}
+			if s.SMT {
+				rargs = append(rargs, "--smt")
+			}
+			if s.CPUTemplate != "" {
+				rargs = append(rargs, "--cpu-template", s.CPUTemplate)
+			}
+			if s.CPUConfig != "" {
+				rargs = append(rargs, "--cpu-config", s.CPUConfig)
+			}
+			if s.HugePages != "" {
+				rargs = append(rargs, "--huge-pages", s.HugePages)
+			}
+			if s.TrackDirtyPages {
+				rargs = append(rargs, "--track-dirty-pages")
+			}
+			if s.PCIeHotplugPorts > 0 {
+				rargs = append(rargs, "--pcie-hotplug-ports", strconv.Itoa(s.PCIeHotplugPorts))
+			}
+			if s.User != "" {
+				rargs = append(rargs, "--user", s.User)
+			}
+			if s.WorkingDir != "" {
+				rargs = append(rargs, "--workdir", s.WorkingDir)
+			}
+			if len(s.Entrypoint) > 0 {
+				rargs = append(rargs, "--entrypoint", strings.Join(s.Entrypoint, " "))
+			}
+			if s.StopSignal != "" {
+				rargs = append(rargs, "--stop-signal", s.StopSignal)
+			}
+			if s.StopTimeout > 0 {
+				rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
+			}
+			if s.BootArgs != "" {
+				rargs = append(rargs, "--kernel-arg", s.BootArgs)
+			}
+			if s.BalloonTarget != "" {
+				rargs = append(rargs, "--balloon", s.BalloonTarget)
+			}
+			if s.MemHotplugTotal != "" {
+				rargs = append(rargs, "--mem-hotplug", s.MemHotplugTotal)
+			}
+			if s.EntropyEnabled {
+				rargs = append(rargs, "--entropy")
+			}
+			if s.MMDSVersion != "" {
+				rargs = append(rargs, "--mmds")
+			}
+			if s.Jailer != nil && !s.Jailer.Enabled {
+				// Explicit opt-out: without this, the new-VM jailer default
+				// would override jailer: false.
+				rargs = append(rargs, "--no-jailer")
+			}
+			if s.Jailer != nil && s.Jailer.Enabled {
+				rargs = append(rargs, "--jailer")
+				if s.Jailer.UID > 0 {
+					rargs = append(rargs, "--jailer-uid", strconv.Itoa(s.Jailer.UID))
+				}
+				if s.Jailer.GID > 0 {
+					rargs = append(rargs, "--jailer-gid", strconv.Itoa(s.Jailer.GID))
+				}
+				if s.Jailer.CgroupMem != "" {
+					rargs = append(rargs, "--cgroup-mem", s.Jailer.CgroupMem)
+				}
+			}
+			if s.Seccomp != "" {
+				rargs = append(rargs, "--seccomp", s.Seccomp)
+			}
+			if s.Egress != "" {
+				rargs = append(rargs, "--egress", s.Egress)
+			}
+			for _, ea := range s.EgressAllow {
+				rargs = append(rargs, "--egress-allow", ea)
+			}
+			for _, ed := range s.EgressDeny {
+				rargs = append(rargs, "--egress-deny", ed)
+			}
+			for _, ia := range s.InboundAllow {
+				rargs = append(rargs, "--inbound-allow", ia)
+			}
+			if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
+				rargs = append(rargs, "--allow-localhost")
+			}
+			for _, d := range s.DNS {
+				rargs = append(rargs, "--dns", d)
+			}
+			if s.Restart != "" {
+				rargs = append(rargs, "--restart", s.Restart)
+			}
+			if s.AutoRemove {
+				rargs = append(rargs, "--rm")
+			}
+			if len(s.Networks) > 0 {
+				rargs = append(rargs, "--network", s.Networks[0])
+			}
+			if s.IP != "" {
+				rargs = append(rargs, "--ip", s.IP)
+			}
+			for _, p := range s.Ports {
+				rargs = append(rargs, "-p", p)
+			}
+			for _, vol := range s.Volumes {
+				rargs = append(rargs, "-v", vol)
+			}
+			for _, tmp := range s.Tmpfs {
+				rargs = append(rargs, "--tmpfs", tmp)
+			}
+			envKeys := make([]string, 0, len(y.Env)+len(s.Env))
+			mergedEnv := map[string]string{}
+			for k, val := range y.Env {
+				mergedEnv[k] = val
+			}
+			for k, val := range s.Env {
+				mergedEnv[k] = val
+			}
+			for k := range mergedEnv {
+				envKeys = append(envKeys, k)
+			}
+			sort.Strings(envKeys)
+			for _, k := range envKeys {
+				rargs = append(rargs, "-e", k+"="+mergedEnv[k])
+			}
+			for k, val := range s.Labels {
+				rargs = append(rargs, "--label", k+"="+val)
+			}
+			rargs = append(rargs, s.Image)
+			rargs = append(rargs, s.Command...)
+			if err := vm.RunCmd(rargs, false, c); err != nil {
+				return err
+			}
+			vrec, err := vm.Load(vmName)
+			if err != nil {
+				return err
+			}
+			if s.Kernel != "" {
+				if kr, err := kernel.Load(s.Kernel); err == nil {
+					vrec.Kernel = kr.Path
+				} else {
+					vrec.Kernel = s.Kernel
+				}
+			}
+			vrec.InitPath = s.InitPath
+			vrec.Initrd = s.Initrd
+			vrec.Protected = s.Protected
+			vrec.Locked = s.Locked
+			if len(s.Annotations) > 0 {
+				vrec.Annotations = s.Annotations
+			}
+			if s.EnclaveEnabled {
+				vrec.Enclave = &vm.EnclaveConfig{Enabled: true}
+			}
+			if s.MMDSVersion != "" {
+				if vrec.MMDS == nil {
+					vrec.MMDS = &vm.MMDSConfig{Enabled: true}
+				}
+				vrec.MMDS.Version = s.MMDSVersion
+				vrec.MMDS.DisableHostGet = s.MMDSDisableHost
+			}
+			for _, d := range s.Drives {
+				vrec.Mounts = append(vrec.Mounts, vm.VMMount{
+					DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
+					RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
+					NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
+					ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
+				})
+			}
+			for _, p := range s.Pmem {
+				vrec.Pmem = append(vrec.Pmem, vm.VMPmemConfig{
+					ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly, RootDevice: p.RootDev,
+				})
+			}
+			for _, pt := range s.Passthrough {
+				vrec.Passthrough = append(vrec.Passthrough, vm.VMPassthroughConfig{
+					ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
+					PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
+					MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
+				})
+			}
+			if err := vm.Save(vrec); err != nil {
+				return errs.Fail(errs.ExitFailed, "%v", err)
+			}
+			if err := c.StartVM(vrec, false); err != nil {
 				return err
 			}
 			util.Outf("vm/%s  started", vmName)
-			continue
 		}
-		if s.Image == "" {
-			return errs.Fail(errs.ExitUsage, "service %s needs an image", s.Name)
-		}
-		rargs := []string{"-f", file, "--name", vmName, "--label", "com.koto.project=" + proj, "--label", "com.koto.service=" + s.Name}
-		if s.Hostname != "" {
-			rargs = append(rargs, "--hostname", s.Hostname)
-		}
-		if s.CPUs > 0 {
-			rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
-		}
-		if s.Memory != "" {
-			rargs = append(rargs, "--memory", s.Memory)
-		}
-		if s.SMT {
-			rargs = append(rargs, "--smt")
-		}
-		if s.CPUTemplate != "" {
-			rargs = append(rargs, "--cpu-template", s.CPUTemplate)
-		}
-		if s.CPUConfig != "" {
-			rargs = append(rargs, "--cpu-config", s.CPUConfig)
-		}
-		if s.HugePages != "" {
-			rargs = append(rargs, "--huge-pages", s.HugePages)
-		}
-		if s.TrackDirtyPages {
-			rargs = append(rargs, "--track-dirty-pages")
-		}
-		if s.PCIeHotplugPorts > 0 {
-			rargs = append(rargs, "--pcie-hotplug-ports", strconv.Itoa(s.PCIeHotplugPorts))
-		}
-		if s.User != "" {
-			rargs = append(rargs, "--user", s.User)
-		}
-		if s.WorkingDir != "" {
-			rargs = append(rargs, "--workdir", s.WorkingDir)
-		}
-		if len(s.Entrypoint) > 0 {
-			rargs = append(rargs, "--entrypoint", strings.Join(s.Entrypoint, " "))
-		}
-		if s.StopSignal != "" {
-			rargs = append(rargs, "--stop-signal", s.StopSignal)
-		}
-		if s.StopTimeout > 0 {
-			rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
-		}
-		if s.BootArgs != "" {
-			rargs = append(rargs, "--kernel-arg", s.BootArgs)
-		}
-		if s.BalloonTarget != "" {
-			rargs = append(rargs, "--balloon", s.BalloonTarget)
-		}
-		if s.MemHotplugTotal != "" {
-			rargs = append(rargs, "--mem-hotplug", s.MemHotplugTotal)
-		}
-		if s.EntropyEnabled {
-			rargs = append(rargs, "--entropy")
-		}
-		if s.MMDSVersion != "" {
-			rargs = append(rargs, "--mmds")
-		}
-		if s.Jailer != nil && !s.Jailer.Enabled {
-			// Explicit opt-out: without this, the new-VM jailer default
-			// would override jailer: false.
-			rargs = append(rargs, "--no-jailer")
-		}
-		if s.Jailer != nil && s.Jailer.Enabled {
-			rargs = append(rargs, "--jailer")
-			if s.Jailer.UID > 0 {
-				rargs = append(rargs, "--jailer-uid", strconv.Itoa(s.Jailer.UID))
-			}
-			if s.Jailer.GID > 0 {
-				rargs = append(rargs, "--jailer-gid", strconv.Itoa(s.Jailer.GID))
-			}
-			if s.Jailer.CgroupMem != "" {
-				rargs = append(rargs, "--cgroup-mem", s.Jailer.CgroupMem)
-			}
-		}
-		if s.Seccomp != "" {
-			rargs = append(rargs, "--seccomp", s.Seccomp)
-		}
-		if s.Egress != "" {
-			rargs = append(rargs, "--egress", s.Egress)
-		}
-		for _, ea := range s.EgressAllow {
-			rargs = append(rargs, "--egress-allow", ea)
-		}
-		for _, ed := range s.EgressDeny {
-			rargs = append(rargs, "--egress-deny", ed)
-		}
-		for _, ia := range s.InboundAllow {
-			rargs = append(rargs, "--inbound-allow", ia)
-		}
-		if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
-			rargs = append(rargs, "--allow-localhost")
-		}
-		for _, d := range s.DNS {
-			rargs = append(rargs, "--dns", d)
-		}
-		if s.Restart != "" {
-			rargs = append(rargs, "--restart", s.Restart)
-		}
-		if s.AutoRemove {
-			rargs = append(rargs, "--rm")
-		}
-		if len(s.Networks) > 0 {
-			rargs = append(rargs, "--network", s.Networks[0])
-		}
-		if s.IP != "" {
-			rargs = append(rargs, "--ip", s.IP)
-		}
-		for _, p := range s.Ports {
-			rargs = append(rargs, "-p", p)
-		}
-		for _, vol := range s.Volumes {
-			rargs = append(rargs, "-v", vol)
-		}
-		for _, tmp := range s.Tmpfs {
-			rargs = append(rargs, "--tmpfs", tmp)
-		}
-		envKeys := make([]string, 0, len(y.Env)+len(s.Env))
-		mergedEnv := map[string]string{}
-		for k, val := range y.Env {
-			mergedEnv[k] = val
-		}
-		for k, val := range s.Env {
-			mergedEnv[k] = val
-		}
-		for k := range mergedEnv {
-			envKeys = append(envKeys, k)
-		}
-		sort.Strings(envKeys)
-		for _, k := range envKeys {
-			rargs = append(rargs, "-e", k+"="+mergedEnv[k])
-		}
-		for k, val := range s.Labels {
-			rargs = append(rargs, "--label", k+"="+val)
-		}
-		rargs = append(rargs, s.Image)
-		rargs = append(rargs, s.Command...)
-		if err := vm.RunCmd(rargs, false, c); err != nil {
+		if err := scaleDownReplicas(proj, s, c); err != nil {
 			return err
 		}
-		vrec, err := vm.Load(vmName)
-		if err != nil {
-			return err
+	}
+	return nil
+}
+
+// scaleDownReplicas removes numbered replicas beyond the desired
+// count for one service. Only VMs carrying this project/service
+// labels are candidates; the bare service VM is never removed here.
+func scaleDownReplicas(proj string, s image.YMLService, c vm.Cmds) error {
+	base := serviceVMName(proj, s.Name)
+	desired := s.Replicas
+	if desired < 1 {
+		desired = 1
+	}
+	var existing []string
+	byName := map[string]*vm.KotoVM{}
+	for _, v := range vm.List() {
+		if v.Labels["com.koto.project"] == proj && v.Labels["com.koto.service"] == s.Name {
+			existing = append(existing, v.Name)
+			byName[v.Name] = v
 		}
-		if s.Kernel != "" {
-			if kr, err := kernel.Load(s.Kernel); err == nil {
-				vrec.Kernel = kr.Path
-			} else {
-				vrec.Kernel = s.Kernel
-			}
+	}
+	_, remove := vm.ReplicaDelta(base, desired, existing)
+	for _, name := range remove {
+		v := byName[name]
+		if (v.State == "running" || v.State == "paused") && c.ForceKill != nil {
+			c.ForceKill(v)
 		}
-		vrec.InitPath = s.InitPath
-		vrec.Initrd = s.Initrd
-		vrec.Protected = s.Protected
-		vrec.Locked = s.Locked
-		if len(s.Annotations) > 0 {
-			vrec.Annotations = s.Annotations
-		}
-		if s.EnclaveEnabled {
-			vrec.Enclave = &vm.EnclaveConfig{Enabled: true}
-		}
-		if s.MMDSVersion != "" {
-			if vrec.MMDS == nil {
-				vrec.MMDS = &vm.MMDSConfig{Enabled: true}
-			}
-			vrec.MMDS.Version = s.MMDSVersion
-			vrec.MMDS.DisableHostGet = s.MMDSDisableHost
-		}
-		for _, d := range s.Drives {
-			vrec.Mounts = append(vrec.Mounts, vm.VMMount{
-				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
-				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
-				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
-				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
-			})
-		}
-		for _, p := range s.Pmem {
-			vrec.Pmem = append(vrec.Pmem, vm.VMPmemConfig{
-				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly, RootDevice: p.RootDev,
-			})
-		}
-		for _, pt := range s.Passthrough {
-			vrec.Passthrough = append(vrec.Passthrough, vm.VMPassthroughConfig{
-				ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
-				PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
-				MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
-			})
-		}
-		if err := vm.Save(vrec); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		if err := c.StartVM(vrec, false); err != nil {
-			return err
-		}
-		util.Outf("vm/%s  started", vmName)
+		vm.CleanupVM(v)
+		util.Outf("vm/%s  scaled down (replicas: %d)", name, desired)
 	}
 	return nil
 }
@@ -553,16 +601,26 @@ func DeleteCmd(rest []string, c vm.Cmds) error {
 	}
 	proj := projectPrefix(y, file)
 	for _, s := range y.Services {
-		vmName := serviceVMName(proj, s.Name)
-		if _, err := vm.Load(vmName); err == nil {
-			rmArgs := []string{vmName}
-			if force {
-				rmArgs = append([]string{"-f"}, rmArgs...)
+		var names []string
+		for _, v := range vm.List() {
+			if v.Labels["com.koto.project"] == proj && v.Labels["com.koto.service"] == s.Name {
+				names = append(names, v.Name)
 			}
-			if err := vm.RmCmd(rmArgs, c); err != nil {
-				return err
+		}
+		if len(names) == 0 {
+			names = vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas)
+		}
+		for _, vmName := range names {
+			if _, err := vm.Load(vmName); err == nil {
+				rmArgs := []string{vmName}
+				if force {
+					rmArgs = append([]string{"-f"}, rmArgs...)
+				}
+				if err := vm.RmCmd(rmArgs, c); err != nil {
+					return err
+				}
+				util.Outf("vm/%s  deleted", vmName)
 			}
-			util.Outf("vm/%s  deleted", vmName)
 		}
 	}
 	return nil

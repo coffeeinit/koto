@@ -304,6 +304,9 @@ func metricsGroup(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageMetrics)
 	}
 	switch rest[0] {
+	case "prometheus":
+		fmt.Print(vm.PrometheusMetrics())
+		return nil
 	case "host":
 		return host.MetricsHostCmd(rest[1:])
 	case "node":

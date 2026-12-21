@@ -19,7 +19,7 @@ Host & Declarative
   apply, diff, delete, get
   completion bash|zsh|fish
   system info|status|start|stop|restart|logs|prune|df
-  host top
+  host top|capacity
 
 Images and builds
   build, build cache ls|prune, convert
@@ -51,7 +51,7 @@ Snapshots, access and observability
   checkpoint create|restore|ls
   agent join|run|status|leave (node) · agent install|status|restart|logs VM (guest)
   console attach|detach|logs|inspect
-  metrics host|node|firecracker
+  metrics host|node|firecracker|prometheus
   jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
          start|stop
   security check | security profile list|show|validate|export
@@ -104,10 +104,20 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
-  --egress nat|none|restricted  Outbound policy (default: deny; nat = open, explicit)
+  --egress nat|none|restricted  Outbound policy (default: deny ALL — even
+                              apt/apk/pip/npm updates and DNS fail with no
+                              baked allow. nat = open outbound, your explicit
+                              decision and responsibility; inbound stays deny)
   --allow-out ENTRY           Allow outbound: domain[:port], *.domain[:port],
                               https://host/path, or CIDR[:port] (repeatable;
                               alias --egress-allow). Nothing else goes out.
+                              Firewall allow is MANDATORY for any network
+                              access; prefer baking allow_out into the image
+                              (koto.yml firewall:) so policy travels with it.
+  --replicas N                Create N same-policy VMs NAME-001..NNN (needs
+                              --name; no -p). Different agent types = different
+                              images with different baked allow_out.
+  --force-capacity            Override host capacity admission (max VMs/RAM)
   --egress-deny CIDR[:PORT]   Deny outbound target
   --allow-in ENTRY            Allow inbound source CIDR[:port] (alias --inbound-allow)
   --profile ai-agent          Deny-default firewall, jailer+seccomp, TTL, no -p
@@ -119,7 +129,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
                               --jailer fails if it is unavailable)
   --no-jailer                 Opt out of the default jailer isolation for this VM
                               (also: --jailer=false, or jailer: false in koto.yml)
-  --jailer-uid / --jailer-gid Jailer UID/GID (default 1000; implies --jailer)
+  --jailer-uid / --jailer-gid Jailer UID/GID (default: unique per-VM from 100000; implies --jailer)
   --cgroup-cpu / --cgroup-mem Cgroup v2 CPU quota (us) and memory limit
   --seccomp MODE              advanced (default) | basic | off | FILE
   --seccomp-filter FILE       Custom Firecracker seccomp JSON or BPF filter
@@ -186,7 +196,14 @@ packer (own builder: JS/React, PHP/composer, Python; install/build steps run
 in a throwaway builder microVM on KVM hosts, labelled chroot fallback
 without KVM or with KOTO_BUILDER_VM=0, never on host, output direct
 ext4/squashfs).
-No Railpack, no BuildKit, no Dockerfile builds. --plan accepts packer plan
+No Railpack, no BuildKit, no Dockerfile builds.
+FIREWALL IS MANDATORY: no firewall: block in koto.yml = deny all in+out
+baked into the image (apt/apk/pip/npm updates inside the VM will fail).
+Add firewall: allow_out for exactly what the VM may reach, or egress: nat
+to explicitly open outbound (your responsibility, dev only). Build steps
+(packages/run) execute in a host chroot with host network — NOT
+firewalled; trusted recipes only. Baked policy governs the running VM.
+--plan accepts packer plan
 JSON (Railpack BuildPlan compatible). CONTEXT may be a local directory or a
 GitHub/Git URL, so repos without koto.yml still build zero-config.
 `,
@@ -396,7 +413,8 @@ registration is v1.1; role is standalone.
 	"login":           "usage: koto login [REGISTRY]\n\nLog in to an OCI registry. Token via stdin or KOTO_TOKEN.\n",
 	"logout":          "usage: koto logout [REGISTRY]\n",
 	"completion":      "usage: koto completion bash|zsh|fish\n\nPrint shell completion script.\n",
-	"host":            "usage: koto host top\n\nHost overview (koto info) or host process top.\n",
+	"host":            "usage: koto host [top|capacity [--json]]\n\nHost overview (koto info), host process top, or capacity/headroom.\n",
+	"host capacity":   "usage: koto host capacity [--json]\n",
 	"up":              "usage: koto up [-f FILE] [-p PROJECT] [-d|--detach]\n\nAlias of koto compose up.\n",
 	"down":            "usage: koto down [-f FILE] [-p PROJECT] [-v|--volumes]\n\nAlias of koto compose down.\n",
 	"port-forward":    "usage: koto port-forward VM HOST:GUEST[/tcp|udp]\n\nAlias of koto port publish. No ports are published unless you ask.\n",
@@ -516,7 +534,7 @@ to clear it.
 	UsageManifest                       = "usage: koto manifest <inspect REF|create REF MANIFEST...>"
 	UsageLogin                          = "usage: koto login [REGISTRY]"
 	UsageLogs                           = "usage: koto logs [-f] [-t] [--tail N] NAME"
-	UsageMetrics                        = "usage: koto metrics <host|node|firecracker> [NAME|VM] [--json] [--flush]"
+	UsageMetrics                        = "usage: koto metrics <host|node|firecracker|prometheus> [NAME|VM] [--json] [--flush]"
 	UsageMetricsHost                    = "usage: koto metrics host [--json] [-o json]"
 	UsageNodeMetrics                    = "usage: koto node metrics [--json] [-o json]"
 	UsageNodeLogs                       = "usage: koto node logs [--tail N]"

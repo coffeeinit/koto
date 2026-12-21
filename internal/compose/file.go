@@ -54,6 +54,8 @@ type service struct {
 	HealthRetries     int
 	HealthStartPeriod time.Duration
 	Labels            map[string]string
+	Replicas          int // deploy.replicas (0/1 = single VM)
+	ReplicaIndex      int // 1-based when expanded by up()
 	DependsOn         []string
 	DependsCond       map[string]string // service -> condition
 }
@@ -518,8 +520,12 @@ func parseDeploy(where string, v any, s *service) error {
 	if err := checkKeys(where+" deploy", deploy, map[string]bool{"resources": true, "replicas": true}); err != nil {
 		return err
 	}
-	if r := yamlx.Str(deploy["replicas"]); r != "" && r != "1" {
-		return errs.Fail(errs.ExitUsage, "%s: deploy.replicas %s is not supported (one VM per service)", where, r)
+	if r := yamlx.Str(deploy["replicas"]); r != "" {
+		n, err := strconv.Atoi(r)
+		if err != nil || n < 1 || n > 1000 {
+			return errs.Fail(errs.ExitUsage, "%s: deploy.replicas %q must be 1..1000", where, r)
+		}
+		s.Replicas = n
 	}
 	resources := yamlx.Map(deploy["resources"])
 	if err := checkKeys(where+" deploy.resources", resources, map[string]bool{"limits": true}); err != nil {

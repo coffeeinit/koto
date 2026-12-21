@@ -83,6 +83,13 @@ type YMLImage struct {
 	Strip          []string
 	Keep           []string
 	UsesDockerfile bool
+	// Per-image baked firewall (images.<name>.firewall): each agent
+	// type carries its own allowlist, even in a multi-image file.
+	Profile     string
+	Egress      string
+	AllowOut    []string
+	AllowIn     []string
+	HasFirewall bool
 }
 
 // YMLKernel describes a kernel under kernels: in koto.yml (koto: 1).
@@ -150,6 +157,7 @@ type YMLService struct {
 	EgressDeny       []string
 	InboundAllow     []string
 	Profile          string // e.g. ai-agent
+	Replicas         int    // replicas: N -> name-001..name-NNN (0/1 = single VM)
 	TTL              string // e.g. 30m, 2h (supervisor kills VM after)
 	IsolateLocalhost *bool
 	Drives           []YMLDrive
@@ -487,6 +495,14 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 			}
 		}
 	}
+	img.Profile = yamlx.Str(im["profile"])
+	img.Egress = firstNonEmpty(yamlx.Str(im["egress"]), yamlx.Str(im["outbound"]))
+	img.AllowOut = firstNonEmptySlice(yamlx.StrList(im["egress_allow"]), yamlx.StrList(im["outbound_allow"]))
+	img.AllowIn = yamlx.StrList(im["inbound_allow"])
+	if fw := yamlx.Map(im["firewall"]); len(fw) > 0 {
+		img.HasFirewall = true
+		applyFirewallBlock(fw, &img.Egress, &img.AllowOut, &img.AllowIn)
+	}
 	if bMap := yamlx.Map(im["build"]); len(bMap) > 0 {
 		if img.Context == "" {
 			img.Context = yamlx.Str(bMap["context"])
@@ -579,6 +595,7 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	}
 	applyFirewallBlock(fw, &s.Egress, &s.EgressAllow, &s.InboundAllow)
 	s.Profile = firstNonEmpty(yamlx.Str(sm["profile"]), yamlx.Str(defaults["profile"]))
+	s.Replicas = yamlx.Int(sm["replicas"])
 	s.TTL = firstNonEmpty(yamlx.Str(sm["ttl"]), yamlx.Str(sm["timeout"]), yamlx.Str(defaults["ttl"]))
 	if s.Profile == "ai-agent" {
 		// AI-agent preset: deny-default firewall, jailer+seccomp,
@@ -637,7 +654,13 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
 		if mmds := yamlx.Map(md["mmds"]); len(mmds) > 0 {
 			s.MMDSVersion = yamlx.Str(mmds["version"])
-			s.MMDSDisableHost = yamlx.Bool(mmds["disable_host_get"])
+			// Host-side GET of MMDS data is off by default: the host
+			// already knows what it seeded, and an open host GET
+			// endpoint is one more surface. Explicit false opts in.
+			s.MMDSDisableHost = true
+			if v, ok := yamlx.BoolOk(mmds["disable_host_get"]); ok {
+				s.MMDSDisableHost = v
+			}
 		}
 	}
 	for _, item := range yamlx.List(sm["drives"]) {
@@ -803,6 +826,14 @@ func ValidateKotoYML(y *KotoYML) []string {
 			issues = append(issues, fmt.Sprintf("image %s: invalid squashfs_comp %q (zstd|gzip|xz|lz4)", img.Name, img.SquashfsComp))
 		}
 	}
+	for _, img := range y.Images {
+		if _, err := network.ValidateAllowEntries(append(append([]string{}, img.AllowOut...), img.AllowIn...)); err != nil {
+			issues = append(issues, fmt.Sprintf("image %s: %v", img.Name, err))
+		}
+		if img.Profile != "" && img.Profile != "ai-agent" {
+			issues = append(issues, fmt.Sprintf("image %s: unknown profile %q (ai-agent)", img.Name, img.Profile))
+		}
+	}
 	for _, s := range y.Services {
 		if err := util.ValidName("service", s.Name); err != nil {
 			issues = append(issues, err.Error())
@@ -832,6 +863,15 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 		if s.Profile != "" && s.Profile != "ai-agent" {
 			issues = append(issues, fmt.Sprintf("service %s: unknown profile %q (ai-agent)", s.Name, s.Profile))
+		}
+		if s.Replicas < 0 || s.Replicas > 1000 {
+			issues = append(issues, fmt.Sprintf("service %s: replicas %d must be 0..1000", s.Name, s.Replicas))
+		}
+		if s.Replicas > 1 && len(s.Ports) > 0 {
+			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot publish host ports (every replica would bind the same port); remove ports: or set replicas: 1", s.Name))
+		}
+		if s.Replicas > 1 && s.IP != "" {
+			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot share a static ip:; remove ip: (IPAM assigns each replica)", s.Name))
 		}
 		for _, d := range s.Drives {
 			if d.IOEngine != "" && d.IOEngine != "Sync" && d.IOEngine != "Async" {
