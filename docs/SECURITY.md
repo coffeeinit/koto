@@ -1,0 +1,107 @@
+# Security model
+
+Status: v1.0.0-beta, single-host, KVM verification pending. Not GA.
+
+## The one rule
+
+**No baked allow = no access.** Every image carries an explicit
+firewall policy baked in at creation time. No `firewall:` block in
+`koto.yml` means deny all inbound and outbound — even `apt update`,
+`apk update`, `pip install`, `npm install`, DNS, NTP and telemetry
+fail. To reach anything, bake `allow_out` for exactly that host, or
+explicitly write `egress: nat` (below). There is no silent open path:
+build, packer, OCI pull, convert and load all stamp a deny policy
+into the image record when the source carries none.
+
+## Guest asks, host says no
+
+Enforcement is **not** in guest code. A Python/Node/app file inside
+the VM is never trusted. The host enforces, outside the VM:
+
+- per-VM nftables chains (default drop in + out, rebuilt every start;
+  siblings cannot rewrite each other's policy),
+- host DNS filter: only allowlisted names are answered, everything
+  else is REFUSED; returned IPs are admitted to that VM's nft set,
+  port-scoped, with a short TTL,
+- always denied: host loopback `127.0.0.0/8`, host-local addresses,
+  cloud metadata `169.254.169.254`, LAN/RFC1918 unless allowlisted.
+
+Guest root cannot bypass host nftables. The vsock guest agent has no
+network/policy operation (audited: ping, exec, cp, stats, shutdown,
+grow-fs only). Node-agent `vm.create` carries no egress/firewall
+fields, so it inherits the image policy and cannot widen it.
+Run/compose/apply may only **narrow** the baked policy. The single
+widening path is the host operator passing `--firewall-widen`
+explicitly; it warns and writes a `firewall-widen` event.
+
+## Policy travels with the image
+
+`allow_out` and `allow_in` are baked into `image.json`
+(`Config.Policy`), mirrored to OCI labels `org.koto.firewall.*` /
+`org.koto.profile`, and covered by `PolicyDigest` (tamper-evident:
+editing `image.json` after transport is detected on load/verify).
+Save/load into a fresh `KOTO_HOME`, OCI export/import, and registry
+push/pull therefore carry the same policy to another host; a VM
+created there inherits exactly its image's policy, and widening is
+rejected there too. Per-agent images are the intended pattern: a
+python agent image allows only PyPI, a rust agent only crates.io —
+see `examples/ai-agents/`. Replicas are only same-policy scaling
+within one agent type.
+
+## egress: nat — your explicit decision
+
+`egress: nat` in `koto.yml`, `--egress nat`, or network
+`outbound: nat` opens **all outbound**. Why: development, unknown
+endpoints, debugging. What you give up: exfiltration resistance,
+update/telemetry control, per-registry restriction. Still blocked
+even with nat: host loopback, host-local, metadata
+`169.254.169.254`, LAN/RFC1918 unless allowlisted. Inbound stays
+deny unless `-p` published or `allow_in`. The image is baked
+`OPEN(nat)`, shown that way in `koto images`, and build +
+`koto security check` warn. Example: `examples/dev-open-egress/`
+(dev only, your responsibility).
+
+## Build-time network honesty
+
+`packages:`/`run:` steps in `koto.yml` execute in a chroot on the
+host kernel with **host network and host DNS — not firewalled**.
+Build output warns when such steps are present. The baked policy
+governs the running VM only. Only build trusted recipes.
+Roadmap: builder-VM enforcement of build-step network.
+
+Prefer baking packages at build time and shipping a deny image. If a
+running VM must update, bake the repo allowlist, e.g. apk
+`dl-cdn.alpinelinux.org:443`; apt `deb.debian.org:80/443` +
+`security.debian.org:80/443`; pip `pypi.org:443` +
+`files.pythonhosted.org:443`; npm `registry.npmjs.org:443`; crates
+`index.crates.io:443` + `static.crates.io:443`.
+Example: `examples/package-update/`.
+
+## Isolation layers
+
+- KVM hardware boundary, own guest kernel per VM.
+- Firecracker jailer (chroot, UID/GID drop, PID namespace, cgroups)
+  on by default when a usable binary exists; explicit `--jailer` and
+  `profile: ai-agent` (flag or baked in image) fail closed when the
+  jailer is unusable — never silently unjailed. Each VM gets a
+  unique jailer UID/GID from 100000, stored in its record, reused on
+  restart, freed on rm.
+- Seccomp `advanced` by default.
+- MMDS: `disable_host_get` defaults on.
+- Per-VM lifecycle flock; PID identity verified before kill (a
+  recycled PID is not killed); snapshot names/paths validated;
+  secret-looking env values redacted in `inspect` by default
+  (`--show-secrets` opts in).
+
+## Known gaps (honest)
+
+- Non-profile VMs fall back to unjailed (warned) if jailer missing.
+- Build steps: host network (above); chroot builder runs as root.
+- Node agent to koto-central: HTTP, no mTLS yet; lease/fencing and
+  idempotency incomplete; Central health is shallow.
+- Snapshot clone must reseed RNG/IDs/MAC/IP/vsock — operator care.
+- Domain allowlists are L3/L4: URL path is not filtered; CDN IP
+  sharing and DNS TTL windows apply.
+- Service DNS, rolling updates, load balancing, cross-node overlay:
+  not in beta (see `docs/SCALE.md`).
+- No release signing/SBOM in CI yet.

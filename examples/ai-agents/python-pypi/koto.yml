@@ -1,0 +1,18 @@
+# Python agent: PyPI only. Cannot reach crates.io, npm, GitHub or any model API.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Run-time may narrow, never widen.
+name: python-pypi
+tag: latest
+from: distroless/python3
+format: squashfs
+cmd: ["python3","-c","print(1)"]
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+firewall:
+  default: deny
+  allow_out:
+    - "pypi.org:443"
+    - "files.pythonhosted.org:443"
+  allow_in: []

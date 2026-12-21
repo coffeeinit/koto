@@ -150,3 +150,24 @@ policy, unless explicit `--firewall-widen` (warning + event log).
 Pulled foreign OCI images with no baked policy default to deny both
 ways; distroless/scratch builds bake deny-default even without a
 `firewall:` block. Example: `examples/ai-agent/koto.yml`.
+
+## Firewall is mandatory — no baked allow = no access
+
+No `firewall:` block means deny all in + out, baked into the image.
+Even `apt update` / `apk update` / `pip` / `npm` / DNS inside the VM
+fail until you bake `allow_out` for that repo (apk
+`dl-cdn.alpinelinux.org:443`; apt `deb.debian.org:80/443` +
+`security.debian.org`; pip `pypi.org` + `files.pythonhosted.org`;
+npm `registry.npmjs.org`; crates `index.crates.io` +
+`static.crates.io`). Prefer `packages:` at build time and a deny
+runtime image. Example: `examples/package-update/`.
+
+Build-time honesty: `packages:`/`run:` steps execute in a host
+chroot with host network + host DNS — NOT firewalled. Build output
+warns. Trusted recipes only; baked policy governs the running VM.
+
+`egress: nat` explicitly opens all outbound — your decision, your
+responsibility (dev/unknown endpoints). Still blocked: loopback,
+host-local, metadata, LAN unless allowlisted. Inbound stays deny.
+Baked `OPEN(nat)`, warned at build and in security check.
+Example: `examples/dev-open-egress/`. Full model: `docs/SECURITY.md`.

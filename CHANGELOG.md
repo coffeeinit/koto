@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.0.0-beta.2 — proposed, not tagged (deny-default + scale)
+
+### BREAKING: deny-default firewall baked into every image
+- **No baked allow = no access.** Images built/pulled/converted/loaded
+  without a `firewall:` policy now carry explicit deny-all (in + out)
+  in the image record. `apt`/`apk`/`pip`/`npm` updates, DNS, NTP and
+  telemetry inside a VM fail until `allow_out` is baked.
+  Migration: add `firewall: {default: deny, allow_out: [...]}` for
+  exactly what the VM may reach (preferred), or `egress: nat` to
+  explicitly open outbound (your responsibility; inbound stays deny,
+  metadata/LAN/loopback still blocked). Run-time may narrow baked
+  policy, never widen (except explicit `--firewall-widen`, logged).
+- Per-agent images (`examples/ai-agents/`): separate image + baked
+  allowlist per agent type (PyPI-only, crates-only, npm-only, ...).
+  Policy travels via save/load, OCI export/import, push/pull;
+  tamper-evident PolicyDigest; baked `profile: ai-agent` enforced
+  at run (jailer fail-closed, no -p, TTL).
+- Scale: capacity admission + `koto host capacity`, Prometheus
+  `koto metrics prometheus`, replicas (same-policy) in
+  run/apply/compose, scheduler primitives, heartbeat capacity.
+- Security: per-VM jailer UID/GID, lifecycle flock, PID identity
+  before kill, snapshot path validation, MMDS disable_host_get
+  default, inspect secret redaction, build-step host-network warning.
+- Docs: `docs/SECURITY.md`, `docs/SCALE.md`, `docs/RELEASE-v1-beta.md`.
+
 ## v1.0.0-beta — Docker-style CLI for Firecracker `v1.19.0` (not GA; KVM verification in progress)
 
 ### Highlights

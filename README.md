@@ -23,7 +23,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0-beta` — single-host v1, KVM verification in progress, not yet GA — [beta checklist](docs/BETA-CHECKLIST.md) |
+| **CLI version** | `v1.0.0-beta` (beta.2 proposed) — single-host beta, KVM verification pending, not GA — [release freeze](docs/RELEASE-v1-beta.md), [security](docs/SECURITY.md), [scale](docs/SCALE.md) |
 | **Firecracker** | `v1.19.0` stable; full Swagger coverage: [28 paths / 45 operations](docs/FIRECRACKER-API-COVERAGE.md), each with a CLI command |
 | **Footprint** | Slim static Go binaries, zero external dependencies: `koto` ~10 MB on the host + `/koto-init` ~2.5 MB as guest PID 1 |
 | **Control plane** | No daemon. The CLI talks straight to each VM's Firecracker `api.sock` (Unix socket, never exposed remotely) and the guest agent over `vsock.sock` |
@@ -35,7 +35,7 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 - **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) and the Firecracker jailer on by default for new VMs (when a usable `jailer` binary is present; warned fallback when it is not, `--no-jailer` opts out).
 - **Familiar UX.** If you can use Docker, you can use `koto run`, `koto exec`, `koto logs`, `koto compose -f compose.yml up`.
-- **Secure by default.** Firewall denies inbound AND outbound by default (nothing goes out unless `allow_out` lists it; open egress needs explicit `egress: nat`). Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
+- **Secure by default — firewall is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open egress needs explicit `egress: nat`, your decision and responsibility. See [docs/SECURITY.md](docs/SECURITY.md), per-agent images in `examples/ai-agents/`, scale math in [docs/SCALE.md](docs/SCALE.md). Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
 - **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `koto.yml` or koto's own packer.
 - **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON pull/build progress) so the upcoming koto-central web UI drives the CLI without screen-scraping.
 

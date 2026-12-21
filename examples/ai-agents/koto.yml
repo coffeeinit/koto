@@ -1,0 +1,116 @@
+# All per-agent images in one file. Build every agent image:
+#   koto build -f examples/ai-agents/koto.yml examples/ai-agents
+# Build one:  koto build -f examples/ai-agents/koto.yml -t python-pypi examples/ai-agents
+# Each image bakes ONLY its own allow_out (see README.md table).
+koto: 1
+name: ai-agents
+images:
+  python-pypi:
+    from: distroless/python3
+    format: squashfs
+    cmd: ["python3","-c","print(1)"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "pypi.org:443"
+        - "files.pythonhosted.org:443"
+      allow_in: []
+  rust-crates:
+    from: distroless/cc
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "crates.io:443"
+        - "index.crates.io:443"
+        - "static.crates.io:443"
+      allow_in: []
+  node-npm:
+    from: distroless/nodejs22
+    format: squashfs
+    cmd: ["node","-e","console.log(1)"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "registry.npmjs.org:443"
+      allow_in: []
+  go-proxy:
+    from: distroless/static
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "proxy.golang.org:443"
+        - "sum.golang.org:443"
+      allow_in: []
+  java-maven:
+    from: distroless/java21
+    format: squashfs
+    cmd: ["java","-version"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "repo.maven.apache.org:443"
+        - "repo1.maven.org:443"
+      allow_in: []
+  ruby-gems:
+    from: distroless/cc
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "rubygems.org:443"
+        - "index.rubygems.org:443"
+      allow_in: []
+  dotnet-nuget:
+    from: distroless/cc
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "api.nuget.org:443"
+      allow_in: []
+  ai-openai:
+    from: distroless/static
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "api.openai.com:443"
+      allow_in: []
+  ai-anthropic:
+    from: distroless/static
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "api.anthropic.com:443"
+      allow_in: []
+  git-github:
+    from: distroless/static
+    format: squashfs
+    cmd: ["/app"]
+    profile: ai-agent
+    firewall:
+      default: deny
+      allow_out:
+        - "github.com:443"
+        - "api.github.com:443"
+        - "codeload.github.com:443"
+        - "objects.githubusercontent.com:443"
+      allow_in: []

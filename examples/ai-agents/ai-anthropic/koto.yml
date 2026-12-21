@@ -1,0 +1,17 @@
+# Model agent: Anthropic API only, no package registries.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Run-time may narrow, never widen.
+name: ai-anthropic
+tag: latest
+from: distroless/static
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+firewall:
+  default: deny
+  allow_out:
+    - "api.anthropic.com:443"
+  allow_in: []
