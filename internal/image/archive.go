@@ -2,8 +2,11 @@ package image
 
 import (
 	"archive/tar"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"github.com/coffeeinit/koto/internal/cli"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,6 +157,34 @@ func LoadCmd(rest []string) error {
 
 	if err := validateImportedImage(&img); err != nil {
 		return errs.Fail(errs.ExitFailed, "load: invalid image metadata: %v", err)
+	}
+	// Policy travels with the image and is tamper-evident in
+	// transit: a widened allowlist in the tar must be rejected
+	// here, not re-digested by SaveImage into a "valid" policy.
+	if err := VerifyPolicyDigest(&img); err != nil {
+		return errs.Fail(errs.ExitFailed, "load: %v", err)
+	}
+	// Rootfs bytes must match the recorded digest.
+	if img.Digest != "" {
+		rootfsName := "rootfs.squashfs"
+		if img.RootfsFormat == "ext4" {
+			rootfsName = "rootfs.ext4"
+		}
+		f, err := os.Open(filepath.Join(tmp, rootfsName))
+		if err != nil {
+			return errs.Fail(errs.ExitFailed, "load: missing %s: %v", rootfsName, err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		f.Close()
+		if copyErr != nil {
+			return errs.Fail(errs.ExitFailed, "load: read rootfs: %v", copyErr)
+		}
+		got := hex.EncodeToString(h.Sum(nil))
+		want := strings.TrimPrefix(strings.ToLower(img.Digest), "sha256:")
+		if got != want {
+			return errs.Fail(errs.ExitFailed, "load: rootfs digest mismatch (recorded %s, archive contains %s); refusing tampered or corrupt image", want, got)
+		}
 	}
 
 	// Reject an existing image.

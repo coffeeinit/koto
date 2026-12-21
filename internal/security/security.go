@@ -31,10 +31,19 @@ type NetworkView struct {
 	InboundDefault   string
 }
 
-// Hooks connects security check to VM and network state.
+// ImageView provides baked image policy posture to security checks.
+type ImageView struct {
+	Name      string
+	HasPolicy bool
+	Default   string // deny|nat
+	AllowOut  []string
+}
+
+// Hooks connects security check to VM, network and image state.
 type Hooks struct {
 	VMs      func() []VMView
 	Networks func() []NetworkView
+	Images   func() []ImageView
 }
 
 // SeccompProfile describes a Firecracker seccomp filter profile ("basic" | "advanced" | "off" | custom JSON).
@@ -336,6 +345,20 @@ func check(h Hooks, strict, jsonOut bool) error {
 				emit("warn", "network %s outbound=nat OPEN egress (explicit opt-out; default is deny)", n.Name)
 			} else {
 				emit("ok", "network %s firewall default deny outbound=%s inbound_default=%s", n.Name, n.Outbound, n.InboundDefault)
+			}
+		}
+	}
+	if h.Images != nil {
+		for _, img := range h.Images() {
+			switch {
+			case !img.HasPolicy:
+				warned = true
+				emit("warn", "image %s has no baked firewall policy (legacy record; deny applies at run, re-pull/rebuild to stamp it)", img.Name)
+			case img.Default == "nat":
+				warned = true
+				emit("warn", "image %s bakes OPEN outbound egress (egress: nat); VMs from it can reach the internet", img.Name)
+			default:
+				emit("ok", "image %s firewall default deny allow_out=%v", img.Name, img.AllowOut)
 			}
 		}
 	}

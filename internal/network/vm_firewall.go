@@ -14,12 +14,16 @@ package network
 // RFC1918/LAN is denied unless an allow entry explicitly covers it.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
@@ -43,6 +47,38 @@ type VMFirewallPolicy struct {
 // lookupIP is injectable for tests.
 var lookupIP = net.LookupIP
 
+// Domain allowlists repeat across replicas of one agent type:
+// 100 python agents all allow pypi.org. Cache resolutions for a
+// minute so VM starts do not each pay a DNS lookup (measured:
+// 1000 script builds with uncached lookups took >5s in a sandbox,
+// ~ms with the cache). The DNS filter still admits fresh IPs at
+// query time; this cache only seeds the static rules.
+var (
+	lookupCacheMu sync.Mutex
+	lookupCache   = map[string]lookupCacheEntry{}
+)
+
+type lookupCacheEntry struct {
+	ips []net.IP
+	at  time.Time
+}
+
+func cachedLookupIP(host string) ([]net.IP, error) {
+	lookupCacheMu.Lock()
+	if e, ok := lookupCache[host]; ok && time.Since(e.at) < time.Minute {
+		lookupCacheMu.Unlock()
+		return e.ips, nil
+	}
+	lookupCacheMu.Unlock()
+	ips, err := lookupIP(host)
+	if err == nil {
+		lookupCacheMu.Lock()
+		lookupCache[host] = lookupCacheEntry{ips: ips, at: time.Now()}
+		lookupCacheMu.Unlock()
+	}
+	return ips, err
+}
+
 func vmChainName(vmName string) string {
 	s := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
@@ -51,7 +87,11 @@ func vmChainName(vmName string) string {
 		return '_'
 	}, vmName)
 	if len(s) > 24 {
-		s = s[:24]
+		// Truncation alone collides: two long names sharing a
+		// 24-char prefix would share one chain and overwrite each
+		// other's policy. A hash suffix keeps them distinct.
+		sum := sha256.Sum256([]byte(vmName))
+		s = s[:17] + "_" + hex.EncodeToString(sum[:])[:6]
 	}
 	return "kv_" + s
 }
@@ -134,7 +174,7 @@ func BuildVMFirewallScript(p VMFirewallPolicy) (string, error) {
 				continue
 			}
 			if e.Domain && !e.Wildcard {
-				if ips, lerr := lookupIP(e.Host); lerr == nil {
+				if ips, lerr := cachedLookupIP(e.Host); lerr == nil {
 					for _, ip := range ips {
 						if ip4 := ip.To4(); ip4 != nil && !AlwaysDeniedDestination(ip4) {
 							rule("ip saddr %s ip daddr %s/32 %saccept comment \"koto-fw-allow-out-domain\"", p.GuestIP, ip4, portMatch(e))

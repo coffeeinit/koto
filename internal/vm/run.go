@@ -117,10 +117,13 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Slice("egress-deny", &egressDeny)
 	fs.Slice("inbound-allow,allow-in", &inboundAllow)
 	var ttlStr, profileName string
-	var firewallWiden bool
+	var firewallWiden, forceCapacity bool
+	var replicas int
 	fs.Str("ttl,timeout", &ttlStr)
 	fs.Str("profile", &profileName)
 	fs.Bool("firewall-widen", &firewallWiden)
+	fs.Int("replicas", &replicas)
+	fs.Bool("force-capacity", &forceCapacity)
 	fs.Bool("allow-localhost", &allowLocalhost)
 	fs.Slice("dns", &dnsList)
 
@@ -199,6 +202,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	if imageArg == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageRoot8855, map[bool]string{true: "run", false: "create"}[start])
+	}
+	if replicas != 0 {
+		if replicas < 1 || replicas > 1000 {
+			return errs.Fail(errs.ExitUsage, "invalid --replicas %d (1..1000)", replicas)
+		}
+		if replicas > 1 {
+			return runReplicas(rest, imageArg, name, replicas, len(ports) > 0, start, c)
+		}
 	}
 
 	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).
@@ -354,10 +365,18 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	// binary is present, warned fallback when it is not). Resolved here
 	// so an explicit request fails before any image pull/build; the
 	// fallback warning is printed once the VM record exists.
+	if profileName == "ai-agent" && cliJailerOff {
+		return errs.Fail(errs.ExitUsage, "profile ai-agent requires the jailer; --no-jailer contradicts it (drop the profile or the flag)")
+	}
 	jailerChoiceForVM := jailerDefault
 	switch {
 	case cliJailerOff:
 		jailerChoiceForVM = jailerOff
+	case profileName == "ai-agent":
+		// AI agents run untrusted code: jailer is mandatory, fail
+		// closed when the binary is unusable instead of silently
+		// running unjailed.
+		jailerChoiceForVM = jailerOn
 	case useJailer || cliJailerImplied:
 		jailerChoiceForVM = jailerOn
 	case ymlJailerChoice != nil && *ymlJailerChoice:
@@ -606,6 +625,29 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			// unless user explicitly asked nat (handled above).
 		}
 	}
+	// Baked profile travels with the image: an ai-agent image run
+	// without --profile still gets profile rules (jailer mandatory
+	// fail-closed, no published ports, TTL, size defaults below).
+	if profileName == "" && img.Config.Policy != nil && img.Config.Policy.Profile != "" {
+		profileName = img.Config.Policy.Profile
+		if profileName == "ai-agent" {
+			if cliJailerOff {
+				return errs.Fail(errs.ExitUsage, "image %s baked profile ai-agent requires the jailer; --no-jailer contradicts it", img.Ref().String())
+			}
+			if len(ports) > 0 {
+				return errs.Fail(errs.ExitUsage, "image %s baked profile ai-agent forbids published ports (remove -p)", img.Ref().String())
+			}
+			if !jailerEnabled {
+				if _, _, jerr := resolveJailer(jailerOn, jailer.Probe()); jerr != nil {
+					return jerr
+				}
+				jailerEnabled = true
+			}
+			if ttlSeconds == 0 {
+				ttlSeconds = 1800
+			}
+		}
+	}
 	if allowLocalhost {
 		bFalse := false
 		isolateLocalhostPtr = &bFalse
@@ -656,8 +698,15 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		jailSpec = &sp
 	}
 
-	// size: flags > profile > defaults (1 vCPU, 256MiB)
+	// size: flags > profile > defaults (1 vCPU, 256MiB;
+	// ai-agent profile: 2 vCPU, 512MiB)
 	memMiB := 256
+	if profileName == "ai-agent" {
+		memMiB = 512
+		if cpus == 0 {
+			cpus = 2
+		}
+	}
 	if cpus == 0 {
 		cpus = 1
 	}
@@ -807,7 +856,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		if netName != "none" {
 			ifaces = []string{"eth0"}
 		}
-		mmdsCfg = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254", Interfaces: ifaces}
+		mmdsCfg = &MMDSConfig{Enabled: true, Version: "V2", IPv4Address: "169.254.169.254", Interfaces: ifaces, DisableHostGet: true}
 	}
 
 	kernelPath := img.Kernel
@@ -845,19 +894,39 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		RootRateLimiter: rootLimiter, RxRateLimiter: rxLimiter, TxRateLimiter: txLimiter,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
 	}
-	var ipLock *os.File
+	// Creation lock serialises IP allocation, jailer-UID allocation
+	// and record creation across koto processes (replicas included).
+	ipLock, err := lockIPAllocation()
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "cannot lock IP allocation: %v", err)
+	}
+	defer func() {
+		if ipLock != nil {
+			unlockIPAllocation(ipLock)
+		}
+	}()
+	// Capacity admission: reject before allocating IP/UID/record
+	// when the host budget (docs/SCALE.md) is full. --force-capacity
+	// is the documented operator override.
+	if !forceCapacity {
+		if cerr := CapacityReport().Check(cpus, memMiB); cerr != nil {
+			return errs.Fail(errs.ExitFailed, "%v", cerr)
+		}
+	}
+	// Per-VM jailer UID/GID unless the user pinned one.
+	if jailSpec != nil && jailerUID == 0 {
+		uid, uerr := allocateJailerUID()
+		if uerr != nil {
+			return errs.Fail(errs.ExitFailed, "%v", uerr)
+		}
+		jailSpec.UID = uid
+		if jailerGID == 0 {
+			jailSpec.GID = uid
+		}
+	}
 	var joinNet *network.Network
 
 	if netName != "none" {
-		ipLock, err = lockIPAllocation()
-		if err != nil {
-			return errs.Fail(errs.ExitFailed, "cannot lock IP allocation: %v", err)
-		}
-		defer func() {
-			if ipLock != nil {
-				unlockIPAllocation(ipLock)
-			}
-		}()
 
 		var n *network.Network
 		if netName == errs.DefaultNetworkName {

@@ -201,7 +201,8 @@ func TestExecutorImageSaveLoadCommitRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("KOTO_HOME", home)
 	wireVM(t, home, "app-01", "created")
-	img := &image.Image{Name: "alpine", Tag: "latest", ID: "abc123", Digest: "sha256:abc123", Created: "2026-12-19T00:00:00Z"}
+	// Digest must be the real rootfs sha256: load refuses tampered archives.
+	img := &image.Image{Name: "alpine", Tag: "latest", ID: "c1fa187b5668", Digest: "sha256:c1fa187b5668e3b036f667ee87377031a665f5a46ae27a473e9940627616802d", Created: "2026-12-19T00:00:00Z"}
 	if err := os.MkdirAll(img.Dir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -245,5 +246,20 @@ func TestExecutorComposeDownInline(t *testing.T) {
 	res = agentExecutor(wireCmd("compose.up", "", map[string]any{"compose_yaml": "not: [valid", "project": "demo"}))
 	if res.OK || res.Detail == "" {
 		t.Fatalf("compose.up bad yaml must fail clear: %+v", res)
+	}
+}
+
+func TestVMCreateArgsCannotWidenPolicy(t *testing.T) {
+	cmd := wireCmd("vm.create", "agent-1", map[string]any{
+		"image": "python-pypi:latest", "vcpus": 2,
+		"egress": "nat", "allow_out": []any{"crates.io:443"},
+		"firewall_widen": true,
+	})
+	args := vmCreateArgs(cmd, "agent-1", "python-pypi:latest")
+	joined := strings.Join(args, " ")
+	for _, bad := range []string{"nat", "crates", "widen", "allow"} {
+		if strings.Contains(joined, bad) {
+			t.Fatalf("vm.create args leak policy widening %q: %v", bad, args)
+		}
 	}
 }

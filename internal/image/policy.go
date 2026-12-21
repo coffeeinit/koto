@@ -28,6 +28,7 @@ type ImagePolicy struct {
 	User         string   `json:"User,omitempty"`
 	RootfsFormat string   `json:"RootfsFormat,omitempty"`
 	Exposed      []string `json:"Exposed,omitempty"`
+	Profile      string   `json:"Profile,omitempty"` // e.g. ai-agent; travels with image
 }
 
 // PolicyFromYML builds the baked policy from koto.yml runtime fields.
@@ -51,6 +52,43 @@ func PolicyFromYML(y *KotoYML) *ImagePolicy {
 	}
 	if dr.User != "" {
 		p.User = dr.User
+	}
+	if dr.Profile != "" {
+		p.Profile = dr.Profile
+	}
+	return p
+}
+
+// PolicyForImage is the baked policy for one image in a (possibly
+// multi-image) koto.yml: the file-level policy, overridden by the
+// image's own firewall:/profile: block when present. This is what
+// makes per-agent images distinct: python-pypi and rust-crates can
+// share a rootfs shape yet carry disjoint allowlists and therefore
+// different PolicyDigests.
+func PolicyForImage(y *KotoYML, yi YMLImage) *ImagePolicy {
+	p := PolicyFromYML(y)
+	if yi.HasFirewall || len(yi.AllowOut) > 0 || len(yi.AllowIn) > 0 || yi.Egress != "" {
+		p.AllowOut = append([]string{}, yi.AllowOut...)
+		p.AllowIn = append([]string{}, yi.AllowIn...)
+		p.Default = "deny"
+		if yi.Egress == "nat" {
+			p.Default = "nat"
+		}
+	}
+	if yi.Profile != "" {
+		p.Profile = yi.Profile
+	}
+	if yi.Profile == "ai-agent" {
+		p.Jailer = true
+		if p.Seccomp == "" {
+			p.Seccomp = "advanced"
+		}
+		if p.Default != "nat" && len(p.AllowOut) == 0 {
+			p.AllowOut = nil // deny all outbound
+		}
+	}
+	if yi.User != "" {
+		p.User = yi.User
 	}
 	return p
 }
@@ -102,6 +140,11 @@ func mirrorPolicyLabels(img *Image) {
 	l["org.koto.firewall.allow_in"] = strings.Join(p.AllowIn, ",")
 	l["org.koto.isolation.jailer"] = fmt.Sprint(p.Jailer)
 	l["org.koto.isolation.seccomp"] = p.Seccomp
+	if p.Profile != "" {
+		l["org.koto.profile"] = p.Profile
+	} else {
+		delete(l, "org.koto.profile")
+	}
 }
 
 // PolicyFromLabels reconstructs a policy from OCI labels (pull/load of
@@ -124,6 +167,7 @@ func PolicyFromLabels(labels map[string]string) *ImagePolicy {
 		AllowIn:  split(labels["org.koto.firewall.allow_in"]),
 		Jailer:   labels["org.koto.isolation.jailer"] != "false",
 		Seccomp:  labels["org.koto.isolation.seccomp"],
+		Profile:  labels["org.koto.profile"],
 	}
 }
 

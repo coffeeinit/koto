@@ -1002,17 +1002,61 @@ func consoleExitCode(path string) int {
 }
 
 // KillProcess sends SIGKILL to the Firecracker process of a VM record.
+// pidIdentityOK reports whether pid still belongs to the process
+// the record claims: the supervisor (cmdline "supervisor <name>")
+// or Firecracker/jailer for this VM (cmdline carries the VM name
+// via --id, the API socket path, or the chroot path). A recycled
+// PID owned by an unrelated process must never be SIGKILLed.
+func pidIdentityOK(pid int, name string, supervisor bool) bool {
+	if supervisor {
+		return util.PidMatches(pid, "supervisor", name)
+	}
+	if util.PidMatches(pid, "firecracker", name) {
+		return true
+	}
+	if util.PidMatches(pid, "jailer", name) {
+		return true
+	}
+	// Unjailed Firecracker carries the API socket path under the VM
+	// folder. Jailed Firecracker replaces the jailer process: its
+	// cmdline is just "firecracker --api-sock /run/api.sock", but
+	// its cwd is the VM's chroot root, which contains the name.
+	if util.PidMatches(pid, vm.APIPath(name)) {
+		return true
+	}
+	if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
+		if util.PidMatches(pid, "firecracker") && strings.Contains(cwd, "/"+name+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func KillProcess(v *vm.KotoVM) {
 	cur, err := vm.ReadRecord(v.Name)
 	if err != nil {
 		cur = v
 	}
 	// Kill firecracker/jailer and supervisor. Stale pids from an exited
-	// record still hold the chroot binary and drives; rm must reap them.
-	for _, pid := range []int{cur.FCPID, cur.PID, v.FCPID, v.PID} {
-		if pid > 0 && pid != os.Getpid() {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+	// record still hold the chroot binary and drives; rm must reap
+	// them — but only after the identity check, never a recycled PID.
+	type target struct {
+		pid        int
+		supervisor bool
+	}
+	seen := map[int]bool{}
+	for _, t := range []target{{cur.FCPID, false}, {cur.PID, true}, {v.FCPID, false}, {v.PID, true}} {
+		if t.pid <= 0 || t.pid == os.Getpid() || seen[t.pid] {
+			continue
 		}
+		seen[t.pid] = true
+		if !pidIdentityOK(t.pid, v.Name, t.supervisor) {
+			if util.PidAlive(t.pid) {
+				util.Logf("warn  not killing pid %d for vm %s: process identity does not match the record (recycled pid?)", t.pid, v.Name)
+			}
+			continue
+		}
+		_ = syscall.Kill(t.pid, syscall.SIGKILL)
 	}
 }
 

@@ -32,23 +32,7 @@ func agentExecutor(cmd nodeagent.Command) nodeagent.Result {
 		if image == "" {
 			return fail(fmt.Errorf("vm.create payload lacks image"))
 		}
-		args := []string{"-d", "--name", name}
-		if n := payloadInt(cmd, "vcpus", "cpus"); n > 0 {
-			args = append(args, "--cpus", strconv.Itoa(n))
-		}
-		if n := payloadInt(cmd, "memory_megabytes", "memory_mib"); n > 0 {
-			args = append(args, "--memory", strconv.Itoa(n))
-		}
-		if n := payloadInt(cmd, "disk_gigabytes", "disk_gb"); n > 0 {
-			args = append(args, "--disk-size", strconv.Itoa(n)+"G")
-		}
-		if p := payloadStr(cmd, "project"); p != "" {
-			args = append(args, "--label", "koto.io/project="+p)
-		}
-		for k, v := range payloadLabels(cmd) {
-			args = append(args, "--label", k+"="+v)
-		}
-		args = append(args, image)
+		args := vmCreateArgs(cmd, name, image)
 		if err := vm.RunCmd(args, true, vmCmds()); err != nil {
 			return fail(err)
 		}
@@ -330,4 +314,27 @@ func readAllPipe(r *os.File) (string, error) {
 			return sb.String(), nil
 		}
 	}
+}
+
+// vmCreateArgs builds run args from a Central vm.create payload.
+// Deliberately NO egress/firewall/allow fields are read: the VM
+// inherits its image's baked policy, and Central cannot widen it.
+func vmCreateArgs(cmd nodeagent.Command, name, image string) []string {
+	args := []string{"-d", "--name", name}
+	if n := payloadInt(cmd, "vcpus", "cpus"); n > 0 {
+		args = append(args, "--cpus", strconv.Itoa(n))
+	}
+	if n := payloadInt(cmd, "memory_megabytes", "memory_mib"); n > 0 {
+		args = append(args, "--memory", strconv.Itoa(n))
+	}
+	if n := payloadInt(cmd, "disk_gigabytes", "disk_gb"); n > 0 {
+		args = append(args, "--disk-size", strconv.Itoa(n)+"G")
+	}
+	if p := payloadStr(cmd, "project"); p != "" {
+		args = append(args, "--label", "koto.io/project="+p)
+	}
+	for k, v := range payloadLabels(cmd) {
+		args = append(args, "--label", k+"="+v)
+	}
+	return append(args, image)
 }

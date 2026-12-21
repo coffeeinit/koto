@@ -233,7 +233,10 @@ func unpackOCILayoutDir(layoutDir, bundleDir string, rep *progressReporter) (str
 			return "", err
 		}
 	}
-	return "", nil
+	// The image name travels in the index annotation (koto OCI
+	// export writes it); without this, load renamed the image
+	// after the tar filename and its policy looked lost.
+	return desc.Annotations["org.opencontainers.image.ref.name"], nil
 }
 
 // unpackDockerArchiveDir extracts a `docker save` layout (manifest.json + config json + layer tars) into bundleDir.

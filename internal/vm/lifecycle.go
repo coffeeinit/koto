@@ -86,6 +86,11 @@ func RmCmd(rest []string, c Cmds) error {
 var rmKillWait = 5 * time.Second
 
 func rmOne(name string, force bool, c Cmds) error {
+	unlock, err := LockVM(name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	v, err := Load(name)
 	if err != nil {
 		return err
@@ -192,11 +197,12 @@ func RenameCmd(rest []string) error {
 // InspectCmd implements koto inspect [-f FORMAT] NAME... It looks at VMs, volumes, networks and images.
 func InspectCmd(rest []string) error {
 	var format, output string
-	var asJSON bool
+	var asJSON, showSecrets bool
 	fs := cli.NewFlags()
 	fs.Str("f,format", &format)
 	fs.Str("o,output", &output)
 	fs.Bool("json", &asJSON)
+	fs.Bool("show-secrets", &showSecrets)
 	args, err := fs.Parse(rest, cli.UsageByCmd["inspect"])
 	if err != nil {
 		return err
@@ -210,6 +216,12 @@ func InspectCmd(rest []string) error {
 	var objs []any
 	for _, name := range args {
 		if v, err := Load(name); err == nil {
+			// Env values that look secret-bearing are masked by
+			// default: inspect output ends up in logs and tickets.
+			// --show-secrets is the explicit opt-in.
+			if !showSecrets {
+				v = v.RedactedCopy()
+			}
 			objs = append(objs, struct {
 				*KotoVM
 				GuestIP string `json:"GuestIP"`
@@ -225,6 +237,11 @@ func InspectCmd(rest []string) error {
 			continue
 		}
 		if img, err := image.ResolveImage(name); err == nil {
+			if !showSecrets {
+				cp := *img
+				cp.Config.Env = RedactEnv(img.Config.Env)
+				img = &cp
+			}
 			objs = append(objs, img)
 			continue
 		}

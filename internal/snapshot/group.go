@@ -266,6 +266,14 @@ func removeSnap(args []string) error {
 	if len(args) != 1 || label == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRm5E9D)
 	}
+	// Both names become path components under RemoveAll: a label
+	// like ../../.. must never reach the filesystem.
+	if err := util.ValidName("vm", args[0]); err != nil {
+		return err
+	}
+	if err := util.ValidName("snapshot", label); err != nil {
+		return err
+	}
 	snap := snapDir(args[0], label)
 	if !util.FileExists(snap) {
 		return errs.NotFound("snapshot", args[0]+"/"+label)

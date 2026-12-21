@@ -306,8 +306,8 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			SizeMiB:         sizeMiB,
 			SquashfsComp:    yi.SquashfsComp,
 			Progress:        rep,
-			FirewallSummary: PolicyFromYML(y).Summary(),
-			Policy:          PolicyFromYML(y),
+			FirewallSummary: PolicyForImage(y, yi).Summary(),
+			Policy:          PolicyForImage(y, yi),
 		})
 		if perImgCleanup != nil {
 			perImgCleanup()

@@ -195,6 +195,23 @@ func ResolveImage(s string) (*Image, error) {
 // physical file and the duplicate bytes are dropped.
 func SaveImage(img *Image) error {
 	img.SchemaVersion = ImageSchemaVersion
+	// Deny by default IN THE IMAGE ITSELF: every creation path
+	// (koto.yml build, packer, OCI pull, convert, load) funnels
+	// through SaveImage, so an image with no policy gets an
+	// explicit deny policy stamped here — never a silent open
+	// image, never a runtime-only default. Source labels carrying
+	// a koto policy (OCI export of a koto image) are honoured.
+	if img.Config.Policy == nil {
+		if p := PolicyFromLabels(img.Config.Labels); p != nil {
+			img.Config.Policy = p
+		} else {
+			img.Config.Policy = &ImagePolicy{
+				Default: "deny", Jailer: true, Seccomp: "advanced",
+				User: img.Config.User, RootfsFormat: img.RootfsFormat,
+				Exposed: append([]string{}, img.Config.Exposed...),
+			}
+		}
+	}
 	mirrorPolicyLabels(img)
 	if img.Config.Policy != nil {
 		img.PolicyDigest = ComputePolicyDigest(img)

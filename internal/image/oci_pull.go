@@ -36,6 +36,7 @@ type ociDescriptor struct {
 		OS           string `json:"os"`
 		Architecture string `json:"architecture"`
 	} `json:"platform,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type ociManifest struct {

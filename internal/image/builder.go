@@ -275,6 +275,19 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		fwSummary = "firewall: default deny (in: deny, out: deny) — nothing goes out unless allow_out lists it in koto.yml"
 	}
 	rep.plain("firewall", fwSummary, 0)
+	for _, st := range steps {
+		if st.Instruction == "RUN" {
+			// Honesty: build steps are NOT firewalled. packages/run
+			// execute in a chroot on the host kernel with host
+			// network + host DNS. The baked policy governs the
+			// running VM only. Trusted recipes only at build time.
+			rep.plain("warning", "build steps (packages/run) run in a host chroot with HOST network — not firewalled; baked policy applies to the running VM. Trusted koto.yml only", 0)
+			break
+		}
+	}
+	if opts.Policy != nil && opts.Policy.Default == "nat" {
+		rep.plain("warning", "this image bakes OPEN outbound egress (egress: nat); every VM from it can reach the internet unless run narrows it", 0)
+	}
 
 	for _, st := range steps {
 		stepStart := time.Now()
