@@ -3111,6 +3111,8 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be >= 128 (or 0 for the 128 default)", where, h.SlotSizeMiB))
 		case h.BlockSizeMiB < 0 || h.BlockSizeMiB == 1:
 			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.block_size_mib %d must be >= 2 (or 0 for the 2 default)", where, h.BlockSizeMiB))
+		case h.BlockSizeMiB > 0 && h.BlockSizeMiB&(h.BlockSizeMiB-1) != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.block_size_mib %d must be a power of 2 (Firecracker virtio-mem)", where, h.BlockSizeMiB))
 		case slot%block != 0:
 			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be a multiple of block_size_mib %d", where, slot, block))
 		case h.TotalSizeMiB%slot != 0:

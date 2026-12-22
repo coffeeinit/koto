@@ -92,6 +92,12 @@ func TestApplyHealsExistingMigrateRecord(t *testing.T) {
 		Labels: map[string]string{"com.koto.project": "shop", "com.koto.service": "migrate"},
 		Mounts: []vm.VMMount{{DriveID: "api_data", PathOnHost: "/var/lib/koto/api/data.ext4"}},
 		Pmem:   []vm.VMPmemConfig{{ID: "pmem0", PathOnHost: "/var/lib/koto/api/pmem0.ext4"}},
+		// api's firecracker: block, inherited via the shared image.
+		MemoryHotplug: &vm.MemoryHotplugConfig{TotalSizeMiB: 1024, SlotSizeMiB: 128, BlockSizeMiB: 2, RequestedSizeMiB: 512},
+		Balloon:       &vm.BalloonConfig{TargetMiB: 128},
+		VsockID:       "api_vsock",
+		VsockCID:      3,
+		CPUTemplate:   "T2",
 	}
 	if err := vm.Save(stale); err != nil {
 		t.Fatal(err)
@@ -142,6 +148,13 @@ services:
 	}
 	if len(mig.Mounts) != 0 || len(mig.Pmem) != 0 {
 		t.Fatalf("stale devices not dropped: mounts %+v pmem %+v", mig.Mounts, mig.Pmem)
+	}
+	if mig.MemoryHotplug != nil || mig.Balloon != nil || mig.VsockID != "" || mig.CPUTemplate != "" {
+		t.Fatalf("stale api firecracker block not dropped: hotplug %+v balloon %+v vsock %q template %q",
+			mig.MemoryHotplug, mig.Balloon, mig.VsockID, mig.CPUTemplate)
+	}
+	if mig.CPUs != 1 {
+		t.Fatalf("stale api cpus not healed: %d, want 1", mig.CPUs)
 	}
 	if mig.IP == "10.20.0.12" || mig.IP == "" {
 		t.Fatalf("stale IP not reallocated: %q", mig.IP)

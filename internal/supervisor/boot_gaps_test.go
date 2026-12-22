@@ -94,8 +94,11 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	if b := find("PUT", "/drives/data"); b == nil || b["is_root_device"] != true {
 		t.Fatalf("mount IsRoot boot = %v", b)
 	}
-	// Hotplug PATCH must come after the PUT.
-	putIdx, patchIdx := -1, -1
+	// Hotplug routing order (Firecracker): PUT config pre-boot,
+	// InstanceStart, then PATCH requested_size post-start.
+	// PATCH before start is rejected: "requested operation not
+	// supported before starting microVM".
+	putIdx, patchIdx, startIdx := -1, -1, -1
 	for i, r := range seen {
 		if r.method == "PUT" && r.path == "/hotplug/memory" {
 			putIdx = i
@@ -103,8 +106,11 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 		if r.method == "PATCH" && r.path == "/hotplug/memory" {
 			patchIdx = i
 		}
+		if r.method == "PUT" && r.path == "/actions" {
+			startIdx = i
+		}
 	}
-	if putIdx < 0 || patchIdx < putIdx {
-		t.Fatalf("hotplug order put=%d patch=%d", putIdx, patchIdx)
+	if putIdx < 0 || startIdx < putIdx || patchIdx < startIdx {
+		t.Fatalf("hotplug order put=%d start=%d patch=%d (want put < start < patch)", putIdx, startIdx, patchIdx)
 	}
 }

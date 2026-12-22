@@ -413,6 +413,9 @@ func validateHotplug(h *MemoryHotplugConfig) error {
 	if h.BlockSizeMiB < 0 || h.BlockSizeMiB == 1 {
 		return fmt.Errorf("memory_hotplug block_size_mib %d must be >= 2 (or 0 for the 2 default)", h.BlockSizeMiB)
 	}
+	if h.BlockSizeMiB > 0 && h.BlockSizeMiB&(h.BlockSizeMiB-1) != 0 {
+		return fmt.Errorf("memory_hotplug block_size_mib %d must be a power of 2 (Firecracker virtio-mem)", h.BlockSizeMiB)
+	}
 	slot, block := h.SlotSizeMiB, h.BlockSizeMiB
 	if slot == 0 {
 		slot = 128

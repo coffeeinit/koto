@@ -24,6 +24,7 @@ func TestLoadKotoYMLFCValidationRejects(t *testing.T) {
 		{"hotplug total negative", svc("    firecracker:\n      memory-hotplug: {total_size_mib: -1024}\n"), "total_size_mib"},
 		{"hotplug slot small", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1024, slot_size_mib: 64}\n"), "slot_size_mib"},
 		{"hotplug block small", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1024, block_size_mib: 1}\n"), "block_size_mib"},
+		{"hotplug block not power of 2", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1024, block_size_mib: 3}\n"), "power of 2"},
 		{"hotplug requested over", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1024, requested_size_mib: 2048}\n"), "requested_size_mib"},
 		{"hotplug alignment", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1000}\n"), "multiple of slot_size_mib"},
 		{"cid negative", svc("    firecracker:\n      vsock: {guest_cid: -3}\n"), "guest_cid"},

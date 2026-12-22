@@ -1203,10 +1203,11 @@ type YMLHydrateOpts struct {
 	// leaves it false: its jailer decision (incl. fail-closed probe
 	// and --no-jailer) is already made before hydration.
 	CreateJailerIfEnabled bool
-	// ReplaceDevices makes drives/pmem/passthrough exactly the
-	// service's, even when empty (apply: heals a record created
-	// from another service sharing the same image, e.g. migrate
-	// carrying api's api_data drive). Run leaves it false.
+	// ReplaceDevices makes drives/pmem/passthrough and every
+	// firecracker: block exactly the service's, even when empty
+	// (apply: heals a record created from another service
+	// sharing the same image, e.g. migrate carrying api's
+	// api_data drive and memory-hotplug). Run leaves it false.
 	ReplaceDevices bool
 	// BaseDir resolves relative drive/pmem path_on_host values
 	// against the manifest directory.
@@ -1312,6 +1313,65 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		}
 	}
 	f := s.Firecracker
+	if opts.ReplaceDevices {
+		// Apply is exact: YAML is truth. A record created from
+		// another service sharing the image (shop-migrate carrying
+		// api's memory-hotplug/balloon/vsock/cpu-config) must not
+		// keep Firecracker blocks this service does not declare.
+		// Clear every FC-derived field the service omits; the
+		// hydration below re-adds exactly what it declares
+		// (defaults folded in by the parser included).
+		if f == nil || f.Balloon == nil || f.Balloon.AmountMiB == nil {
+			v.Balloon = nil
+		}
+		if f == nil || f.MemoryHotplug == nil ||
+			(f.MemoryHotplug.TotalSizeMiB == 0 && f.MemoryHotplug.Enabled == nil) {
+			v.MemoryHotplug = nil
+		}
+		if f == nil || f.CPUConfig == nil {
+			v.CustomCPUConfig = nil
+		}
+		if f == nil || f.Entropy == nil {
+			v.Entropy = nil
+		}
+		if f == nil || f.Serial == nil {
+			v.Serial = nil
+		}
+		if f == nil || f.Logger == nil {
+			v.Logger = nil
+		}
+		if f == nil || f.Metrics == nil {
+			v.Metrics = nil
+		}
+		if f == nil || f.MMDS == nil {
+			v.MMDS = nil
+		}
+		if f == nil || f.Enclave == nil {
+			v.Enclave = nil
+		}
+		if f == nil || f.Vsock == nil {
+			v.VsockID, v.VsockPath, v.VsockCID, v.VsockDmbMiB, v.VsockDisabled = "", "", 0, 0, false
+		}
+		if f == nil || f.NetworkInterface == nil {
+			v.Eth0HostDev, v.Eth0MTU, v.Eth0DmbSizeMiB = "", 0, 0
+			v.RxRateLimiter, v.TxRateLimiter = nil, nil
+		}
+		if f == nil || f.RootDrive == nil {
+			v.RootRateLimiter = nil
+		}
+		if f == nil || f.Seccomp == nil {
+			v.SeccompFilter = ""
+		}
+		if f == nil || f.Process == nil {
+			v.Firecracker = nil
+		}
+		if f == nil || f.Machine == nil {
+			v.MemBackendType, v.MemBackendPath = "", ""
+		}
+		if s.Initrd == "" {
+			v.Initrd = ""
+		}
+	}
 	if f == nil {
 		applyYMLJailer(v, s.Jailer, opts)
 		return ValidateRecordForBoot(v)

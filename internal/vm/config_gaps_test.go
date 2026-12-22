@@ -355,7 +355,9 @@ func TestEntropyBurstRefillAndSerialRejectOps(t *testing.T) {
 	}
 }
 
-// Live balloon: statistics --interval PATCHes, set PUTs every field.
+// Live balloon: statistics --interval PATCHes, set PATCHes
+// amount+interval (PUT /balloon fails after startup);
+// pre-boot fields are a plain error live.
 func TestBalloonLiveStatsPatchAndSetPutAll(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
@@ -401,22 +403,26 @@ func TestBalloonLiveStatsPatchAndSetPutAll(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := BalloonCmd([]string{"set", "web", "--target", "256", "--free-page-hinting"}); err != nil {
+	if err := BalloonCmd([]string{"set", "web", "--target", "256", "--stats-polling", "9"}); err != nil {
 		t.Fatal(err)
 	}
-	var patched, put bool
+	if err := BalloonCmd([]string{"set", "web", "--free-page-hinting"}); err == nil {
+		t.Fatal("live free-page-hinting set accepted; PUT /balloon is pre-boot only")
+	}
+	var patched, amountPatched, put bool
 	for _, r := range seen {
 		if r.method == "PATCH" && r.path == "/balloon/statistics" && r.body["stats_polling_interval_s"] == float64(9) {
 			patched = true
 		}
-		if r.method == "PUT" && r.path == "/balloon" && r.body["amount_mib"] == float64(256) &&
-			r.body["stats_polling_interval_s"] == float64(9) && r.body["free_page_hinting"] == true &&
-			r.body["deflate_on_oom"] == true {
+		if r.method == "PATCH" && r.path == "/balloon" && r.body["amount_mib"] == float64(256) {
+			amountPatched = true
+		}
+		if r.method == "PUT" && r.path == "/balloon" {
 			put = true
 		}
 	}
-	if !patched || !put {
-		t.Fatalf("live balloon requests = %+v (patched=%v put=%v)", seen, patched, put)
+	if !patched || !amountPatched || put {
+		t.Fatalf("live balloon requests = %+v (statsPatch=%v amountPatch=%v put=%v)", seen, patched, amountPatched, put)
 	}
 	if readRecord(t, "web").Balloon.StatsPollingIntervalS != 9 {
 		t.Fatal("stats interval not persisted live")

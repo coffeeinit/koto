@@ -390,6 +390,25 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			// shop-migrate carrying api's api_data drive pointing at
 			// a host file that never existed. Devices become exactly
 			// the service's; volume/host mounts stay.
+			// Sizing is YAML truth too: a stale record sized by
+			// another service (migrate at api's 2 CPUs) heals to
+			// this service's cpus/memory (defaults folded in;
+			// unset cpus = 1, unset memory keeps the record's).
+			if s.CPUs > 0 {
+				existing.CPUs = s.CPUs
+			} else {
+				existing.CPUs = 1
+			}
+			if s.Memory != "" {
+				if mib, merr := util.ParseMemory(s.Memory); merr == nil {
+					existing.MemoryMiB = mib
+				}
+			}
+			existing.SMT = s.SMT
+			existing.CPUTemplate = s.CPUTemplate
+			existing.HugePages = s.HugePages
+			existing.TrackDirtyPages = s.TrackDirtyPages
+			existing.PCIeHotplugPorts = s.PCIeHotplugPorts
 			if err := vm.ApplyYMLService(existing, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true, ReplaceDevices: true, BaseDir: baseDir}); err != nil {
 				return err
 			}

@@ -1302,19 +1302,17 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.MemoryHotplug != nil {
+		// PUT configures the virtio-mem device: pre-boot only.
+		// requested_size_mib is NOT part of it; PATCHing it here
+		// is rejected by Firecracker ("requested operation not
+		// supported before starting microVM"). The PATCH runs
+		// after InstanceStart below.
 		if err := client.PutHotplugMemory(fc.HotplugMemory{
 			TotalSizeMiB: v.MemoryHotplug.TotalSizeMiB,
 			SlotSizeMiB:  v.MemoryHotplug.SlotSizeMiB,
 			BlockSizeMiB: v.MemoryHotplug.BlockSizeMiB,
 		}); err != nil {
 			return err
-		}
-		if v.MemoryHotplug.RequestedSizeMiB > 0 {
-			if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
-				RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
-			}); err != nil {
-				return err
-			}
 		}
 	}
 	if v.Entropy != nil && v.Entropy.Enabled {
@@ -1372,7 +1370,20 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}); err != nil {
 		return err
 	}
-	return client.PutAction("InstanceStart")
+	if err := client.PutAction("InstanceStart"); err != nil {
+		return err
+	}
+	// Post-start only: PATCH /hotplug/memory requested_size_mib.
+	// Firecracker rejects it before InstanceStart, so the YAML
+	// requested size is applied here, once the VM is running.
+	if v.MemoryHotplug != nil && v.MemoryHotplug.RequestedSizeMiB > 0 {
+		if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
+			RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func tailConsoleToStdout(path string, offset int64, done chan struct{}) {

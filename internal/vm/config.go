@@ -757,6 +757,9 @@ func BalloonCmd(rest []string) error {
 		if v.Balloon == nil {
 			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 		}
+		if isLive(v) {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: free_page_reporting is pre-boot only (PUT /balloon fails after startup) — stop the VM, set it, then start it", v.Name, v.State)
+		}
 		v.Balloon.FreePageReporting = rest[1] == "enable"
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutBalloon(fcBalloon(v))
@@ -873,11 +876,21 @@ func BalloonCmd(rest []string) error {
 		if err := ValidateRecordForBoot(v); err != nil {
 			return err
 		}
+		if isLive(v) && (fs.Seen("deflate-on-oom") || fs.Seen("free-page-reporting") || fs.Seen("free-page-hinting")) {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: balloon deflate_on_oom/free_page_reporting/free_page_hinting are pre-boot only (PUT /balloon fails after startup) — stop the VM, set them, then start it; live changes: --target and --stats-polling only", v.Name, v.State)
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			// Live: PUT the full balloon config so every field
-			// (amount, deflate, stats interval, reporting, hinting)
-			// is applied, not just the amount a PATCH carries.
-			return client.PutBalloon(fcBalloon(v))
+			// Live: PUT /balloon fails after startup. PATCH is
+			// the post-start route: amount, then stats interval.
+			if fs.Seen("target,amount-mib") {
+				if err := client.PatchBalloon(fc.BalloonUpdate{AmountMiB: v.Balloon.TargetMiB}); err != nil {
+					return err
+				}
+			}
+			if fs.Seen("stats-polling,stats-polling-interval-s,interval") {
+				return client.PatchBalloonStats(fc.BalloonStatsUpdate{StatsPollingIntervalS: v.Balloon.StatsPollingIntervalS})
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -915,6 +928,9 @@ func BalloonCmd(rest []string) error {
 				util.Outf("%s", v.Name)
 				return nil
 			}
+		}
+		if !isLive(v) {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s, not running: balloon statistics are post-start only (GET /balloon/statistics)", v.Name, v.State)
 		}
 		data, err := client.GetBalloonStats()
 		if err != nil {
@@ -1257,13 +1273,14 @@ func HotplugCmd(rest []string) error {
 		if err := ValidateRecordForBoot(v); err != nil {
 			return err
 		}
+		if isLive(v) && fs.Seen("total-size,size,slot-size,block-size") {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: memory-hotplug total/slot/block size are pre-boot only (PUT /hotplug/memory) — stop the VM, set them, then start it; live change: --requested-size only (PATCH)", v.Name, v.State)
+		}
 		h := *v.MemoryHotplug
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
-			if err := client.PutHotplugMemory(fc.HotplugMemory{
-				TotalSizeMiB: h.TotalSizeMiB, SlotSizeMiB: h.SlotSizeMiB, BlockSizeMiB: h.BlockSizeMiB,
-			}); err != nil {
-				return err
-			}
+			// Live: only the requested-size PATCH (post-start).
+			// Stopped: record-only, boot PUTs the config and
+			// PATCHes requested after InstanceStart.
 			if fs.Seen("requested-size") {
 				return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: h.RequestedSizeMiB})
 			}
