@@ -249,6 +249,63 @@ func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
 	return YMLImage{}, false
 }
 
+// preflightBuild checks every selected image before building any:
+// from: bases must be in the local store (koto has no registry —
+// a remote ref like docker.io/library/adminer:4 is never pulled),
+// and copy: sources must exist under the build context. All
+// problems are listed together with the local-import fix.
+func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
+	var problems []string
+	seenBase := map[string]bool{}
+	for _, yi := range selected {
+		imgCtx := contextDir
+		if yi.Context != "" && !IsGitContext(yi.Context) {
+			if filepath.IsAbs(yi.Context) {
+				imgCtx = yi.Context
+			} else {
+				imgCtx = filepath.Join(filepath.Dir(ymlPath), yi.Context)
+			}
+		}
+		if yi.From != "" {
+			base := ResolveDistrolessRef(yi.From)
+			if base != "scratch" && !seenBase[base] {
+				seenBase[base] = true
+				local := false
+				if _, err := ResolveImage(base); err == nil {
+					local = true
+				} else if ref, err := ResolveLocalRef(base); err == nil {
+					if _, err := LoadImage(ref); err == nil {
+						local = true
+					}
+				}
+				archive := strings.HasPrefix(base, "oci-archive:") || strings.HasPrefix(base, "docker-archive:") || strings.HasPrefix(base, "oci-dir:")
+				if !local && !archive {
+					problems = append(problems, fmt.Sprintf(
+						"image %s: base %s not in local store (koto has no registry, nothing is pulled); import it first: docker pull %s && docker save %s -o base.tar && koto import base.tar",
+						yi.Name, yi.From, yi.From, yi.From))
+				}
+			}
+		}
+		for _, cp := range yi.Copy {
+			src := cp.Src
+			if src == "" || strings.Contains(src, "://") {
+				continue
+			}
+			path := src
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(imgCtx, src)
+			}
+			if _, err := os.Stat(path); err != nil {
+				problems = append(problems, fmt.Sprintf("image %s: copy src %s not found (looked in %s)", yi.Name, src, path))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return errs.Fail(errs.ExitNotFound, "build preflight failed:\n  - %s", strings.Join(problems, "\n  - "))
+	}
+	return nil
+}
+
 func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, labels, stripPaths []string, rep *progressReporter) error {
 	defaultFS := fsFormatCLI
 	if defaultFS == "" {
@@ -295,6 +352,9 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		}
 	}
 
+	if err := preflightBuild(selected, ymlPath, contextDir); err != nil {
+		return err
+	}
 	for _, yi := range selected {
 		imgTag := yi.Name
 		if tag != "" && len(selected) == 1 {

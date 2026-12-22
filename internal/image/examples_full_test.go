@@ -1,6 +1,9 @@
 package image
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // examples/full is the updated old docs/koto.full.yml (shop) in the
 // two-file format; both files must load through the strict parser.
@@ -22,6 +25,28 @@ func TestExamplesFullLoads(t *testing.T) {
 	for _, s := range run.Services {
 		if s.NetworkingMode == "" && len(s.EgressAllow) == 0 && len(s.InboundAllow) == 0 {
 			t.Errorf("service %s: networking.firewall must be explicit", s.Name)
+		}
+	}
+}
+
+// Root + examples/full build files: copy sources exist, and missing
+// from: bases fail preflight plainly (no registry pull).
+func TestFullBuildPreflightLocalOnly(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	for _, tc := range []struct{ yml, ctx string }{
+		{"../../firecracker-build.yml", "../.."},
+		{"../../examples/full/firecracker-build.yml", "../../examples/full"},
+	} {
+		y, err := LoadKotoYML(tc.yml)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.yml, err)
+		}
+		err = preflightBuild(y.Images, tc.yml, tc.ctx)
+		if err == nil || !strings.Contains(err.Error(), "no registry") {
+			t.Fatalf("%s preflight err = %v, want no-registry base error", tc.yml, err)
+		}
+		if strings.Contains(err.Error(), "copy src") {
+			t.Fatalf("%s copy paths must resolve: %v", tc.yml, err)
 		}
 	}
 }

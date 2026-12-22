@@ -4,6 +4,11 @@
 # networking.firewall here is the baseline BAKED into each image (immutable
 # in-guest); firecracker.yml carries the host-operator mutable layer.
 # No Dockerfile: YAML recipe only (from/packages/copy/run).
+# No registry: every from: base must already be in the local store.
+# Import bases first, e.g.:
+#   docker pull node:20-alpine && docker save node:20-alpine -o base.tar && koto import base.tar
+# (same for nginx:alpine, postgres:16-alpine, redis:7-alpine, adminer:4;
+#  report/queue are your own images: build/import them under those names.)
 koto: 1
 name: shop
 images:
