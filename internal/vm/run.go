@@ -1243,7 +1243,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Mounts = kept
 		for _, d := range s.Drives {
 			v.Mounts = append(v.Mounts, VMMount{
-				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
+				DriveID: fc.SanitizeID(d.ID), Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
 				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
 				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
 				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
@@ -1256,7 +1256,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Pmem = nil
 		for _, p := range s.Pmem {
 			v.Pmem = append(v.Pmem, VMPmemConfig{
-				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly,
+				ID: fc.SanitizeID(p.ID), PathOnHost: p.Path, ReadOnly: p.ReadOnly,
 				RootDevice: p.RootDev, RateLimiter: p.RateLimiter,
 			})
 		}
@@ -1265,7 +1265,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Passthrough = nil
 		for _, pt := range s.Passthrough {
 			v.Passthrough = append(v.Passthrough, VMPassthroughConfig{
-				ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
+				ID: fc.SanitizeID(pt.ID), Type: pt.Type, HostDevice: pt.HostDevice,
 				PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
 				MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
 			})
@@ -1620,9 +1620,21 @@ func applyYMLJailer(v *KotoVM, j *image.YMLJailer, opts YMLHydrateOpts) {
 	}
 }
 
+// reservedStaticIPs holds static IPs declared in a manifest being
+// applied, registered before any service is created. Without it a
+// job created before its depends_on dependent (migrate before api)
+// auto-allocates the dependent's static IP and api then fails
+// "ip taken". Auto-allocation skips these; the static owner itself
+// passes --ip explicitly and is unaffected.
+var reservedStaticIPs map[string][]string
+
+// ReserveStaticIPs registers manifest static IPs per network.
+// Pass nil to clear.
+func ReserveStaticIPs(m map[string][]string) { reservedStaticIPs = m }
+
 // usedIPs returns the addresses that VMs on one network already hold.
 func usedIPs(netName string) []string {
-	var out []string
+	out := append([]string{}, reservedStaticIPs[netName]...)
 	for _, v := range List() {
 		if v.Network == netName && v.IP != "" {
 			out = append(out, v.IP)

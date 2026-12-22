@@ -17,6 +17,7 @@ import (
 
 // Kernel is one stored guest kernel.
 type Kernel struct {
+	ID      string `json:"ID,omitempty"`
 	Name    string `json:"Name"`
 	Version string `json:"Version,omitempty"`
 	Path    string `json:"Path"`
@@ -33,6 +34,11 @@ func Load(name string) (*Kernel, error) {
 	}
 	var k Kernel
 	if err := util.ReadJSON(filepath.Join(dirOf(name), "kernel.json"), &k); err != nil {
+		for _, cand := range List() {
+			if util.IDPrefixMatch(cand.ID, name) {
+				return cand, nil
+			}
+		}
 		return nil, errs.NotFound("kernel", name)
 	}
 	return &k, nil
@@ -48,6 +54,10 @@ func List() []*Kernel {
 		}
 		var k Kernel
 		if util.ReadJSON(filepath.Join(dirOf(e.Name()), "kernel.json"), &k) == nil {
+			if k.ID == "" {
+				k.ID = util.NewID()
+				_ = util.WriteJSON(filepath.Join(dirOf(e.Name()), "kernel.json"), &k)
+			}
 			out = append(out, &k)
 		}
 	}
@@ -152,11 +162,11 @@ func ls(args []string) error {
 	var rows []map[string]any
 	for _, k := range List() {
 		rows = append(rows, map[string]any{
-			"Name": k.Name, "Version": k.Version, "InUse": k.Path == current,
+			"ID": util.ShortID(k.ID), "Name": k.Name, "Version": k.Version, "InUse": k.Path == current,
 			"Created": util.Ago(k.Created), "Path": k.Path,
 		})
 	}
-	cols := []cli.Column{{Key: "Name", Header: "NAME"}, {Key: "Version", Header: "VERSION"}, {Key: "InUse", Header: "IN USE"}, {Key: "Created", Header: "CREATED"}}
+	cols := []cli.Column{{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Version", Header: "VERSION"}, {Key: "InUse", Header: "IN USE"}, {Key: "Created", Header: "CREATED"}}
 	return cli.RenderRows(rows, cols, lf, "Name")
 }
 
@@ -194,7 +204,7 @@ func install(name, file, version string) error {
 	// Jailer uid must read the kernel in the chroot. Hardlinks share
 	// one inode, so repair mode here for old 0600 installs too.
 	_ = os.Chmod(dst, 0o644)
-	k := &Kernel{Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}
+	k := &Kernel{ID: util.NewID(), Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}
 	if err := util.WriteJSON(filepath.Join(dirOf(name), "kernel.json"), k); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}

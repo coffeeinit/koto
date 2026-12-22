@@ -2763,6 +2763,10 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if s.PCIeHotplugPorts < 0 || s.PCIeHotplugPorts > 31 {
 			issues = append(issues, fmt.Sprintf("service %s: pcie_hotplug_ports %d must be 0..31", s.Name, s.PCIeHotplugPorts))
 		}
+		if s.PCIeHotplugPorts > 0 && s.Firecracker != nil && s.Firecracker.Process != nil &&
+			s.Firecracker.Process.EnablePCI != nil && !*s.Firecracker.Process.EnablePCI {
+			issues = append(issues, fmt.Sprintf("service %s: pcie_hotplug_ports %d requires --enable-pci; remove firecracker.enable_pci: false (koto enables PCI automatically when ports > 0)", s.Name, s.PCIeHotplugPorts))
+		}
 		if s.MMDSVersion != "" && !fc.InEnum(fc.MmdsVersions, s.MMDSVersion) {
 			issues = append(issues, fmt.Sprintf("service %s: invalid mmds version %q (V1|V2)", s.Name, s.MMDSVersion))
 		}

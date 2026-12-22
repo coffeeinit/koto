@@ -95,7 +95,8 @@ Already have Firecracker 1.19 and a kernel? Just build:
 
 ```bash
 make koto-full            # slim static bin/koto + bin/koto-init
-sudo ./install.sh         # or: sudo install -m 0755 bin/koto /usr/local/bin/koto
+sudo ./install.sh         # atomic replace; safe while VMs run
+# manual: sudo install -m 0755 bin/koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto
 koto doctor               # KVM, versions, tools, state, disk
 koto node detail          # this host: CPUs, memory, KVM, VM/image counts
 ```

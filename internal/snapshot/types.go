@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 
 	"github.com/coffeeinit/koto/internal/state"
+	"github.com/coffeeinit/koto/internal/util"
 )
 
 // Meta is the snapshot.json record of one snapshot.
 type Meta struct {
+	ID        string `json:"ID,omitempty"`
 	VM        string `json:"VM,omitempty"`
 	Label     string `json:"Label"`
 	Type      string `json:"Type,omitempty"` // Full|Diff
@@ -80,6 +82,13 @@ func listFor(name string) []Meta {
 	for _, e := range entries {
 		var m Meta
 		if readMeta(filepath.Join(snapDir(name, e), "snapshot.json"), &m) == nil {
+			if m.ID == "" {
+				m.ID = util.NewID()
+				_ = util.WriteJSON(filepath.Join(snapDir(name, e), "snapshot.json"), &m)
+			}
+			if m.VM == "" {
+				m.VM = name
+			}
 			out = append(out, m)
 		}
 	}

@@ -197,13 +197,13 @@ func listNetworks(args []string) error {
 			drv = n.Mode
 		}
 		rows = append(rows, map[string]any{
-			"Name": n.Name, "Driver": drv, "Subnet": n.Subnet, "Gateway": n.Gateway,
+			"ID": util.ShortID(n.ID), "Name": n.Name, "Driver": drv, "Subnet": n.Subnet, "Gateway": n.Gateway,
 			"Bridge": n.Bridge, "Outbound": EffectiveOutbound(n), "Inbound": EffectiveInboundDefault(n),
 			"LocalhostIso": EffectiveIsolateLocalhost(n), "Members": len(n.Members),
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Driver", Header: "DRIVER"}, {Key: "Subnet", Header: "SUBNET"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Driver", Header: "DRIVER"}, {Key: "Subnet", Header: "SUBNET"},
 		{Key: "Bridge", Header: "BRIDGE"}, {Key: "Outbound", Header: "OUTBOUND"}, {Key: "Inbound", Header: "INBOUND"},
 		{Key: "LocalhostIso", Header: "ISOLATE-LOCALHOST"}, {Key: "Members", Header: "MEMBERS"},
 	}

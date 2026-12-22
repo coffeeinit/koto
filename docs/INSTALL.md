@@ -54,7 +54,10 @@ static `koto` + `koto-init` for linux/amd64 and linux/arm64 and publishes
 
 ```bash
 tar -xzf koto-vX.Y.Z-linux-amd64.tar.gz
-sudo install -m 0755 koto koto-init /usr/local/bin/
+# Atomic replace (temp + rename) — plain cp/install onto a running
+# koto binary fails with "Text file busy" while supervisors execute it.
+sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto
+sudo install -m 0755 koto-init /usr/local/bin/.koto-init.tmp && sudo mv -f /usr/local/bin/.koto-init.tmp /usr/local/bin/koto-init
 koto doctor
 ```
 

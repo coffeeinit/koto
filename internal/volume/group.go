@@ -239,6 +239,7 @@ func lsCmd(args []string, h Hooks) error {
 			break
 		}
 		rows = append(rows, map[string]any{
+			"ID":         util.ShortID(vol.ID),
 			"Name":       vol.Name,
 			"Format":     vol.EffectiveFormat(),
 			"Size":       util.HumanSize(vol.Size),
@@ -248,7 +249,7 @@ func lsCmd(args []string, h Hooks) error {
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Format", Header: "FORMAT"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Format", Header: "FORMAT"},
 		{Key: "Size", Header: "SIZE"}, {Key: "Used", Header: "USED"},
 		{Key: "AttachedTo", Header: "ATTACHED TO"}, {Key: "Mount", Header: "MOUNT"},
 	}

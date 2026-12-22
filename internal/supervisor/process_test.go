@@ -257,3 +257,23 @@ func TestLoadSnapshotJailedTranslation(t *testing.T) {
 	}
 	_ = syscall.SIGTERM
 }
+
+func TestEffectiveFCOptsAutoEnablePCI(t *testing.T) {
+	// shop-db shape: vm pcie_hotplug_ports, no firecracker block.
+	v := &vm.KotoVM{Name: "shop-db", PCIeHotplugPorts: 4}
+	if o := effectiveFCOpts(v); !o.EnablePCI {
+		t.Fatal("pcie_hotplug_ports > 0 must auto-enable --enable-pci")
+	}
+	if v.Firecracker != nil {
+		t.Fatal("effectiveFCOpts must not mutate the stored record")
+	}
+	plain := &vm.KotoVM{Name: "plain"}
+	if o := effectiveFCOpts(plain); o.EnablePCI {
+		t.Fatal("no ports/passthrough must not enable PCI")
+	}
+	stored := &vm.KotoVM{Name: "api", PCIeHotplugPorts: 8,
+		Firecracker: &fc.StartOptions{EnablePCI: true, BootTimer: true}}
+	if o := effectiveFCOpts(stored); !o.EnablePCI || !o.BootTimer {
+		t.Fatalf("stored options must carry over: %+v", o)
+	}
+}

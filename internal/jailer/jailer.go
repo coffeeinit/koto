@@ -358,12 +358,13 @@ func RemoveStaleExec(chrootRoot string) error {
 }
 
 // CleanStaleChroot removes stale jail runtime files before a start.
-// A prior jail leaves /dev/net/tun and sockets in the chroot; the
-// jailer binary then fails mknod with File exists. Staged drive and
+// A prior jail leaves /dev/net/tun, sockets and firecracker.pid in
+// the chroot; the jailer then fails mknod / pid-file create with
+// File exists (restart loop after a boot failure). Staged drive and
 // kernel files stay; StageIntoChrootFor relinks them each start.
 func CleanStaleChroot(chrootRoot string) error {
 	cleanStaleSockets(chrootRoot)
-	for _, rel := range []string{"dev", filepath.Join("run", "api.sock"), filepath.Join("run", "vsock.sock"), filepath.Join("run", "uffd.sock")} {
+	for _, rel := range []string{"dev", "firecracker.pid", filepath.Join("run", "api.sock"), filepath.Join("run", "vsock.sock"), filepath.Join("run", "uffd.sock")} {
 		if err := os.RemoveAll(filepath.Join(chrootRoot, rel)); err != nil {
 			return err
 		}

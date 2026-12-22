@@ -328,6 +328,22 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return err
 	}
 	proj := projectPrefix(y, file)
+	// Reserve every static IP before creating anything, so an
+	// auto-IP job (migrate) cannot steal a later service's ip:.
+	reserved := map[string][]string{}
+	for _, s := range y.Services {
+		if s.IP != "" && len(s.Networks) > 0 {
+			reserved[s.Networks[0]] = append(reserved[s.Networks[0]], s.IP)
+		}
+	}
+	vm.ReserveStaticIPs(reserved)
+	defer vm.ReserveStaticIPs(nil)
+	// Per-replica volumes: a writable volume shared by replicas
+	// gets one volume per replica (queue-data-001...), created
+	// from the declared spec. Read-only mounts stay shared.
+	if err := ensureReplicaVolumes(y, baseDir); err != nil {
+		return err
+	}
 	applyOne := func(s image.YMLService, vmName string) error {
 		if existing, err := vm.Load(vmName); err == nil {
 			if existing.State == "running" || existing.State == "paused" {
@@ -469,7 +485,7 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			rargs = append(rargs, "-p", p)
 		}
 		for _, vol := range s.Volumes {
-			rargs = append(rargs, "-v", vol)
+			rargs = append(rargs, "-v", replicaVolumeMount(y, s, vmName, proj, vol))
 		}
 		for _, tmp := range s.Tmpfs {
 			rargs = append(rargs, "--tmpfs", tmp)
@@ -785,4 +801,90 @@ func orderServices(services []image.YMLService) ([]image.YMLService, error) {
 		}
 	}
 	return out, nil
+}
+
+// replicaVolumeMount rewrites a writable named-volume mount of a
+// replicated service to its per-replica volume (queue-data ->
+// queue-data-001). Read-only and host-path mounts stay shared.
+func replicaVolumeMount(y *image.KotoYML, s image.YMLService, vmName, proj, mount string) string {
+	if s.Replicas <= 1 {
+		return mount
+	}
+	idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName)
+	if !ok {
+		return mount
+	}
+	parts := strings.Split(mount, ":")
+	if len(parts) < 2 || (len(parts) == 3 && parts[2] == "ro") {
+		return mount
+	}
+	for _, v := range y.Volumes {
+		if v.Name == parts[0] && !v.ReadOnly {
+			parts[0] = replicaVolumeName(parts[0], idx)
+			return strings.Join(parts, ":")
+		}
+	}
+	return mount
+}
+
+func replicaVolumeName(name string, idx int) string {
+	return name + "-" + pad3(idx)
+}
+
+func pad3(n int) string {
+	s := strconv.Itoa(n)
+	for len(s) < 3 {
+		s = "0" + s
+	}
+	return s
+}
+
+// ensureReplicaVolumes creates per-replica volumes for writable
+// named volumes mounted by replicated services.
+func ensureReplicaVolumes(y *image.KotoYML, baseDir string) error {
+	specs := map[string]image.YMLVolume{}
+	for _, v := range y.Volumes {
+		specs[v.Name] = v
+	}
+	for _, s := range y.Services {
+		if s.Replicas <= 1 {
+			continue
+		}
+		for _, mount := range s.Volumes {
+			parts := strings.Split(mount, ":")
+			if len(parts) < 2 || (len(parts) == 3 && parts[2] == "ro") {
+				continue
+			}
+			spec, ok := specs[parts[0]]
+			if !ok || spec.ReadOnly {
+				continue
+			}
+			for i := 1; i <= s.Replicas; i++ {
+				name := replicaVolumeName(parts[0], i)
+				if _, err := volume.Load(name); err == nil {
+					continue
+				}
+				vargs := []string{"create"}
+				if spec.Size != "" {
+					vargs = append(vargs, "--size", spec.Size)
+				}
+				if spec.Format != "" {
+					vargs = append(vargs, "--format", spec.Format)
+				}
+				if spec.Seed != "" {
+					seedPath := spec.Seed
+					if !filepath.IsAbs(seedPath) {
+						seedPath = filepath.Join(baseDir, seedPath)
+					}
+					vargs = append(vargs, "--seed", seedPath)
+				}
+				vargs = append(vargs, name)
+				if err := volume.Group(vargs, vm.VolumeHooks()); err != nil {
+					return err
+				}
+				util.Outf("volume/%s  created (per-replica)", name)
+			}
+		}
+	}
+	return nil
 }

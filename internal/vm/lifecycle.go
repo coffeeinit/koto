@@ -17,7 +17,12 @@ import (
 // psState shows exited reason inline so ps explains vanished VMs.
 func psState(v *KotoVM) string {
 	if v.State == "exited" && v.ExitReason != "" {
-		return "exited (" + v.ExitReason + ")"
+		// Table stays one line; full reason in inspect/--json.
+		reason := v.ExitReason
+		if len(reason) > 48 {
+			reason = reason[:45] + "..."
+		}
+		return "exited (" + reason + ")"
 	}
 	if v.State == "exited" && v.ExitCode != nil {
 		return fmt.Sprintf("exited (code %d; koto logs %s)", *v.ExitCode, v.Name)
@@ -50,6 +55,7 @@ func PSCmd(rest []string) error {
 			continue
 		}
 		rows = append(rows, map[string]any{
+			"ID": util.ShortID(v.ID), "FullID": v.ID,
 			"Name": v.Name, "Image": v.Image, "State": psState(v), "ExitReason": v.ExitReason, "ExitCode": v.ExitCode,
 			"CPUs": v.CPUs, "Memory": fmt.Sprintf("%dMiB", v.MemoryMiB),
 			"Ports": v.PortsString(), "IP": v.IP, "Labels": v.Labels,
@@ -57,7 +63,7 @@ func PSCmd(rest []string) error {
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"},
 		{Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "Ports", Header: "PORTS"}, {Key: "IP", Header: "IP"},
 	}
 	return cli.RenderRows(rows, cols, lf, "Name")

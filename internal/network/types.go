@@ -7,6 +7,7 @@ import "fmt"
 
 // Network is one network record.
 type Network struct {
+	ID               string              `json:"ID,omitempty"`
 	Name             string              `json:"Name"`
 	Driver           string              `json:"Driver,omitempty"` // isolated|nat|bridged (default nat)
 	Subnet           string              `json:"Subnet"`

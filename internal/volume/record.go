@@ -16,6 +16,7 @@ import (
 
 // Volume is one volume record.
 type Volume struct {
+	ID       string `json:"ID,omitempty"`
 	Name     string `json:"Name"`
 	Format   string `json:"Format,omitempty"` // ext4 | squashfs | raw (default ext4)
 	Label    string `json:"Label,omitempty"`
@@ -86,6 +87,11 @@ func Load(name string) (*Volume, error) {
 	}
 	var vol Volume
 	if err := util.ReadJSON(metaPath(name), &vol); err != nil {
+		for _, cand := range List() {
+			if util.IDPrefixMatch(cand.ID, name) {
+				return cand, nil
+			}
+		}
 		p := Path(name)
 		if !util.FileExists(p) {
 			return nil, errs.NotFound("volume", name)
@@ -112,6 +118,9 @@ func Load(name string) (*Volume, error) {
 
 // Save writes the metadata of a volume.
 func Save(vol *Volume) error {
+	if vol.ID == "" {
+		vol.ID = util.NewID()
+	}
 	return util.WriteJSON(metaPath(vol.Name), vol)
 }
 
@@ -138,6 +147,9 @@ func List() []*Volume {
 		}
 		var vol Volume
 		if util.ReadJSON(filepath.Join(state.StatePath("volumes"), e.Name()), &vol) == nil {
+			if vol.ID == "" {
+				_ = Save(&vol)
+			}
 			if vol.Format == "" {
 				vol.Format = "ext4"
 			}

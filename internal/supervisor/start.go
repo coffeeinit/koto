@@ -95,9 +95,21 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			continue
 		}
 		for _, other := range vm.VolumeAttachments(m.Volume) {
-			if other.Name != v.Name && (other.State == "running" || other.State == "paused") {
-				return errs.Fail(errs.ExitFailed, "volume %s is already attached to running vm %s (ext4 is single-writer)", m.Volume, other.Name)
+			if other.Name == v.Name || (other.State != "running" && other.State != "paused") {
+				continue
 			}
+			// Read-only + read-only sharing is safe (uploads:ro on
+			// web and nightly-report); any writer conflicts.
+			otherRO := false
+			for _, om := range other.Mounts {
+				if om.Volume == m.Volume && om.RO {
+					otherRO = true
+				}
+			}
+			if m.RO && otherRO {
+				continue
+			}
+			return errs.Fail(errs.ExitFailed, "volume %s is already attached to running vm %s (ext4 is single-writer; read-only mounts may share)", m.Volume, other.Name)
 		}
 	}
 	if v.Network != "none" {
@@ -176,6 +188,23 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// effectiveFCOpts returns the Firecracker process flags for one run.
+// pcie_hotplug_ports > 0 or device passthrough require --enable-pci
+// (Firecracker 400s machine-config otherwise), so enable it
+// automatically instead of crash-looping a VM whose YAML set ports
+// under vm: without a firecracker.enable_pci. The stored record is
+// not mutated.
+func effectiveFCOpts(v *vm.KotoVM) *fc.StartOptions {
+	o := &fc.StartOptions{}
+	if v.Firecracker != nil {
+		*o = *v.Firecracker
+	}
+	if v.PCIeHotplugPorts > 0 || len(v.Passthrough) > 0 {
+		o.EnablePCI = true
+	}
+	return o
 }
 
 // bootArgsFor builds the kernel command line for one VM.
@@ -491,7 +520,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			return serr
 		}
 		// Firecracker process flags stored by `koto firecracker start`.
-		fcOpts := v.Firecracker
+		fcOpts := effectiveFCOpts(v)
 		if verr := fcOpts.Validate(); verr != nil {
 			pw.Close()
 			<-copyDone
@@ -1071,7 +1100,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, d := range drives {
 		if err := client.PutDrive(fc.Drive{
-			DriveID:     d.ID,
+			DriveID:     fc.SanitizeID(d.ID),
 			PathOnHost:  mapPath(d.Path),
 			IsRoot:      d.IsRoot,
 			IsReadOnly:  d.IsReadOnly,
@@ -1092,7 +1121,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, p := range v.Pmem {
 		if err := client.PutPmem(fc.Pmem{
-			ID:          p.ID,
+			ID:          fc.SanitizeID(p.ID),
 			PathOnHost:  mapPath(p.PathOnHost),
 			RootDevice:  p.RootDevice,
 			ReadOnly:    p.ReadOnly,
@@ -1102,7 +1131,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	for _, dev := range v.Passthrough {
-		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: dev.ID, SBDF: dev.PCIAddress}); err != nil {
+		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: fc.SanitizeID(dev.ID), SBDF: dev.PCIAddress}); err != nil {
 			return err
 		}
 	}
@@ -1121,7 +1150,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, e := range v.ExtraInterfaces {
 		if err := client.PutNetworkInterface(fc.NetworkInterface{
-			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+			IfaceID: fc.SanitizeID(e.ID), HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
 			RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
 		}); err != nil {
 			return err
@@ -1133,7 +1162,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			vsockUDS = "/run/vsock.sock"
 		}
 		if err := client.PutVsock(fc.Vsock{
-			VsockID:    vm.VsockIDOf(v),
+			VsockID:    fc.SanitizeID(vm.VsockIDOf(v)),
 			GuestCID:   vm.VsockCIDOf(v),
 			UDSPath:    vsockUDS,
 			DmbSizeMiB: v.VsockDmbMiB,

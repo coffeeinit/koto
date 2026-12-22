@@ -49,9 +49,12 @@ commands-check:
 test-race:
 	go test -race -v ./...
 
+# Atomic replace (temp + rename): overwriting a running koto binary
+# in place fails with "Text file busy" while supervisors execute it.
 install: koto-full
-	install -m 0755 $(BIN) $(PREFIX)/koto
-	install -m 0755 $(INIT_BIN) $(PREFIX)/koto-init
+	install -d $(PREFIX)
+	install -m 0755 $(BIN) $(PREFIX)/.koto.tmp && mv -f $(PREFIX)/.koto.tmp $(PREFIX)/koto
+	install -m 0755 $(INIT_BIN) $(PREFIX)/.koto-init.tmp && mv -f $(PREFIX)/.koto-init.tmp $(PREFIX)/koto-init
 
 clean:
 	rm -rf bin dist

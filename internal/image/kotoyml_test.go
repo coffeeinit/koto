@@ -289,3 +289,23 @@ func TestKotoYMLJailerFalseIsExplicitOptOut(t *testing.T) {
 		}
 	}
 }
+
+func TestPCIePortsExplicitEnablePCIFalseRejected(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "pci.yml")
+	bad := "koto: 1\nservices:\n  db:\n    image: db:latest\n    vm: {pcie_hotplug_ports: 4}\n    firecracker: {enable_pci: false}\n"
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKotoYML(p); err == nil || !strings.Contains(err.Error(), "requires --enable-pci") {
+		t.Fatalf("expected plain enable_pci error, got %v", err)
+	}
+	// Ports without enable_pci is fine: supervisor auto-enables.
+	ok := "koto: 1\nservices:\n  db:\n    image: db:latest\n    vm: {pcie_hotplug_ports: 4}\n"
+	if err := os.WriteFile(p, []byte(ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKotoYML(p); err != nil {
+		t.Fatalf("ports alone must load (auto --enable-pci): %v", err)
+	}
+}

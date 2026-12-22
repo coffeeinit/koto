@@ -133,7 +133,7 @@ py-test   py-sandbox:latest   <span class="g">running</span></pre></div>
 <section id="install"><h2>Install and quick start</h2>
 <p>You need Linux with KVM, Firecracker with its jailer, and an uncompressed <code>vmlinux</code> kernel.</p>
 <h3>1. Build and install</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> cd koto-src &amp;&amp; make koto-full
-<span class="p">$</span> sudo install -m 0755 bin/koto /usr/local/bin/koto</pre></div>
+<span class="p">$</span> sudo install -m 0755 bin/koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto</pre></div>
 <h3>2. Check your host</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto doctor</pre></div>
 <h3>3. Install a kernel</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default</pre></div>
 <h3>4. Create a firecracker.yml</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto init --simple   <span class="d"># or: koto init --full</span></pre></div>

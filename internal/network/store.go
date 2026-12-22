@@ -19,6 +19,11 @@ func Load(name string) (*Network, error) {
 	}
 	var n Network
 	if err := util.ReadJSON(state.StatePath("networks", name+".json"), &n); err != nil {
+		for _, cand := range List() {
+			if util.IDPrefixMatch(cand.ID, name) {
+				return cand, nil
+			}
+		}
 		return nil, errs.NotFound("network", name)
 	}
 	return &n, nil
@@ -26,6 +31,9 @@ func Load(name string) (*Network, error) {
 
 // Save writes a network record.
 func Save(n *Network) error {
+	if n.ID == "" {
+		n.ID = util.NewID()
+	}
 	return util.WriteJSON(state.StatePath("networks", n.Name+".json"), n)
 }
 
@@ -39,6 +47,9 @@ func List() []*Network {
 		}
 		var n Network
 		if util.ReadJSON(filepath.Join(state.StatePath("networks"), e.Name()), &n) == nil {
+			if n.ID == "" {
+				_ = Save(&n)
+			}
 			out = append(out, &n)
 		}
 	}

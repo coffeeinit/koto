@@ -55,7 +55,7 @@ func TestCleanStaleChroot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, rel := range []string{"dev/net/tun", "run/api.sock", "firecracker", "vmlinux"} {
+	for _, rel := range []string{"dev/net/tun", "run/api.sock", "firecracker", "firecracker.pid", "vmlinux"} {
 		if err := os.WriteFile(filepath.Join(root, rel), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestCleanStaleChroot(t *testing.T) {
 	if err := CleanStaleChroot(root); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"dev", "run/api.sock", "firecracker"} {
+	for _, rel := range []string{"dev", "run/api.sock", "firecracker", "firecracker.pid"} {
 		if _, err := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(err) {
 			t.Fatalf("stale %s still present", rel)
 		}

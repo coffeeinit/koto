@@ -112,7 +112,7 @@ func create(args []string, h Hooks) error {
 	if resumeErr != nil {
 		return resumeErr
 	}
-	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
+	meta := Meta{ID: util.NewID(), VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
 	if err := util.WriteJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -127,7 +127,7 @@ func inspect(args []string, h Hooks) error {
 	}
 	for _, vmName := range h.names() {
 		for _, m := range listFor(vmName) {
-			if m.Label == args[0] || vmName+"/"+m.Label == args[0] {
+			if m.Label == args[0] || vmName+"/"+m.Label == args[0] || util.IDPrefixMatch(m.ID, args[0]) {
 				return cli.InspectObjects([]any{m}, "")
 			}
 		}
@@ -160,12 +160,12 @@ func ls(args []string, h Hooks) error {
 				t = "Full"
 			}
 			rows = append(rows, map[string]any{
-				"VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
+				"ID": util.ShortID(m.ID), "VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
 				"Image": m.Image, "Size": util.HumanSize(m.Size),
 			})
 		}
 	}
-	cols := []cli.Column{{Key: "VM", Header: "VM"}, {Key: "Label", Header: "LABEL"}, {Key: "Type", Header: "TYPE"}, {Key: "Image", Header: "IMAGE"}, {Key: "Size", Header: "SIZE"}, {Key: "Created", Header: "CREATED"}}
+	cols := []cli.Column{{Key: "ID", Header: "ID"}, {Key: "VM", Header: "VM"}, {Key: "Label", Header: "LABEL"}, {Key: "Type", Header: "TYPE"}, {Key: "Image", Header: "IMAGE"}, {Key: "Size", Header: "SIZE"}, {Key: "Created", Header: "CREATED"}}
 	return cli.RenderRows(rows, cols, lf, "Label")
 }
 

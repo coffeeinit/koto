@@ -142,6 +142,7 @@ const RecordSchemaVersion = 1
 
 type KotoVM struct {
 	SchemaVersion    int                   `json:"schema_version,omitempty"`
+	ID               string                `json:"ID,omitempty"` // stable object ID; short form in ps, prefix accepted
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
@@ -383,6 +384,20 @@ func Load(name string) (*KotoVM, error) {
 	if err := util.ValidName("vm", name); err != nil {
 		return nil, err
 	}
+	if _, err := ReadRecord(name); err != nil {
+		// Name miss: try unique ID prefix (Docker-like).
+		var matches []*KotoVM
+		for _, cand := range List() {
+			if util.IDPrefixMatch(cand.ID, name) {
+				matches = append(matches, cand)
+			}
+		}
+		if len(matches) == 1 {
+			name = matches[0].Name
+		} else if len(matches) > 1 {
+			return nil, errs.Fail(errs.ExitFailed, "vm ID %q is ambiguous: matches %d VMs, use a longer ID or name", name, len(matches))
+		}
+	}
 	v, err := ReadRecord(name)
 	if err != nil {
 		return nil, err
@@ -414,6 +429,24 @@ func (v *KotoVM) Refresh() {
 // the original. Egress/EgressAllow/InboundAllow are never mutated
 // by an override, so capture can never absorb override state.
 func Save(v *KotoVM) error {
+	if v.ID == "" {
+		v.ID = util.NewID() // backfill existing records on first save
+	}
+	for i := range v.Mounts {
+		if v.Mounts[i].DriveID == "" {
+			// Every drive gets a stable FC-legal ID.
+			base := v.Mounts[i].Volume
+			if base == "" {
+				base = "mount"
+			}
+			v.Mounts[i].DriveID = fc.SanitizeID(base)
+			if v.Mounts[i].DriveID == "mount" {
+				v.Mounts[i].DriveID = fmt.Sprintf("mount_%d", i)
+			}
+		} else {
+			v.Mounts[i].DriveID = fc.SanitizeID(v.Mounts[i].DriveID)
+		}
+	}
 	v.SchemaVersion = RecordSchemaVersion
 	v.CaptureBakedFirewall()
 	return util.WriteJSON(JSONPath(v.Name), v)
@@ -432,6 +465,9 @@ func List() []*KotoVM {
 		// folder: acting on them would touch another VM's folder. Load(name)
 		// surfaces the corruption for a named VM.
 		if util.ReadJSON(JSONPath(e.Name()), &v) == nil && v.Name == e.Name() {
+			if v.ID == "" {
+				_ = Save(&v) // backfill ID for pre-ID records
+			}
 			v.Refresh()
 			out = append(out, &v)
 		}
