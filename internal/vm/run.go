@@ -827,7 +827,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 				return errs.Fail(errs.ExitUsage, "published ports %s and %s conflict on the host", prev.String(), pm.String())
 			}
 		}
-		if err := checkPortConflict(pm, "", -1); err != nil {
+		if err := checkPortConflict(pm, "", -1, true); err != nil { // exited VM must not block run
 			return err
 		}
 		portMaps = append(portMaps, pm)

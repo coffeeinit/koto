@@ -5,7 +5,6 @@ image: py-sandbox:latest
 workdir: /tmp
 cpus: 2
 memory: 512M
-cpu_template: C3
 tmpfs:
   - "/tmp:size=64M,mode=1777"
 jailer: true

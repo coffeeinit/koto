@@ -250,7 +250,8 @@ add chain inet koto forward { type filter hook forward priority -1; policy accep
 			}
 		}
 	}
-	return nil
+	// Docker FORWARD DROP would drop what koto nft accepted.
+	return EnsureForwardAccept(n)
 }
 
 // tapAddArgs builds the `ip tuntap add` argv for a VM tap. A positive
@@ -366,6 +367,7 @@ func RemoveNetworkHostResources(n *Network) error {
 	if err := util.RequireRoot("network cleanup"); err != nil {
 		return err
 	}
+	RemoveForwardAccept(n)
 	if err := RemoveFirewall(n); err != nil {
 		return err
 	}

@@ -71,7 +71,7 @@ name: my-sandbox
 defaults:
   cpus: 1
   memory: 256MiB
-  cpu_template: C3
+  cpu_template: None  # templates are host-CPU dependent
   # Jailer defaults on for new VMs when usable; true requires it, false opts out.
   jailer: true
   seccomp: advanced

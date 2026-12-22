@@ -38,6 +38,9 @@ func DNSDecision(clientIP, qname string, configs []VMFirewallConfig) (cfg *VMFir
 		if configs[i].GuestIP != clientIP {
 			continue
 		}
+		if configs[i].Outbound == "nat" {
+			return &configs[i], true // explicit allow-all: DNS open, still audited
+		}
 		entries, err := ValidateAllowEntries(configs[i].AllowOut)
 		if err != nil {
 			return &configs[i], false

@@ -80,7 +80,7 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	if b := find("PUT", "/network-interfaces/eth1"); b == nil || b["rx_rate_limiter"] == nil || b["tx_rate_limiter"] == nil {
 		t.Fatalf("eth1 boot = %v", b)
 	}
-	if b := find("PUT", "/vsock"); b == nil || b["vsock_id"] != "vsock7" || b["guest_cid"] != float64(9) {
+	if b := find("PUT", "/vsock"); b == nil || b["vsock_id"] != nil || b["guest_cid"] != float64(9) { // vsock_id deprecated: never sent
 		t.Fatalf("vsock boot = %v", b)
 	}
 	if b := find("PATCH", "/hotplug/memory"); b == nil || b["requested_size_mib"] != float64(512) {

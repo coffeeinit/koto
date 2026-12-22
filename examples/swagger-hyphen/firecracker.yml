@@ -21,7 +21,7 @@ firecracker:
   machine-config:
     vcpu_count: 2
     mem_size_mib: 512
-    cpu_template: C3        # C3|T2|T2S|T2CL|T2A|V1N1|None
+    cpu_template: None      # C3|T2|T2S|T2CL|T2A|V1N1|None (host CPU must permit template)
     huge_pages: "None"      # None|Transparent|2M
   boot-source:
     kernel_image_path: /var/lib/koto/kernels/default/vmlinux

@@ -13,6 +13,7 @@ import (
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
@@ -197,6 +198,11 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 	}
 	fwd, _ := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 	warn(strings.TrimSpace(string(fwd)) == "1", "ip_forward enabled", "")
+	if drop, has := network.ForwardAcceptStatus(); drop && !has {
+		warn(false, "iptables FORWARD", " — policy DROP (Docker?) and no koto DOCKER-USER accept rule: allowed guest egress will time out; start a VM (sudo koto run ...) or network setup to install it")
+	} else if drop {
+		record("ok", "iptables FORWARD", " — policy DROP, koto DOCKER-USER accept rule present")
+	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(homeDir(), &st); err == nil {
 		free := int64(st.Bavail) * st.Bsize

@@ -5,7 +5,6 @@ name: isolated-stack
 defaults:
   cpus: 2
   memory: 512M
-  cpu_template: C3
   jailer: true
   seccomp: advanced
   isolate_localhost: true

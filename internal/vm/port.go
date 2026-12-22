@@ -142,12 +142,27 @@ func PortForward(rest []string) error {
 	return PortGroup(append([]string{"publish"}, rest...))
 }
 
+// portHolderState: only a live (or starting) VM holds a host port.
+func portHolderState(state string) bool {
+	switch state {
+	case "running", "starting", "paused":
+		return true
+	}
+	return false
+}
+
 // checkPortConflict fails if pm claims a host endpoint another published
 // port already holds. excludeVM/excludeIndex skip the port being updated
 // (pass -1 to exclude nothing). Bind IPs are honoured: the same host port
 // on two different specific IPs does not conflict, a wildcard bind does.
-func checkPortConflict(pm network.PortMap, excludeVM string, excludeIndex int) error {
+// liveOnly=true (run/create): exited VM holds no host port.
+// liveOnly=false (port publish/update): record-level reservation
+// still conflicts, so two records cannot claim one endpoint.
+func checkPortConflict(pm network.PortMap, excludeVM string, excludeIndex int, liveOnly bool) error {
 	for _, other := range List() {
+		if liveOnly && !portHolderState(other.State) {
+			continue // exited/stopped VM holds no host port
+		}
 		for i, existing := range other.Ports {
 			if other.Name == excludeVM && i == excludeIndex {
 				continue
@@ -191,7 +206,7 @@ func portPublish(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPortConflict(pm, "", -1); err != nil {
+	if err := checkPortConflict(pm, "", -1, false); err != nil {
 		return err
 	}
 	n, err := liveNetwork(v)
@@ -232,7 +247,7 @@ func portUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPortConflict(pm, v.Name, index); err != nil {
+	if err := checkPortConflict(pm, v.Name, index, false); err != nil {
 		return err
 	}
 	// Validate the live-network prerequisites before removing the old

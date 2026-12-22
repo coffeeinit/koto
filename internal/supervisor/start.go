@@ -148,9 +148,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			return err
 		}
 		_ = network.ApplyFirewall(n)
-		if entries, verr := network.ValidateAllowEntries(pol.AllowOut); verr == nil && network.HasDomainEntries(entries) {
-			ensureDNSFilterDaemon()
-		}
+		ensureDNSFilterDaemon() // always: blocked DNS must be REFUSED + audited
 		tapUID, tapGID := jailerTapOwner(v)
 		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
@@ -394,8 +392,9 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 	} else if n, err := network.Load(v.Network); err == nil {
 		eff := effectiveVMNetwork(v, n)
 		entries, _ := network.ValidateAllowEntries(vm.VMFirewallPolicyFor(v, n).AllowOut)
-		if network.HasDomainEntries(entries) {
-			// Guest DNS forced to the host-side filter on the gateway.
+		if network.HasDomainEntries(entries) || network.EffectiveOutbound(eff) != "nat" {
+			// Guest DNS forced to the host-side filter on the gateway
+			// (deny/restricted included: REFUSED + audit, not timeout).
 			dnsServers = []string{n.Gateway}
 		} else if len(v.DNS) > 0 {
 			dnsServers = v.DNS
@@ -1282,7 +1281,6 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			vsockUDS = "/run/vsock.sock"
 		}
 		if err := client.PutVsock(fc.Vsock{
-			VsockID:    fc.SanitizeID(vm.VsockIDOf(v)),
 			GuestCID:   vm.VsockCIDOf(v),
 			UDSPath:    vsockUDS,
 			DmbSizeMiB: v.VsockDmbMiB,

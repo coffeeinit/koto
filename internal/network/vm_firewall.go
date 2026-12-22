@@ -146,10 +146,11 @@ func BuildVMFirewallScript(p VMFirewallPolicy) (string, error) {
 	if p.IsolateLocalhost {
 		rule("ip saddr %s fib daddr type local drop comment \"koto-fw-host-local\"", p.GuestIP)
 	}
-	// DNS only to the host-side filter on the gateway, only when
-	// domain allowlisting is in use. Direct DNS elsewhere falls to
-	// the final drop (DoH/DoT to non-allowlisted IPs likewise).
-	if HasDomainEntries(allowOut) && p.Gateway != "" {
+	// DNS only to the host-side filter on the gateway, always (not
+	// only domain allowlists): IP-only/deny VMs get REFUSED + an
+	// audit line instead of silent timeout. Direct DNS elsewhere
+	// falls to the final drop (DoH/DoT likewise).
+	if p.Gateway != "" {
 		rule("ip saddr %s ip daddr %s udp dport 53 accept comment \"koto-fw-dns-filter\"", p.GuestIP, p.Gateway)
 		rule("ip saddr %s ip daddr %s tcp dport 53 accept comment \"koto-fw-dns-filter\"", p.GuestIP, p.Gateway)
 	}

@@ -332,6 +332,9 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 				problem("static IP %s on network %s (%s) is already used by existing vm %s", v.IP, v.Network, owner, v.Name)
 			}
 		}
+		if v.State != "running" && v.State != "starting" && v.State != "paused" {
+			continue // exited VM holds no host port (IP/MAC checked above)
+		}
 		for _, pm := range v.Ports {
 			for _, prev := range portClaims {
 				if network.PortsConflict(prev.pm, pm) {
