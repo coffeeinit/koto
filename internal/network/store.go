@@ -12,21 +12,32 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// Load reads a network record by name.
+// Load reads a network record by canonical name or unique ID
+// prefix. Exact name wins; an ambiguous prefix errors naming every
+// candidate. Callers must use the returned Name, not the raw ref.
 func Load(name string) (*Network, error) {
 	if err := util.ValidName("network", name); err != nil {
 		return nil, err
 	}
 	var n Network
-	if err := util.ReadJSON(state.StatePath("networks", name+".json"), &n); err != nil {
-		for _, cand := range List() {
-			if util.IDPrefixMatch(cand.ID, name) {
-				return cand, nil
-			}
-		}
-		return nil, errs.NotFound("network", name)
+	if err := util.ReadJSON(state.StatePath("networks", name+".json"), &n); err == nil {
+		n.Name = name
+		return &n, nil
 	}
-	return &n, nil
+	byName := map[string]*Network{}
+	var refs []util.IDRef
+	for _, cand := range List() {
+		byName[cand.Name] = cand
+		refs = append(refs, util.IDRef{Name: cand.Name, ID: cand.ID})
+	}
+	match, found, err := util.ResolveID("network", name, refs)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return byName[match.Name], nil
+	}
+	return nil, errs.NotFound("network", name)
 }
 
 // Save writes a network record.
@@ -47,6 +58,7 @@ func List() []*Network {
 		}
 		var n Network
 		if util.ReadJSON(filepath.Join(state.StatePath("networks"), e.Name()), &n) == nil {
+			n.Name = strings.TrimSuffix(e.Name(), ".json")
 			if n.ID == "" {
 				_ = Save(&n)
 			}

@@ -2,7 +2,7 @@
 # networking.firewall here = host-operator mutable allowlist.
 name: py-sandbox
 image: py-sandbox:latest
-workdir: /workspace
+workdir: /tmp
 cpus: 2
 memory: 512M
 cpu_template: C3
@@ -16,3 +16,5 @@ networking:
     mode: allowlist
     allow_out:
       - "1.1.1.1/32:443/tcp"
+    allow_in: ["127.0.0.1/32:8080/tcp"]
+ports: ["127.0.0.1:8080:8080"]

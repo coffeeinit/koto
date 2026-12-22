@@ -968,6 +968,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		// UID allocation and sidecar sync below.
 		jailSpec = v.Jailer
 	}
+	// Effective-config validation of the assembled record (flags +
+	// profile + firecracker.yml hydration) before allocating
+	// anything: SMT parity, balloon/hotplug bounds, device ids, ...
+	if err := ValidateRecordForBoot(v); err != nil {
+		return err
+	}
 	// Creation lock serialises IP allocation, jailer-UID allocation
 	// and record creation across koto processes (replicas included).
 	ipLock, err := lockIPAllocation()
@@ -1242,8 +1248,10 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		}
 		v.Mounts = kept
 		for _, d := range s.Drives {
+			// DriveID stays raw: ValidateRecordForBoot rejects a bad
+			// charset instead of silently sanitizing it.
 			v.Mounts = append(v.Mounts, VMMount{
-				DriveID: fc.SanitizeID(d.ID), Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
+				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
 				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
 				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
 				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
@@ -1256,7 +1264,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Pmem = nil
 		for _, p := range s.Pmem {
 			v.Pmem = append(v.Pmem, VMPmemConfig{
-				ID: fc.SanitizeID(p.ID), PathOnHost: p.Path, ReadOnly: p.ReadOnly,
+				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly,
 				RootDevice: p.RootDev, RateLimiter: p.RateLimiter,
 			})
 		}
@@ -1265,7 +1273,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Passthrough = nil
 		for _, pt := range s.Passthrough {
 			v.Passthrough = append(v.Passthrough, VMPassthroughConfig{
-				ID: fc.SanitizeID(pt.ID), Type: pt.Type, HostDevice: pt.HostDevice,
+				ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
 				PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
 				MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
 			})
@@ -1274,7 +1282,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 	f := s.Firecracker
 	if f == nil {
 		applyYMLJailer(v, s.Jailer, opts)
-		return nil
+		return ValidateRecordForBoot(v)
 	}
 	if f.Machine != nil {
 		if f.Machine.MemBackendType != "" {
@@ -1317,10 +1325,10 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Balloon = b
 	}
 	if f.MemoryHotplug != nil && !opts.KeepHotplug &&
-		(f.MemoryHotplug.TotalSizeMiB > 0 || f.MemoryHotplug.Enabled != nil) {
+		(f.MemoryHotplug.TotalSizeMiB != 0 || f.MemoryHotplug.Enabled != nil) {
 		if f.MemoryHotplug.Enabled != nil && !*f.MemoryHotplug.Enabled {
 			v.MemoryHotplug = nil
-		} else if f.MemoryHotplug.TotalSizeMiB > 0 {
+		} else if f.MemoryHotplug.TotalSizeMiB != 0 { // negative propagates to the validator, not dropped
 			v.MemoryHotplug = &MemoryHotplugConfig{
 				TotalSizeMiB:     f.MemoryHotplug.TotalSizeMiB,
 				SlotSizeMiB:      f.MemoryHotplug.SlotSizeMiB,
@@ -1388,7 +1396,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		}
 	}
 	if f.Vsock != nil {
-		if f.Vsock.GuestCID > 0 {
+		if f.Vsock.GuestCID != 0 { // negative propagates to the validator
 			v.VsockCID = f.Vsock.GuestCID
 		}
 		if f.Vsock.UDSPath != "" {
@@ -1397,7 +1405,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		if f.Vsock.VsockID != "" {
 			v.VsockID = f.Vsock.VsockID
 		}
-		if f.Vsock.DmbSizeMiB > 0 {
+		if f.Vsock.DmbSizeMiB != 0 {
 			v.VsockDmbMiB = f.Vsock.DmbSizeMiB
 		}
 		if f.Vsock.Disabled != nil {
@@ -1419,10 +1427,10 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		if ni.GuestMAC != "" {
 			v.MAC = ni.GuestMAC
 		}
-		if ni.MTU > 0 {
+		if ni.MTU != 0 { // negative propagates to the validator
 			v.Eth0MTU = ni.MTU
 		}
-		if ni.DmbSizeMiB > 0 {
+		if ni.DmbSizeMiB != 0 {
 			v.Eth0DmbSizeMiB = ni.DmbSizeMiB
 		}
 		if ni.RxRateLimit != nil && !opts.KeepRxLimiter {
@@ -1530,7 +1538,9 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		}
 	}
 	applyYMLJailer(v, s.Jailer, opts)
-	return nil
+	// Shared effective validator: hydration must not produce a
+	// record the supervisor would reject at boot.
+	return ValidateRecordForBoot(v)
 }
 
 // applyYMLJailer merges the parsed jailer block into the record's

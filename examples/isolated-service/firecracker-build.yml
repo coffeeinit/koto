@@ -10,4 +10,9 @@ images:
     symlinks:
       /init: /sbin/tini
     cmd: ["/bin/sh", "-c", "sleep 3600"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["1.1.1.1/32:443/tcp"]
+        allow_in: []
 

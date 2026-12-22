@@ -1,3 +1,7 @@
+# POLICY TEMPLATES ONLY: per-type firewall allowlists. Bases are distroless
+# (no toolchain: no cargo/go/ruby/dotnet/git/maven/npm/pip) and cmd /app
+# is YOUR agent binary to copy in. Import distroless bases first:
+# docker pull gcr.io/distroless/static-debian12:nonroot && docker save gcr.io/distroless/static-debian12:nonroot -o base.tar && koto import base.tar
 # All per-agent images in one file. Build every agent image:
 #   koto build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
 # Build one:  koto build -f examples/ai-agents/firecracker-build.yml -t python-pypi examples/ai-agents

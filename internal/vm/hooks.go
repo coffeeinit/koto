@@ -106,6 +106,7 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	if err != nil {
 		return err
 	}
+	volName = vol.Name // canonical: attach by ID prefix mounts the real volume
 	v, err := Load(vmName)
 	if err != nil {
 		return err
@@ -149,6 +150,11 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 
 // VolumeDetach removes a volume mount from a VM.
 func VolumeDetach(volName, vmName string) error {
+	if vol, err := volume.Load(volName); err == nil {
+		volName = vol.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
 	v, err := Load(vmName)
 	if err != nil {
 		return err

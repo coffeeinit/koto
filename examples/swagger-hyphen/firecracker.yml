@@ -1,3 +1,5 @@
+# REFERENCE ONLY: spelling example, not runnable as-is. Image, kernel,
+# /srv/*.img, tap-sw0/tap-sw1 and PCI device must exist on your host.
 # Run VM only: koto run -f firecracker.yml
 # Canonical swagger spelling: the firecracker: block below uses the
 # FullVmConfiguration hyphen keys same-to-same (machine-config,

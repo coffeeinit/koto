@@ -4,12 +4,7 @@
 # networking.firewall here is the baseline BAKED into each image (immutable
 # in-guest); firecracker.yml carries the host-operator mutable layer.
 # No Dockerfile: YAML recipe only (from/packages/copy/run).
-# Bases pull from docker.io on first build (koto pull); explicit
-# hosts work too: from: ghcr.io/owner/image:tag. No koto registry.
-# Import bases first, e.g.:
-#   docker pull node:20-alpine && docker save node:20-alpine -o base.tar && koto import base.tar
-# Bases needed: node:20-alpine, nginx:alpine, postgres:16-alpine,
-# redis:7-alpine, adminer:4. Import each once with docker save + koto import.
+# Bases pull from docker.io/ghcr.io on first build (koto pull). No koto registry.
 # report and queue build locally from node/redis bases in this file.
 koto: 1
 name: shop
@@ -20,6 +15,10 @@ images:
     size: 1G
     strip: [/usr/share/doc, /usr/share/man, /usr/share/locale, /var/cache]
     keep: [/usr/share/zoneinfo/UTC]
+    copy:
+      - src: ./api
+        dst: /app
+    cmd: ["node", "/app/report.js"]
     labels: {team: data}
     networking:
       firewall:
@@ -36,7 +35,7 @@ images:
       - src: ./api
         dst: /app
     env: {NODE_ENV: production}
-    user: app
+    user: node
     workdir: /app
     exposed: ["8080/tcp"]
     stopsignal: SIGTERM
@@ -52,7 +51,7 @@ images:
       firewall:
         mode: allowlist
         allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
-        allow_in: ["10.10.0.0/24:8080/tcp"]
+        allow_in: ["10.20.0.0/24:8080/tcp"]
   web-static:
     from: nginx:alpine
     format: squashfs
@@ -63,17 +62,17 @@ images:
       - src: ./nginx.conf
         dst: /etc/nginx/nginx.conf
         mode: "0444"
-    exposed: ["443/tcp"]
+    exposed: ["80/tcp"]
     networking:
       firewall:
         mode: allowlist
         allow_out: ["10.20.0.12/32:8080/tcp"]
-        allow_in: ["0.0.0.0/0:443/tcp"]
+        allow_in: ["0.0.0.0/0:80/tcp"]
   db:
     from: postgres:16-alpine
     format: ext4
     size: 2G
-    env: {POSTGRES_DB: app, POSTGRES_USER: app}
+    env: {POSTGRES_DB: app, POSTGRES_USER: app, PGDATA: /var/lib/postgresql/data/pgdata}
     exposed: ["5432/tcp"]
     volumes: [/var/lib/postgresql/data]
     networking:
@@ -110,4 +109,4 @@ images:
       firewall:
         mode: allowlist
         allow_out: ["10.20.0.10/32:5432/tcp"]
-        allow_in: ["10.20.0.1/32:8082/tcp"]
+        allow_in: ["10.20.0.1/32:8080/tcp"]

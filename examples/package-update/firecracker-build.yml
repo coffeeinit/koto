@@ -12,6 +12,7 @@ networking:
   firewall:
     mode: allowlist
     allow_out:
+      - dl-cdn.alpinelinux.org:80
       - dl-cdn.alpinelinux.org:443
     # Debian/apt equivalent:
     #   - deb.debian.org:80

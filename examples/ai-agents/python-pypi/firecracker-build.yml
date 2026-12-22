@@ -1,3 +1,4 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
 # Image build only: koto build -f firecracker-build.yml -t python-pypi:latest .
 # networking.firewall here = baseline baked into the image.
 # Python agent: PyPI only. Cannot reach crates.io, npm, GitHub or any model API.

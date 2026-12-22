@@ -80,7 +80,6 @@ services:
         cache_type: Writeback
         image_format: Raw
         num_queues: 2
-        discard: true
     pmem:
       - id: pmem0
         path: /tmp/pmem0.img

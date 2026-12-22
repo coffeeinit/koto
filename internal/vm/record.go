@@ -379,24 +379,32 @@ func ReadRecord(name string) (*KotoVM, error) {
 	return &v, nil
 }
 
-// Load reads a VM record and fixes the state when its supervisor has died.
+// Load reads a VM record by canonical name or unique ID prefix and
+// fixes the state when its supervisor has died. Exact name wins; an
+// ambiguous prefix errors naming every candidate. A present but
+// corrupt record is reported as corrupt, never masked by resolving
+// the name as some other VM's ID prefix. Callers must use the
+// returned Name (canonical) for paths, locks and messages.
 func Load(name string) (*KotoVM, error) {
 	if err := util.ValidName("vm", name); err != nil {
 		return nil, err
 	}
 	if _, err := ReadRecord(name); err != nil {
-		// Name miss: try unique ID prefix (Docker-like).
-		var matches []*KotoVM
+		if errs.CodeOf(err) != errs.ExitNotFound {
+			return nil, err
+		}
+		var refs []util.IDRef
 		for _, cand := range List() {
-			if util.IDPrefixMatch(cand.ID, name) {
-				matches = append(matches, cand)
-			}
+			refs = append(refs, util.IDRef{Name: cand.Name, ID: cand.ID})
 		}
-		if len(matches) == 1 {
-			name = matches[0].Name
-		} else if len(matches) > 1 {
-			return nil, errs.Fail(errs.ExitFailed, "vm ID %q is ambiguous: matches %d VMs, use a longer ID or name", name, len(matches))
+		match, found, rerr := util.ResolveID("vm", name, refs)
+		if rerr != nil {
+			return nil, rerr
 		}
+		if !found {
+			return nil, err
+		}
+		name = match.Name
 	}
 	v, err := ReadRecord(name)
 	if err != nil {

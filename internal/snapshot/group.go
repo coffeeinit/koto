@@ -42,7 +42,7 @@ func Group(rest []string, h Hooks) error {
 	case "restore":
 		return restore(args, h)
 	case "rm":
-		return removeSnap(args)
+		return removeSnap(args, h)
 	case "-h", "--help", "help":
 		fmt.Print(cli.UsageByCmd["snapshot"])
 		return nil
@@ -125,14 +125,75 @@ func inspect(args []string, h Hooks) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotInspect)
 	}
-	for _, vmName := range h.names() {
+	m, err := resolveSnapshot(args[0], h.names())
+	if err != nil {
+		return err
+	}
+	return cli.InspectObjects([]any{m}, "")
+}
+
+// resolveSnapshot finds one snapshot by label, vm/label, or unique
+// ID prefix across the given VMs. An exact label/vm-label match
+// wins over an ID prefix; several matches (same label on two VMs,
+// or an ambiguous ID prefix) are an ambiguity error naming every
+// candidate, never a silent first match.
+func resolveSnapshot(ref string, vmNames []string) (*Meta, error) {
+	var exact, byID []Meta
+	for _, vmName := range vmNames {
 		for _, m := range listFor(vmName) {
-			if m.Label == args[0] || vmName+"/"+m.Label == args[0] || util.IDPrefixMatch(m.ID, args[0]) {
-				return cli.InspectObjects([]any{m}, "")
+			m.VM = vmName // canonical owner, not a stale record field
+			if m.Label == ref || vmName+"/"+m.Label == ref {
+				exact = append(exact, m)
+			} else if util.IDPrefixMatch(m.ID, ref) {
+				byID = append(byID, m)
 			}
 		}
 	}
-	return errs.NotFound("snapshot", args[0])
+	hits := exact
+	if len(hits) == 0 {
+		hits = byID
+	}
+	switch len(hits) {
+	case 0:
+		return nil, errs.NotFound("snapshot", ref)
+	case 1:
+		return &hits[0], nil
+	}
+	labels := make([]string, len(hits))
+	for i, m := range hits {
+		labels[i] = m.VM + "/" + m.Label + " (" + util.ShortID(m.ID) + ")"
+	}
+	return nil, errs.Ambiguous("snapshot", ref, labels)
+}
+
+// Find resolves a snapshot reference (label, vm/label, unique ID
+// prefix) across every VM on the host, without hooks. Generic
+// inspect uses it.
+func Find(ref string) (*Meta, error) {
+	entries, _ := os.ReadDir(state.StatePath("vms"))
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return resolveSnapshot(ref, names)
+}
+
+// ListAll returns every snapshot on the host, canonical VM set.
+func ListAll() []Meta {
+	entries, _ := os.ReadDir(state.StatePath("vms"))
+	var out []Meta
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, m := range listFor(e.Name()) {
+			m.VM = e.Name()
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func ls(args []string, h Hooks) error {
@@ -143,12 +204,16 @@ func ls(args []string, h Hooks) error {
 	if err != nil {
 		return err
 	}
+	if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotLs)
+	}
 	var names []string
 	if len(args) == 1 {
-		if _, err := loadVM(h, args[0]); err != nil {
+		v, err := loadVM(h, args[0])
+		if err != nil {
 			return err
 		}
-		names = []string{args[0]}
+		names = []string{v.Name} // canonical: ls by ID prefix finds the VM's snapshots
 	} else {
 		names = h.names()
 	}
@@ -160,13 +225,13 @@ func ls(args []string, h Hooks) error {
 				t = "Full"
 			}
 			rows = append(rows, map[string]any{
-				"ID": util.ShortID(m.ID), "VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
+				"ID": util.ShortID(m.ID), "FullID": m.ID, "VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
 				"Image": m.Image, "Size": util.HumanSize(m.Size),
 			})
 		}
 	}
 	cols := []cli.Column{{Key: "ID", Header: "ID"}, {Key: "VM", Header: "VM"}, {Key: "Label", Header: "LABEL"}, {Key: "Type", Header: "TYPE"}, {Key: "Image", Header: "IMAGE"}, {Key: "Size", Header: "SIZE"}, {Key: "Created", Header: "CREATED"}}
-	return cli.RenderRows(rows, cols, lf, "Label")
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 func restore(args []string, h Hooks) error {
@@ -203,6 +268,11 @@ func restore(args []string, h Hooks) error {
 
 	v, err := loadVM(h, args[0])
 	if err != nil {
+		return err
+	}
+	if m, err := resolveSnapshot(label, []string{v.Name}); err == nil {
+		label = m.Label
+	} else if errs.IsAmbiguous(err) {
 		return err
 	}
 	if v.State == "running" || v.State == "paused" {
@@ -256,7 +326,7 @@ func restore(args []string, h Hooks) error {
 	return nil
 }
 
-func removeSnap(args []string) error {
+func removeSnap(args []string, h Hooks) error {
 	var label string
 	var force bool
 	fs := cli.NewFlags()
@@ -269,25 +339,39 @@ func removeSnap(args []string) error {
 	if len(args) != 1 || label == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRm5E9D)
 	}
+	// Canonical VM name first: rm by VM ID prefix must delete the
+	// real VM's snapshot, not a prefix-named path. Fall back to the
+	// raw name when hooks are absent (orphan snapshot cleanup).
+	vmName := args[0]
+	if v, err := loadVM(h, args[0]); err == nil {
+		vmName = v.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
+	if m, err := resolveSnapshot(label, []string{vmName}); err == nil {
+		label = m.Label
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
 	// Both names become path components under RemoveAll: a label
 	// like ../../.. must never reach the filesystem.
-	if err := util.ValidName("vm", args[0]); err != nil {
+	if err := util.ValidName("vm", vmName); err != nil {
 		return err
 	}
 	if err := util.ValidName("snapshot", label); err != nil {
 		return err
 	}
-	snap := snapDir(args[0], label)
+	snap := snapDir(vmName, label)
 	if !util.FileExists(snap) {
-		return errs.NotFound("snapshot", args[0]+"/"+label)
+		return errs.NotFound("snapshot", vmName+"/"+label)
 	}
-	if err := util.Confirm(force, "remove snapshot "+args[0]+"/"+label); err != nil {
+	if err := util.Confirm(force, "remove snapshot "+vmName+"/"+label); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(snap); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	state.EmitEvent("snapshot", args[0]+"/"+label, "rm", "")
+	state.EmitEvent("snapshot", vmName+"/"+label, "rm", "")
 	util.Outf("%s", label)
 	return nil
 }
@@ -308,6 +392,13 @@ func prune(args []string, h Hooks) error {
 	}
 	if !force {
 		return errs.Fail(errs.ExitUsage, "snapshot prune deletes snapshots permanently; pass -f to confirm (optionally: koto snapshot prune -f VM)")
+	}
+	if filter != "" {
+		if v, err := loadVM(h, filter); err == nil {
+			filter = v.Name
+		} else if errs.IsAmbiguous(err) {
+			return err
+		}
 	}
 	count := 0
 	var freed int64

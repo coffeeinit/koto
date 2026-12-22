@@ -1,3 +1,4 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
 # Image build only: koto build -f firecracker-build.yml -t rust-crates:latest .
 # networking.firewall here = baseline baked into the image.
 # Rust agent: crates.io index+downloads only.

@@ -222,6 +222,9 @@ func (f *netRateLimitFlags) direction(prefix string, d netDirectionFlags) (*fc.R
 // PATCH fails (recordBeforeAPI). A nil limiter removes the limit.
 
 func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
+	if err := fc.ValidateRateLimiter("drive "+driveID+" rate_limiter", rl); err != nil {
+		return err
+	}
 	idx := -1
 	patchID := driveID
 	for i := range v.Mounts {
@@ -244,6 +247,11 @@ func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
 		}
 		v.Mounts[idx].RateLimiter = rl
 	}
+	if orig != nil {
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
+	}
 	patch := rl
 	if patch == nil {
 		patch = zeroRateLimiter()
@@ -262,6 +270,9 @@ func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
 }
 
 func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
+	if err := fc.ValidateRateLimiter("pmem "+id+" rate_limiter", rl); err != nil {
+		return err
+	}
 	idx := -1
 	for i := range v.Pmem {
 		if v.Pmem[i].ID == id {
@@ -279,6 +290,11 @@ func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
 			return err
 		}
 		v.Pmem[idx].RateLimiter = rl
+	}
+	if orig != nil {
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 	}
 	patch := rl
 	if patch == nil {
@@ -301,6 +317,12 @@ func applyPmemRateLimit(v *KotoVM, id string, rl *fc.RateLimiter) error {
 // interface. A nil direction means "leave unchanged" on set; on rm
 // both directions are cleared.
 func applyNetRateLimit(v *KotoVM, ifaceID string, rx, tx *fc.RateLimiter, remove bool) error {
+	if err := fc.ValidateRateLimiter(ifaceID+" rx_rate_limiter", rx); err != nil {
+		return err
+	}
+	if err := fc.ValidateRateLimiter(ifaceID+" tx_rate_limiter", tx); err != nil {
+		return err
+	}
 	idx := -1
 	if ifaceID != "eth0" {
 		for i, e := range v.ExtraInterfaces {
@@ -342,6 +364,11 @@ func applyNetRateLimit(v *KotoVM, ifaceID string, rx, tx *fc.RateLimiter, remove
 			if tx != nil {
 				v.ExtraInterfaces[idx].TxRateLimiter = tx
 			}
+		}
+	}
+	if orig != nil {
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 	}
 	patch := fc.NetworkInterfacePatch{IfaceID: ifaceID}

@@ -67,6 +67,15 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "vm %s is already running", v.Name)
 	}
+	// Effective-config + backing-path preflight, before any host
+	// network/process side effect: a record Firecracker would 400
+	// (or whose drive/pmem file is gone) fails here, synchronously.
+	if err := vm.ValidateRecordForBoot(v); err != nil {
+		return err
+	}
+	if err := validateBootPaths(v); err != nil {
+		return err
+	}
 	img, err := image.ResolveImage(v.Image)
 	if err != nil {
 		return err
@@ -187,6 +196,61 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		return errs.Fail(errs.ExitHost, "cannot start supervisor: %v", err)
 	}
 	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// validateBootPaths checks that every host backing path the record
+// names still exists: drive path_on_host files, volume files, host
+// folders (packed at start), pmem files and the initrd. Socket
+// (vhost-user) drives are checked by vm.ValidateVhostDrives. This is
+// deliberately separate from vm.ValidateRecordForBoot (pure shape)
+// so config apply/import can validate on a machine without the files.
+func validateBootPaths(v *vm.KotoVM) error {
+	if v.Initrd != "" && !util.FileExists(v.Initrd) {
+		return errs.Fail(errs.ExitHost, "vm %s: initrd %s does not exist", v.Name, v.Initrd)
+	}
+	for i, m := range v.Mounts {
+		if m.DriveID == "rootfs" && m.IsRoot {
+			continue // root-drive representation, no backing path
+		}
+		where := m.DriveID
+		if where == "" {
+			where = fmt.Sprintf("drive[%d]", i)
+		}
+		switch {
+		case m.Socket != "":
+			// vhost-user socket: ValidateVhostDrives owns it.
+		case m.Volume != "":
+			if _, err := volume.Load(m.Volume); err != nil {
+				return errs.Fail(errs.ExitHost, "vm %s: %s volume %q: %v", v.Name, where, m.Volume, err)
+			}
+			if p := volume.Path(m.Volume); !util.FileExists(p) {
+				return errs.Fail(errs.ExitHost, "vm %s: %s volume %q backing file %s does not exist", v.Name, where, m.Volume, p)
+			}
+		case m.PathOnHost != "":
+			st, err := os.Stat(m.PathOnHost)
+			if err != nil {
+				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s: %v", v.Name, where, m.PathOnHost, err)
+			}
+			if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
+				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s is not a regular file or device", v.Name, where, m.PathOnHost)
+			}
+		case m.HostPath != "":
+			st, err := os.Stat(m.HostPath)
+			if err != nil || !st.IsDir() {
+				return errs.Fail(errs.ExitHost, "vm %s: %s host folder %s does not exist (host mounts are folders, packed into a drive at start)", v.Name, where, m.HostPath)
+			}
+		}
+	}
+	for _, p := range v.Pmem {
+		st, err := os.Stat(p.PathOnHost)
+		if err != nil {
+			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s: %v", v.Name, p.ID, p.PathOnHost, err)
+		}
+		if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
+			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s is not a regular file or device", v.Name, p.ID, p.PathOnHost)
+		}
+	}
 	return nil
 }
 
@@ -342,6 +406,9 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		Interfaces:      guestInterfaces(v),
 	}
 	for i, m := range v.Mounts {
+		if m.DriveID == "rootfs" && m.IsRoot {
+			continue // root-drive representation; bootcfg adds rootfs itself
+		}
 		fsType := m.FSType
 		mi := bootcfg.MountInput{
 			DriveID:     m.DriveID,
@@ -582,6 +649,29 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				<-copyDone
 				console.Close()
 				return verr
+			}
+		}
+		// Effective-config + backing-path preflight (also covers the
+		// snapshot-restore path, which never calls bootFresh): fail
+		// before Firecracker starts, not as an opaque API 400.
+		if verr := vm.ValidateRecordForBoot(v); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		if verr := validateBootPaths(v); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		for _, d := range drives {
+			if d.Path != "" && !util.FileExists(d.Path) {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return errs.Fail(errs.ExitHost, "vm %s: drive %s backing file %s does not exist", v.Name, d.ID, d.Path)
 			}
 		}
 
@@ -1021,6 +1111,11 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 
 // bootFresh configures a new Firecracker v1.19.0 VM and starts it.
 func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootcfg.FCDrive, chrootMap map[string]string) error {
+	// Shared effective validator: nothing is PUT to Firecracker
+	// until the whole record is known-good.
+	if err := vm.ValidateRecordForBoot(v); err != nil {
+		return err
+	}
 	mapPath := func(hostPath string) string {
 		if chrootMap == nil || hostPath == "" {
 			return hostPath
@@ -1062,8 +1157,8 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: mapPath(backendPath)}
 	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
-		VcpuCount:        v.CPUs,
-		MemSizeMiB:       v.MemoryMiB,
+		VcpuCount:        vm.EffectiveCPUs(v),
+		MemSizeMiB:       vm.EffectiveMemoryMiB(v),
 		SMT:              v.SMT,
 		CPUTemplate:      v.CPUTemplate,
 		HugePages:        v.HugePages,

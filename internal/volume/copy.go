@@ -46,6 +46,15 @@ func RestoreFile(name, input string, force bool, h Hooks) error {
 	if err := util.ValidName("volume", name); err != nil {
 		return err
 	}
+	// Replacing an existing volume keeps its identity (ID); a fresh
+	// restore gets a new one from Save.
+	keepID := ""
+	if existing, err := Load(name); err == nil {
+		name = existing.Name
+		keepID = existing.ID
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
 	if _, err := os.Stat(Path(name)); err == nil {
 		if !force {
 			return errs.Fail(errs.ExitFailed, "volume %q already exists (use --force to replace it)", name)
@@ -106,7 +115,7 @@ func RestoreFile(name, input string, force bool, h Hooks) error {
 		_ = os.Remove(tmp)
 		return errs.Fail(errs.ExitFailed, "install restored volume: %v", err)
 	}
-	if err := Save(&Volume{Name: name, Size: info.Size(), Created: util.NowStamp()}); err != nil {
+	if err := Save(&Volume{ID: keepID, Name: name, Size: info.Size(), Created: util.NowStamp()}); err != nil {
 		return errs.Fail(errs.ExitFailed, "save restored volume metadata: %v", err)
 	}
 	state.EmitEvent("volume", name, "restore", input)
@@ -117,8 +126,14 @@ func RestoreFile(name, input string, force bool, h Hooks) error {
 // CP copies files between the host and a volume. One side must be VOLUME:/path.
 // A volume that is attached to a VM cannot be copied: it would be mounted twice.
 func CP(source, destination string, h Hooks) error {
-	srcVol, srcIsVol := parseCopySide(source)
-	dstVol, dstIsVol := parseCopySide(destination)
+	srcVol, srcIsVol, err := parseCopySide(source)
+	if err != nil {
+		return err
+	}
+	dstVol, dstIsVol, err := parseCopySide(destination)
+	if err != nil {
+		return err
+	}
 	if !srcIsVol && !dstIsVol {
 		return errs.Fail(errs.ExitUsage, "at least one path must use VOLUME:/path syntax")
 	}
@@ -194,22 +209,28 @@ type copySide struct {
 	path   string
 }
 
-func parseCopySide(value string) (copySide, bool) {
+func parseCopySide(value string) (copySide, bool, error) {
 	name, path, ok := strings.Cut(value, ":")
 	if !ok || path == "" || !strings.HasPrefix(path, "/") {
-		return copySide{}, false
+		return copySide{}, false, nil
 	}
 	if util.ValidName("volume", name) != nil {
-		return copySide{}, false
+		return copySide{}, false, nil
 	}
-	if _, err := Load(name); err != nil {
-		return copySide{}, false
+	vol, err := Load(name)
+	if err != nil {
+		if errs.IsAmbiguous(err) {
+			return copySide{}, false, err
+		}
+		return copySide{}, false, nil
 	}
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
-		return copySide{}, false
+		return copySide{}, false, nil
 	}
-	return copySide{volume: name, path: clean}, true
+	// Canonical name: cp by ID prefix mounts/attaches-checks the
+	// real volume, not a prefix-named ghost.
+	return copySide{volume: vol.Name, path: clean}, true, nil
 }
 
 // pathInsideVolume maps a guest path onto the mounted volume. Symlinks are refused.

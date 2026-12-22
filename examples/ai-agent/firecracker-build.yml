@@ -5,6 +5,8 @@
 # seccomp advanced via profile. URL path is NOT filtered (host:port only).
 name: ai-agent
 tag: latest
+# Import base once: docker pull gcr.io/distroless/static-debian12:nonroot && docker save gcr.io/distroless/static-debian12:nonroot -o base.tar && koto import base.tar
+# Build app first: CGO_ENABLED=0 go build -o app .
 from: distroless/static
 format: squashfs
 copy:

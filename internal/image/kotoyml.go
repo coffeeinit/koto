@@ -3,6 +3,7 @@ package image
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1009,7 +1010,7 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	if fcCfg.Balloon != nil && fcCfg.Balloon.AmountMiB != nil {
 		s.BalloonTarget = fmt.Sprintf("%dM", *fcCfg.Balloon.AmountMiB)
 	}
-	if fcCfg.MemoryHotplug != nil && fcCfg.MemoryHotplug.TotalSizeMiB > 0 &&
+	if fcCfg.MemoryHotplug != nil && fcCfg.MemoryHotplug.TotalSizeMiB != 0 &&
 		(fcCfg.MemoryHotplug.Enabled == nil || *fcCfg.MemoryHotplug.Enabled) {
 		s.MemHotplugTotal = fmt.Sprintf("%dM", fcCfg.MemoryHotplug.TotalSizeMiB)
 	}
@@ -1034,10 +1035,10 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	// the canonical block wins over vm:/flat shortcuts.
 	if fcCfg.Machine != nil {
 		mc := fcCfg.Machine
-		if mc.VcpuCount > 0 {
+		if mc.VcpuCount != 0 {
 			s.CPUs = mc.VcpuCount
 		}
-		if mc.MemSizeMiB > 0 {
+		if mc.MemSizeMiB != 0 {
 			s.Memory = fmt.Sprintf("%dM", mc.MemSizeMiB)
 		}
 		if mc.SMT != nil {
@@ -1775,10 +1776,10 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 			dst.Machine = &YMLFCMachine{}
 		}
 		m, s := dst.Machine, src.Machine
-		if s.VcpuCount > 0 {
+		if s.VcpuCount != 0 { // negative propagates to validation, not dropped
 			m.VcpuCount = s.VcpuCount
 		}
-		if s.MemSizeMiB > 0 {
+		if s.MemSizeMiB != 0 {
 			m.MemSizeMiB = s.MemSizeMiB
 		}
 		if s.SMT != nil {
@@ -1849,16 +1850,16 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 		if s.Enabled != nil {
 			h.Enabled = s.Enabled
 		}
-		if s.TotalSizeMiB > 0 {
+		if s.TotalSizeMiB != 0 {
 			h.TotalSizeMiB = s.TotalSizeMiB
 		}
-		if s.SlotSizeMiB > 0 {
+		if s.SlotSizeMiB != 0 {
 			h.SlotSizeMiB = s.SlotSizeMiB
 		}
-		if s.BlockSizeMiB > 0 {
+		if s.BlockSizeMiB != 0 {
 			h.BlockSizeMiB = s.BlockSizeMiB
 		}
-		if s.RequestedSizeMiB > 0 {
+		if s.RequestedSizeMiB != 0 {
 			h.RequestedSizeMiB = s.RequestedSizeMiB
 		}
 	}
@@ -1953,7 +1954,7 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 			dst.Vsock = &YMLFCVsock{}
 		}
 		v, s := dst.Vsock, src.Vsock
-		if s.GuestCID > 0 {
+		if s.GuestCID != 0 {
 			v.GuestCID = s.GuestCID
 		}
 		if s.UDSPath != "" {
@@ -1962,7 +1963,7 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 		if s.VsockID != "" {
 			v.VsockID = s.VsockID
 		}
-		if s.DmbSizeMiB > 0 {
+		if s.DmbSizeMiB != 0 {
 			v.DmbSizeMiB = s.DmbSizeMiB
 		}
 		if s.Disabled != nil {
@@ -1999,10 +2000,10 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 		if s.GuestMAC != "" {
 			n.GuestMAC = s.GuestMAC
 		}
-		if s.MTU > 0 {
+		if s.MTU != 0 {
 			n.MTU = s.MTU
 		}
-		if s.DmbSizeMiB > 0 {
+		if s.DmbSizeMiB != 0 {
 			n.DmbSizeMiB = s.DmbSizeMiB
 		}
 		if s.RxRateLimit != nil {
@@ -2266,12 +2267,64 @@ var imageKeys = append([]string{
 	"networking", "build",
 }, legacyNetworkingKeyList...)
 
-func checkRateLimiter(section string, m map[string]any) []string {
-	issues := checkKeys(section, m, rateLimiterKeys...)
-	for _, side := range []string{"bandwidth", "ops"} {
-		issues = append(issues, checkKeys(section+"."+side, yamlx.Map(m[side]), tokenBucketKeys...)...)
+// checkTokenBucket validates one raw token-bucket map: size and
+// refill_time are required and positive, one_time_burst >= 0.
+// Without this, size: -5 / size: 0 / a missing refill_time parsed
+// to a zero bucket and was silently dropped at boot.
+func checkTokenBucket(section string, m map[string]any) []string {
+	if len(m) == 0 {
+		return []string{fmt.Sprintf("%s: token bucket is empty; give size and refill_time or omit the bucket", section)}
+	}
+	var issues []string
+	issues = append(issues, checkKeys(section, m, tokenBucketKeys...)...)
+	size := func(key string, required bool) {
+		raw, ok := m[key]
+		if !ok {
+			if required {
+				issues = append(issues, fmt.Sprintf("%s.%s is required (positive byte count, e.g. 10485760 or 10M)", section, key))
+			}
+			return
+		}
+		s := strings.TrimSpace(yamlx.Str(raw))
+		if s == "0" && !required {
+			return // explicit zero burst
+		}
+		if b, err := util.ParseSize(s); err != nil || b < 1 {
+			issues = append(issues, fmt.Sprintf("%s.%s %q must be a positive byte count (e.g. 10485760 or 10M)", section, key, s))
+		}
+	}
+	size("size", true)
+	size("one_time_burst", false)
+	if raw, ok := m["refill_time"]; !ok {
+		issues = append(issues, fmt.Sprintf("%s.refill_time is required (positive milliseconds, e.g. 1000)", section))
+	} else if n, ok := yamlx.IntOk(raw); !ok || n < 1 {
+		issues = append(issues, fmt.Sprintf("%s.refill_time %q must be a positive number of milliseconds", section, yamlx.Str(raw)))
 	}
 	return issues
+}
+
+func checkRateLimiter(section string, m map[string]any) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	issues := checkKeys(section, m, rateLimiterKeys...)
+	for _, side := range []string{"bandwidth", "ops"} {
+		if _, ok := m[side]; ok {
+			issues = append(issues, checkTokenBucket(section+"."+side, yamlx.Map(m[side]))...)
+		}
+	}
+	return issues
+}
+
+// checkMMDSData requires mmds.data to be a mapping when present:
+// a scalar/list data value was silently dropped by the parser.
+func checkMMDSData(section string, mmds map[string]any) []string {
+	if raw, ok := mmds["data"]; ok {
+		if _, isMap := raw.(map[string]any); !isMap {
+			return []string{fmt.Sprintf("%s.data must be a mapping (JSON object), got %q", section, yamlx.Str(raw))}
+		}
+	}
+	return nil
 }
 
 // checkNetworking validates a networking: block: canonical
@@ -2399,6 +2452,7 @@ func checkServiceNested(section string, sm map[string]any) []string {
 	issues = append(issues, checkKeys(section+".metadata", yamlx.Map(sm["metadata"]), "mmds")...)
 	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
 		issues = append(issues, checkKeys(section+".metadata.mmds", yamlx.Map(md["mmds"]), mmdsKeys...)...)
+		issues = append(issues, checkMMDSData(section+".metadata.mmds", yamlx.Map(md["mmds"]))...)
 	}
 	issues = append(issues, checkKeys(section+".security", yamlx.Map(sm["security"]), securityKeys...)...)
 	if sec := yamlx.Map(sm["security"]); len(sec) > 0 {
@@ -2499,8 +2553,13 @@ func checkFirecracker(section string, fm map[string]any) []string {
 	ser := yamlx.Map(fm["serial"])
 	issues = append(issues, checkKeys(section+".serial", ser, "serial_out_path", "rate_limiter")...)
 	if srl := yamlx.Map(ser["rate_limiter"]); hasAnyKey(srl, "size", "refill_time", "one_time_burst") {
-		issues = append(issues, checkKeys(section+".serial.rate_limiter", srl, tokenBucketKeys...)...)
+		issues = append(issues, checkTokenBucket(section+".serial.rate_limiter", srl)...)
 	} else {
+		// Serial rate_limiter is a single TokenBucket on the wire;
+		// an ops bucket would be silently dropped at boot.
+		if _, hasOps := srl["ops"]; hasOps {
+			issues = append(issues, fmt.Sprintf("%s.serial.rate_limiter.ops is not supported: serial rate_limiter is a single token bucket (use size/refill_time/one_time_burst, or bandwidth:)", section))
+		}
 		issues = append(issues, checkRateLimiter(section+".serial.rate_limiter", srl)...)
 	}
 	issues = append(issues, checkKeys(section+".logger", yamlx.Map(fm["logger"]),
@@ -2508,6 +2567,7 @@ func checkFirecracker(section string, fm map[string]any) []string {
 	issues = append(issues, checkKeys(section+".metrics", yamlx.Map(fm["metrics"]),
 		"metrics_path", "emit_id", "properties")...)
 	issues = append(issues, checkKeys(label("mmds"), yamlx.Map(fm["mmds"]), mmdsKeys...)...)
+	issues = append(issues, checkMMDSData(label("mmds"), yamlx.Map(fm["mmds"]))...)
 	issues = append(issues, checkKeys(section+".vsock", yamlx.Map(fm["vsock"]),
 		"guest_cid", "uds_path", "vsock_id", "dmb_size_mib", "disabled")...)
 	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(fm["enclave"]), enclaveKeys...)...)
@@ -2795,26 +2855,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 			issues = append(issues, fmt.Sprintf("service %s: cpus %d must be 1..64", s.Name, s.CPUs))
 		}
 		issues = append(issues, validateJailer("service "+s.Name, s.Jailer)...)
-		for _, d := range s.Drives {
-			if d.NumQueues < 0 {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: num_queues %d must be >= 1", s.Name, d.ID, d.NumQueues))
-			}
-			if d.NumQueues > 0 && s.CPUs > 0 && d.NumQueues > s.CPUs {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", s.Name, d.ID, d.NumQueues, s.CPUs))
-			}
-			if d.IOEngine != "" && !fc.InEnum(fc.DriveIOEngines, d.IOEngine) {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid io_engine %q (Sync|Async)", s.Name, d.ID, d.IOEngine))
-			}
-			if d.CacheType != "" && !fc.InEnum(fc.DriveCacheTypes, d.CacheType) {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid cache_type %q (Unsafe|Writeback)", s.Name, d.ID, d.CacheType))
-			}
-			if d.ImageFormat != "" && !fc.InEnum(fc.DriveImageFormats, d.ImageFormat) {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid image_format %q (Raw|Vmdk)", s.Name, d.ID, d.ImageFormat))
-			}
-			if !validDmbSizeMiB(d.DmbSizeMiB) {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: dmb_size_mib %d must be 0 or an even number 2..256", s.Name, d.ID, d.DmbSizeMiB))
-			}
-		}
+		issues = append(issues, validateYMLDevices("service "+s.Name, s)...)
 	}
 	if y.DefaultRun.NetworkingErr != "" && len(y.Services) == 0 && len(y.Images) == 0 {
 		issues = append(issues, y.DefaultRun.NetworkingErr)
@@ -2841,21 +2882,131 @@ func ValidateKotoYML(y *KotoYML) []string {
 		issues = append(issues, fmt.Sprintf("cpus %d must be 1..64", y.DefaultRun.CPUs))
 	}
 	issues = append(issues, validateJailer("top-level", y.DefaultRun.Jailer)...)
-	for _, d := range y.DefaultRun.Drives {
-		if d.NumQueues > 0 && y.DefaultRun.CPUs > 0 && d.NumQueues > y.DefaultRun.CPUs {
-			issues = append(issues, fmt.Sprintf("drive %s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", d.ID, d.NumQueues, y.DefaultRun.CPUs))
+	issues = append(issues, validateYMLDevices("top-level", y.DefaultRun)...)
+	return issues
+}
+
+// validateYMLDevices checks drives/pmem/passthrough of one service
+// (or the top-level defaults) with the same rules the record
+// validator applies at boot, so a bad device fails at YAML load
+// naming the service instead of at InstanceStart.
+func validateYMLDevices(where string, s YMLService) []string {
+	var issues []string
+	driveIDs := map[string]bool{}
+	for i, d := range s.Drives {
+		sec := fmt.Sprintf("%s drive %s", where, d.ID)
+		if d.ID == "" {
+			sec = fmt.Sprintf("%s drives[%d]", where, i)
+		} else if !fc.ValidID(d.ID) {
+			issues = append(issues, fmt.Sprintf("%s: drive_id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, d.ID, fc.SanitizeID(d.ID)))
+		}
+		if d.ID == "rootfs" || d.ID == "config" || d.ID == "overlay" {
+			issues = append(issues, fmt.Sprintf("%s: drive_id %q is reserved for koto's own %s drive; pick another id", sec, d.ID, d.ID))
+		}
+		effID := d.ID
+		if effID == "" {
+			effID = d.Volume
+		}
+		if effID != "" {
+			if driveIDs[fc.SanitizeID(effID)] {
+				issues = append(issues, fmt.Sprintf("%s: drive_id %q is duplicated after sanitizing to a Firecracker id", sec, effID))
+			}
+			driveIDs[fc.SanitizeID(effID)] = true
+		}
+		if d.IsRoot {
+			issues = append(issues, fmt.Sprintf("%s: is_root_device would be a second root device (koto's rootfs drive is always the root); remove is_root_device", sec))
+		}
+		sources := 0
+		for _, src := range []string{d.Volume, d.Path, d.Socket} {
+			if src != "" {
+				sources++
+			}
+		}
+		if sources != 1 {
+			issues = append(issues, fmt.Sprintf("%s: exactly one drive source is required (volume, path_on_host or socket), got %d", sec, sources))
+		}
+		if d.NumQueues < 0 {
+			issues = append(issues, fmt.Sprintf("%s: num_queues %d must be >= 1", sec, d.NumQueues))
+		}
+		if d.NumQueues > 0 && s.CPUs > 0 && d.NumQueues > s.CPUs {
+			issues = append(issues, fmt.Sprintf("%s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", sec, d.NumQueues, s.CPUs))
+		}
+		if d.BlkSize != 0 && (d.BlkSize < 512 || d.BlkSize > 4096 || d.BlkSize&(d.BlkSize-1) != 0) {
+			issues = append(issues, fmt.Sprintf("%s: blk_size %d must be a power of two in 512..4096 (or 0 for the 512 default)", sec, d.BlkSize))
+		}
+		if d.Discard {
+			if d.Socket != "" {
+				issues = append(issues, fmt.Sprintf("%s: discard is not supported on a vhost-user (socket) drive", sec))
+			}
+			if d.ReadOnly {
+				issues = append(issues, fmt.Sprintf("%s: discard requires a writable drive (it is read-only)", sec))
+			}
+			if d.IOEngine == "Async" {
+				issues = append(issues, fmt.Sprintf("%s: discard requires the Sync io_engine", sec))
+			}
 		}
 		if d.IOEngine != "" && !fc.InEnum(fc.DriveIOEngines, d.IOEngine) {
-			issues = append(issues, fmt.Sprintf("drive %s: invalid io_engine %q (Sync|Async)", d.ID, d.IOEngine))
+			issues = append(issues, fmt.Sprintf("%s: invalid io_engine %q (Sync|Async)", sec, d.IOEngine))
 		}
 		if d.CacheType != "" && !fc.InEnum(fc.DriveCacheTypes, d.CacheType) {
-			issues = append(issues, fmt.Sprintf("drive %s: invalid cache_type %q (Unsafe|Writeback)", d.ID, d.CacheType))
+			issues = append(issues, fmt.Sprintf("%s: invalid cache_type %q (Unsafe|Writeback)", sec, d.CacheType))
 		}
 		if d.ImageFormat != "" && !fc.InEnum(fc.DriveImageFormats, d.ImageFormat) {
-			issues = append(issues, fmt.Sprintf("drive %s: invalid image_format %q (Raw|Vmdk)", d.ID, d.ImageFormat))
+			issues = append(issues, fmt.Sprintf("%s: invalid image_format %q (Raw|Vmdk)", sec, d.ImageFormat))
+		}
+		if d.ImageFormat == "Vmdk" && (!d.ReadOnly || d.IOEngine == "Async") {
+			issues = append(issues, fmt.Sprintf("%s: image_format Vmdk must be read-only with the Sync io_engine", sec))
 		}
 		if !validDmbSizeMiB(d.DmbSizeMiB) {
-			issues = append(issues, fmt.Sprintf("drive %s: dmb_size_mib %d must be 0 or an even number 2..256", d.ID, d.DmbSizeMiB))
+			issues = append(issues, fmt.Sprintf("%s: dmb_size_mib %d must be 0 or an even number 2..256", sec, d.DmbSizeMiB))
+		}
+		if err := fc.ValidateRateLimiter(sec+" rate_limiter", d.RateLimiter); err != nil {
+			issues = append(issues, err.Error())
+		}
+	}
+	pmemIDs := map[string]bool{}
+	for i, pm := range s.Pmem {
+		sec := fmt.Sprintf("%s pmem %s", where, pm.ID)
+		if pm.ID == "" {
+			issues = append(issues, fmt.Sprintf("%s pmem[%d]: id is required", where, i))
+			continue
+		}
+		if !fc.ValidID(pm.ID) {
+			issues = append(issues, fmt.Sprintf("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, pm.ID, fc.SanitizeID(pm.ID)))
+		}
+		if pmemIDs[fc.SanitizeID(pm.ID)] {
+			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pm.ID))
+		}
+		pmemIDs[fc.SanitizeID(pm.ID)] = true
+		if pm.RootDev {
+			issues = append(issues, fmt.Sprintf("%s: root_device would be a second root device (koto's rootfs drive is always the root); remove root_device", sec))
+		}
+		if pm.Path == "" {
+			issues = append(issues, fmt.Sprintf("%s: path_on_host is required", sec))
+		}
+		if err := fc.ValidateRateLimiter(sec+" rate_limiter", pm.RateLimiter); err != nil {
+			issues = append(issues, err.Error())
+		}
+	}
+	ptIDs := map[string]bool{}
+	for i, pt := range s.Passthrough {
+		sec := fmt.Sprintf("%s device-passthrough %s", where, pt.ID)
+		if pt.ID == "" {
+			issues = append(issues, fmt.Sprintf("%s device-passthrough[%d]: id is required", where, i))
+			continue
+		}
+		if !fc.ValidID(pt.ID) {
+			issues = append(issues, fmt.Sprintf("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, pt.ID, fc.SanitizeID(pt.ID)))
+		}
+		if ptIDs[fc.SanitizeID(pt.ID)] {
+			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pt.ID))
+		}
+		ptIDs[fc.SanitizeID(pt.ID)] = true
+		if pt.PCIAddress == "" {
+			issues = append(issues, fmt.Sprintf("%s: sbdf is required (PCI address like 0000:01:00.0)", sec))
+		}
+		if pt.MSIVectors < 0 || pt.BarSizeMiB < 0 {
+			issues = append(issues, fmt.Sprintf("%s: msi_vectors/bar_size_mib must be >= 0", sec))
 		}
 	}
 	return issues
@@ -2905,9 +3056,20 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		return nil
 	}
 	var issues []string
+	memMiB := 0
 	if f.Machine != nil {
+		memMiB = f.Machine.MemSizeMiB
 		if f.Machine.VcpuCount < 0 || f.Machine.VcpuCount > 64 {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.vcpu_count %d must be 1..64", where, f.Machine.VcpuCount))
+		}
+		if f.Machine.MemSizeMiB != 0 && (f.Machine.MemSizeMiB < 16 || f.Machine.MemSizeMiB > util.MaxMemoryMiB) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_size_mib %d must be 16..%d", where, f.Machine.MemSizeMiB, util.MaxMemoryMiB))
+		}
+		if f.Machine.SMT != nil && *f.Machine.SMT && f.Machine.VcpuCount > 1 && f.Machine.VcpuCount%2 != 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.smt requires vcpu_count 1 or even, got %d", where, f.Machine.VcpuCount))
+		}
+		if f.Machine.HugePages == "2M" && memMiB > 0 && memMiB%2 != 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages 2M requires even mem_size_mib, got %d", where, memMiB))
 		}
 		if f.Machine.HugePages != "" && !fc.IsValidHugePages(f.Machine.HugePages) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages %q must be None|Transparent|2M", where, f.Machine.HugePages))
@@ -2916,15 +3078,77 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_backend.backend_type %q must be SharedMemfd (File/Uffd are snapshot-load only)", where, f.Machine.MemBackendType))
 		}
 	}
-	if f.Balloon != nil && f.Balloon.AmountMiB != nil && *f.Balloon.AmountMiB < 0 {
-		issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d must be >= 0", where, *f.Balloon.AmountMiB))
+	if f.Balloon != nil {
+		if f.Balloon.AmountMiB != nil && *f.Balloon.AmountMiB < 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d must be >= 0", where, *f.Balloon.AmountMiB))
+		}
+		if f.Balloon.AmountMiB != nil && memMiB > 0 && *f.Balloon.AmountMiB > memMiB {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d exceeds mem_size_mib %d", where, *f.Balloon.AmountMiB, memMiB))
+		}
+		if f.Balloon.StatsPollingIntervalS != nil &&
+			(*f.Balloon.StatsPollingIntervalS < 0 || *f.Balloon.StatsPollingIntervalS > 65535) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.stats_polling_interval_s %d must be 0..65535", where, *f.Balloon.StatsPollingIntervalS))
+		}
 	}
-	if f.MMDS != nil && f.MMDS.Version != "" && !fc.InEnum(fc.MmdsVersions, f.MMDS.Version) {
-		issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.version %q must be V1|V2", where, f.MMDS.Version))
+	if h := f.MemoryHotplug; h != nil && (h.TotalSizeMiB != 0 || h.SlotSizeMiB != 0 || h.BlockSizeMiB != 0 || h.RequestedSizeMiB != 0 || (h.Enabled != nil && *h.Enabled)) {
+		// Same bounds as vm.ValidateRecordForBoot; zero slot/block
+		// mean the Firecracker defaults (128 / 2).
+		slot, block := h.SlotSizeMiB, h.BlockSizeMiB
+		if slot == 0 {
+			slot = 128
+		}
+		if block == 0 {
+			block = 2
+		}
+		switch {
+		case h.TotalSizeMiB <= 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.total_size_mib %d must be > 0", where, h.TotalSizeMiB))
+		case h.SlotSizeMiB < 0 || (h.SlotSizeMiB != 0 && h.SlotSizeMiB < 128):
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be >= 128 (or 0 for the 128 default)", where, h.SlotSizeMiB))
+		case h.BlockSizeMiB < 0 || h.BlockSizeMiB == 1:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.block_size_mib %d must be >= 2 (or 0 for the 2 default)", where, h.BlockSizeMiB))
+		case slot%block != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be a multiple of block_size_mib %d", where, slot, block))
+		case h.TotalSizeMiB%slot != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.total_size_mib %d must be a multiple of slot_size_mib %d", where, h.TotalSizeMiB, slot))
+		case h.RequestedSizeMiB < 0 || h.RequestedSizeMiB > h.TotalSizeMiB:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.requested_size_mib %d must be 0..total_size_mib (%d)", where, h.RequestedSizeMiB, h.TotalSizeMiB))
+		case h.RequestedSizeMiB%block != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.requested_size_mib %d must be a multiple of block_size_mib %d", where, h.RequestedSizeMiB, block))
+		}
+	}
+	if f.MMDS != nil {
+		if f.MMDS.Version != "" && !fc.InEnum(fc.MmdsVersions, f.MMDS.Version) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.version %q must be V1|V2", where, f.MMDS.Version))
+		}
+		if f.MMDS.IPv4Address != "" {
+			ip4 := net.ParseIP(f.MMDS.IPv4Address).To4()
+			if ip4 == nil || ip4[0] != 169 || ip4[1] != 254 ||
+				(ip4[2] == 0 && ip4[3] == 0) || (ip4[2] == 255 && ip4[3] == 255) {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.ipv4_address %q must be a link-local 169.254.0.0/16 address (default 169.254.169.254)", where, f.MMDS.IPv4Address))
+			}
+		}
+		declared := map[string]bool{"eth0": true}
+		for _, ni := range f.NetworkInterfaces {
+			declared[ni.IfaceID] = true
+		}
+		seenRef := map[string]bool{}
+		for _, id := range f.MMDS.NetworkInterfaces {
+			if seenRef[id] {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces lists %q twice", where, id))
+			}
+			seenRef[id] = true
+			if !declared[id] {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces %q is not a declared interface (eth0 or a firecracker.network-interfaces[] iface_id)", where, id))
+			}
+		}
 	}
 	if f.Vsock != nil {
-		if f.Vsock.GuestCID != 0 && f.Vsock.GuestCID < 3 {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be >= 3", where, f.Vsock.GuestCID))
+		if f.Vsock.GuestCID != 0 && (f.Vsock.GuestCID < 3 || int64(f.Vsock.GuestCID) > 4294967295) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be 3..4294967295", where, f.Vsock.GuestCID))
+		}
+		if f.Vsock.VsockID != "" && !fc.ValidID(f.Vsock.VsockID) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.vsock_id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, f.Vsock.VsockID, fc.SanitizeID(f.Vsock.VsockID)))
 		}
 		if !validDmbSizeMiB(f.Vsock.DmbSizeMiB) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.dmb_size_mib %d must be 0 or an even number 2..256", where, f.Vsock.DmbSizeMiB))
@@ -2942,6 +3166,11 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		}
 		if ni.GuestMAC != "" && !validMAC(ni.GuestMAC) {
 			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is not a MAC address", where, sec, ni.GuestMAC))
+		} else if ni.GuestMAC != "" && !unicastMAC(ni.GuestMAC) {
+			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is a multicast/broadcast/zero MAC; guest_mac must be unicast", where, sec, ni.GuestMAC))
+		}
+		if ni.IfaceID != "" && !fc.ValidID(ni.IfaceID) {
+			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, sec, ni.IfaceID, fc.SanitizeID(ni.IfaceID)))
 		}
 		if ni.HostDevName != "" && !validHostDevName(ni.HostDevName) {
 			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name %q must be a host interface name (1..15 chars, no / or whitespace)", where, sec, ni.HostDevName))
@@ -2962,10 +3191,10 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 			issues = append(issues, fmt.Sprintf("%s: %s.iface_id is required (swagger NetworkInterface.iface_id)", where, sec))
 			continue
 		}
-		if seenIface[ni.IfaceID] {
+		if seenIface[fc.SanitizeID(ni.IfaceID)] {
 			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q is duplicated", where, sec, ni.IfaceID))
 		}
-		seenIface[ni.IfaceID] = true
+		seenIface[fc.SanitizeID(ni.IfaceID)] = true
 		if ni.IfaceID != "eth0" && ni.HostDevName == "" {
 			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name is required for extra interface %q (koto owns only the eth0 TAP; extra interfaces attach to a user-managed host TAP)", where, sec, ni.IfaceID))
 		}
@@ -3049,6 +3278,16 @@ func validateCpuConfigRegisters(where string, cfg *fc.CpuConfig) []string {
 		}
 	}
 	return issues
+}
+
+// unicastMAC reports whether a valid colon-hex MAC is unicast
+// (multicast bit clear) and non-zero.
+func unicastMAC(s string) bool {
+	if strings.EqualFold(s, "00:00:00:00:00:00") {
+		return false
+	}
+	n, err := strconv.ParseUint(s[:2], 16, 8)
+	return err == nil && n&1 == 0
 }
 
 func validMAC(s string) bool {

@@ -231,8 +231,8 @@ func ResizeCmd(rest []string) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before resizing it", v.Name)
 	}
-	if cpus > 0 {
-		if cpus > 64 {
+	if fs.Seen("cpus") {
+		if cpus < 1 || cpus > 64 {
 			return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
 		}
 		v.CPUs = cpus
@@ -243,8 +243,11 @@ func ResizeCmd(rest []string) error {
 			return err
 		}
 	}
-	if cpus == 0 && memory == "" {
+	if !fs.Seen("cpus") && memory == "" {
 		return errs.Fail(errs.ExitUsage, "at least one of --cpus or --memory is required")
+	}
+	if err := ValidateRecordForBoot(v); err != nil {
+		return err
 	}
 	if err := saveOrFail(v); err != nil {
 		return err
@@ -408,6 +411,15 @@ func MachineConfigCmd(rest []string) error {
 				return err
 			}
 		}
+		if fs.Seen("vcpus") && cpus < 1 {
+			return errs.Fail(errs.ExitUsage, "invalid --vcpus %d (1..64)", cpus)
+		}
+		if fs.Seen("mem-size-mib") && memMiB < 1 {
+			return errs.Fail(errs.ExitUsage, "invalid --mem-size-mib %d (minimum 16)", memMiB)
+		}
+		if fs.Seen("pcie-hotplug-ports") && pciePorts < 0 {
+			return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pciePorts)
+		}
 		if cpuTemplate != "" && !fc.IsValidCPUTemplate(cpuTemplate) {
 			return errs.Fail(errs.ExitUsage, "invalid --cpu-template %q (valid: %s)", cpuTemplate, strings.Join(fc.ValidCPUTemplates, ", "))
 		}
@@ -469,8 +481,8 @@ func MachineConfigCmd(rest []string) error {
 			v.MemBackendType, v.MemBackendPath = memBackendType, memBackendPath
 			patch.MemBackend = &fc.MemBackend{BackendType: memBackendType, BackendPath: memBackendPath}
 		}
-		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
-			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			if clearMemBackend {
@@ -550,26 +562,17 @@ func MachineConfigCmd(rest []string) error {
 		} else if clearMemBackend {
 			v.MemBackendType, v.MemBackendPath = "", ""
 		}
-		if v.CPUs < 1 || v.CPUs > 64 {
-			return errs.Fail(errs.ExitUsage, "invalid vcpu_count %d (1..64)", v.CPUs)
+		// Explicit zero/negative in the patch file is a value, not
+		// "unset": reject it here, since the effective validator
+		// treats a stored 0 as the create default.
+		if body.VcpuCount != nil && *body.VcpuCount < 1 {
+			return errs.Fail(errs.ExitUsage, "invalid vcpu_count %d (1..64)", *body.VcpuCount)
 		}
-		if v.SMT && v.CPUs != 1 && v.CPUs%2 != 0 {
-			return errs.Fail(errs.ExitUsage, "smt requires vcpu_count 1 or even")
+		if body.MemSizeMiB != nil && *body.MemSizeMiB < 16 {
+			return errs.Fail(errs.ExitUsage, "invalid mem_size_mib %d (min 16)", *body.MemSizeMiB)
 		}
-		if v.MemoryMiB < 16 {
-			return errs.Fail(errs.ExitUsage, "invalid mem_size_mib %d (min 16)", v.MemoryMiB)
-		}
-		if v.CPUTemplate != "" && !fc.IsValidCPUTemplate(v.CPUTemplate) {
-			return errs.Fail(errs.ExitUsage, "invalid cpu_template %q", v.CPUTemplate)
-		}
-		if v.HugePages != "" && !fc.IsValidHugePages(v.HugePages) {
-			return errs.Fail(errs.ExitUsage, "invalid huge_pages %q", v.HugePages)
-		}
-		if v.HugePages == "2M" && v.MemoryMiB%2 != 0 {
-			return errs.Fail(errs.ExitUsage, "huge_pages 2M requires even mem_size_mib")
-		}
-		if v.PCIeHotplugPorts < 0 || v.PCIeHotplugPorts > 31 {
-			return errs.Fail(errs.ExitUsage, "invalid pcie_hotplug_ports %d (0..31)", v.PCIeHotplugPorts)
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			if clearMemBackend {
@@ -815,6 +818,9 @@ func BalloonCmd(rest []string) error {
 			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 		}
 		v.Balloon.TargetMiB = target
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PatchBalloon(fc.BalloonUpdate{AmountMiB: target})
 		}); err != nil {
@@ -864,6 +870,9 @@ func BalloonCmd(rest []string) error {
 		if fs.Seen("free-page-hinting") {
 			v.Balloon.FreePageHinting = hinting
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			// Live: PUT the full balloon config so every field
 			// (amount, deflate, stats interval, reporting, hinting)
@@ -894,6 +903,9 @@ func BalloonCmd(rest []string) error {
 				v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 			}
 			v.Balloon.StatsPollingIntervalS = interval
+			if err := ValidateRecordForBoot(v); err != nil {
+				return err
+			}
 			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return client.PatchBalloonStats(fc.BalloonStatsUpdate{StatsPollingIntervalS: interval})
 			}); err != nil {
@@ -1040,6 +1052,9 @@ func EntropyCmd(rest []string) error {
 			return err
 		}
 		v.Entropy = &EntropyConfig{Enabled: true, RateLimiter: rl}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutEntropy(fc.EntropyDevice{RateLimiter: rl})
 		}); err != nil {
@@ -1154,6 +1169,9 @@ func SerialCmd(rest []string) error {
 			return err
 		}
 		v.Serial = &serial
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutSerial(fc.SerialConfig{SerialOutPath: serial.OutPath, RateLimiter: bucket})
 		}); err != nil {
@@ -1236,8 +1254,8 @@ func HotplugCmd(rest []string) error {
 		if v.MemoryHotplug.TotalSizeMiB <= 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemorySet6Cbc)
 		}
-		if v.MemoryHotplug.RequestedSizeMiB > v.MemoryHotplug.TotalSizeMiB {
-			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", v.MemoryHotplug.RequestedSizeMiB, v.MemoryHotplug.TotalSizeMiB)
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		h := *v.MemoryHotplug
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
@@ -1277,6 +1295,9 @@ func HotplugCmd(rest []string) error {
 			return err
 		}
 		v.MemoryHotplug.RequestedSizeMiB = requested
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PatchHotplugMemory(fc.HotplugMemoryUpdate{RequestedSizeMiB: requested})
 		}); err != nil {
@@ -1464,6 +1485,9 @@ func PmemCmd(rest []string) error {
 			return err
 		}
 		v.Pmem = append(v.Pmem, p)
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutPmem(fc.Pmem{ID: id, PathOnHost: pathOnHost, ReadOnly: ro, RootDevice: rootDev})
 		}); err != nil {
@@ -1578,6 +1602,9 @@ func DevicePassthroughCmd(rest []string) error {
 			return err
 		}
 		v.Passthrough = append(v.Passthrough, dev)
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return client.PutDevicePassthrough(fc.DevicePassthrough{ID: id, SBDF: pciAddr})
 		}); err != nil {
@@ -1795,6 +1822,9 @@ func MMDSCmd(rest []string) error {
 			} else if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 				v.MMDS.Interfaces = []string{"eth0"}
 			}
+			if err := ValidateRecordForBoot(v); err != nil {
+				return err
+			}
 			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 					Version:           v.MMDS.Version,
@@ -1839,6 +1869,9 @@ func MMDSCmd(rest []string) error {
 		if len(ifaces) == 0 && v.Network != "none" {
 			ifaces = []string{"eth0"}
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutMMDSConfig(fc.MmdsConfig{
 				Version:           v.MMDS.Version,
@@ -1878,6 +1911,9 @@ func MMDSCmd(rest []string) error {
 		}
 		if len(v.MMDS.Interfaces) == 0 && v.Network != "none" {
 			v.MMDS.Interfaces = []string{"eth0"}
+		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		// Live only when running (not paused), as before.
 		if err := recordBeforeAPI(v, orig, v.State == "running", func() error {
@@ -1940,6 +1976,9 @@ func MMDSCmd(rest []string) error {
 		var payload any
 		if err := json.Unmarshal(data, &payload); err != nil {
 			return errs.Fail(errs.ExitUsage, "invalid mmds json: %v", err)
+		}
+		if _, isObj := payload.(map[string]any); !isObj {
+			return errs.Fail(errs.ExitUsage, "invalid mmds json: data must be a JSON object")
 		}
 		if verb == "patch" {
 			return client.PatchMMDS(payload)
@@ -2119,6 +2158,17 @@ func ConfigCmd(rest []string) error {
 		if next.Network == "" {
 			next.Network = v.Network
 		}
+		// Unset sizing in the file keeps the stored sizing instead
+		// of wiping it to the create defaults at next boot.
+		if next.CPUs == 0 {
+			next.CPUs = v.CPUs
+		}
+		if next.MemoryMiB == 0 {
+			next.MemoryMiB = v.MemoryMiB
+		}
+		if err := ValidateRecordForBoot(next); err != nil {
+			return err
+		}
 		if err := Save(next); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
@@ -2152,10 +2202,10 @@ func NetworkInterfaceCmd(rest []string) error {
 		if rest[3] != "eth0" {
 			return errs.Fail(errs.ExitUsage, "mac set only supports eth0 (got %q); extra interfaces set MAC at add time", rest[3])
 		}
-		if _, err := net.ParseMAC(rest[4]); err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid MAC %q", rest[4])
-		}
 		v.MAC = rest[4]
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -2279,6 +2329,9 @@ func NetworkInterfaceCmd(rest []string) error {
 				RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
 			}
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
 		}); err != nil {
@@ -2343,6 +2396,9 @@ func NetworkInterfaceCmd(rest []string) error {
 				MTU: v.Eth0MTU, DmbSizeMiB: v.Eth0DmbSizeMiB,
 				RxRateLimiter: v.RxRateLimiter, TxRateLimiter: v.TxRateLimiter,
 			}
+			if err := ValidateRecordForBoot(v); err != nil {
+				return err
+			}
 			if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 				return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(put)
 			}); err != nil {
@@ -2363,6 +2419,9 @@ func NetworkInterfaceCmd(rest []string) error {
 			ID: id, HostDev: hostDev, MAC: mac, MTU: mtu, DmbSizeMiB: dmb,
 			RxRateLimiter: rx, TxRateLimiter: tx,
 		})
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutNetworkInterface(fc.NetworkInterface{
 				IfaceID: id, HostDevName: hostDev, GuestMAC: mac, MTU: mtu, DmbSizeMiB: dmb,
@@ -2407,6 +2466,9 @@ func NetworkInterfaceCmd(rest []string) error {
 	case "mac":
 		if len(rest) == 4 && rest[2] == "set" {
 			v.MAC = rest[3]
+			if err := ValidateRecordForBoot(v); err != nil {
+				return err
+			}
 			if err := saveOrFail(v); err != nil {
 				return err
 			}
@@ -2527,10 +2589,10 @@ func VsockCmd(rest []string, c Cmds) error {
 			v.VsockCID = cid
 		}
 		if fs.Seen("dmb-size-mib,dmb-size") {
-			if dmb < 0 {
-				return errs.Fail(errs.ExitUsage, "invalid --dmb-size-mib %d", dmb)
-			}
 			v.VsockDmbMiB = dmb
+		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		if err := saveOrFail(v); err != nil {
 			return err
@@ -2632,6 +2694,12 @@ func decodeVMConfig(data []byte) (*KotoVM, error) {
 	}
 	if next.Restart != "" && next.Restart != "no" && next.Restart != "on-failure" && next.Restart != "always" {
 		return nil, errs.Fail(errs.ExitUsage, "invalid Restart %q", next.Restart)
+	}
+	// Shared effective validator over the imported record (unset
+	// sizing reads as the create defaults here; config apply
+	// re-validates after merging with the stored record).
+	if err := ValidateRecordForBoot(&next); err != nil {
+		return nil, err
 	}
 	return &next, nil
 }

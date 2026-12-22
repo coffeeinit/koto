@@ -10,7 +10,7 @@ symlinks:
   /init: /sbin/tini
 run:
   - "python3 --version"
-workdir: /workspace
+workdir: /tmp
 cmd: ["python3", "-m", "http.server", "8080"]
 
 # Optional runtime defaults applied automatically by `koto run -f firecracker.yml`
@@ -19,3 +19,4 @@ networking:
     mode: allowlist
     allow_out:
       - "1.1.1.1/32:443/tcp"
+    allow_in: ["127.0.0.1/32:8080/tcp"]

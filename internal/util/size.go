@@ -8,6 +8,12 @@ import (
 	"github.com/coffeeinit/koto/internal/errs"
 )
 
+// MaxMemoryMiB is koto's guest-memory cap (1 TiB). Firecracker
+// itself takes mem_size_mib as a host-sized integer, so without a
+// cap a typo like 999999999 sails through every layer and only
+// fails as an opaque allocation error at boot.
+const MaxMemoryMiB = 1 << 20
+
 var sizeRe = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$`)
 
 // ParseSize accepts 1g, 1GiB, 512m, 256MiB, 1024 (bytes), 1.5g.
@@ -32,6 +38,9 @@ func ParseSize(s string) (int64, error) {
 	if !ok {
 		return 0, errs.Fail(errs.ExitUsage, "invalid size unit %q", m[2])
 	}
+	if n*f > float64(1<<62) {
+		return 0, errs.Fail(errs.ExitUsage, "invalid size %q (too large)", s)
+	}
 	return int64(n * f), nil
 }
 
@@ -42,6 +51,9 @@ func ParseMemory(s string) (int, error) {
 		if n <= 0 {
 			return 0, errs.Fail(errs.ExitUsage, "invalid memory %q", s)
 		}
+		if n > MaxMemoryMiB {
+			return 0, errs.Fail(errs.ExitUsage, "memory %q is too large (maximum %dMiB)", s, MaxMemoryMiB)
+		}
 		return n, nil
 	}
 	b, err := ParseSize(s)
@@ -51,6 +63,9 @@ func ParseMemory(s string) (int, error) {
 	mib := b >> 20
 	if mib < 16 {
 		return 0, errs.Fail(errs.ExitUsage, "memory %q is too small (minimum 16MiB)", s)
+	}
+	if mib > MaxMemoryMiB {
+		return 0, errs.Fail(errs.ExitUsage, "memory %q is too large (maximum %dMiB)", s, MaxMemoryMiB)
 	}
 	return int(mib), nil
 }

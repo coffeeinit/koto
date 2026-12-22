@@ -69,6 +69,7 @@ services:
       firewall:
         mode: allowlist
         allow_out: ["172.30.0.10/32:5432/tcp", "172.30.0.11/32:6379/tcp"]
+        allow_in: ["172.30.0.1/32:8080/tcp"]
     ports: ["127.0.0.1:8080:8080"]
     labels:
       role: app

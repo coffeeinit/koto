@@ -26,3 +26,23 @@ func TestExitCodesAndHelpers(t *testing.T) {
 		t.Fatalf("expected ExitOK for nil")
 	}
 }
+
+func TestNotFoundPerKindHintAndAmbiguous(t *testing.T) {
+	for kind, want := range map[string]string{
+		"vm": "koto ps -a", "volume": "koto volume ls", "network": "koto network ls",
+		"kernel": "koto kernel ls", "snapshot": "koto snapshot ls", "image": "koto images",
+	} {
+		err := NotFound(kind, "nope")
+		if CodeOf(err) != ExitNotFound || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s hint: %v", kind, err)
+		}
+	}
+	amb := Ambiguous("vm", "abcd", []string{"a (abcd11111111)", "b (abcd22222222)"})
+	if !IsAmbiguous(amb) || CodeOf(amb) != ExitFailed ||
+		!strings.Contains(amb.Error(), "ambiguous") || !strings.Contains(amb.Error(), "a (") {
+		t.Fatalf("ambiguous: %v code=%d", amb, CodeOf(amb))
+	}
+	if IsAmbiguous(NotFound("vm", "x")) {
+		t.Fatal("NotFound must not read as ambiguous")
+	}
+}

@@ -75,6 +75,13 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	if err := preflightPaths(y, file); err != nil {
 		return err
 	}
+	warnings, err := preflightConflicts(y, file)
+	for _, w := range warnings {
+		util.Outf("warning: %s", w)
+	}
+	if err != nil {
+		return err
+	}
 	if y.Koto == 0 && len(y.Services) == 0 && y.SourceImage == "" && len(y.Images) == 0 {
 		// Split example: firecracker.yml (run) + sibling
 		// firecracker-build.yml (build). Build first if the image
@@ -350,6 +357,17 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 				util.Outf("vm/%s  running", vmName)
 				return nil
 			}
+			// restart: "no" + exited 0 is a completed one-shot job
+			// (migrate/report): re-apply must not rerun it. A
+			// nonzero exit still reruns so failures can be retried.
+			policy := s.Restart
+			if policy == "" {
+				policy = existing.Restart
+			}
+			if policy == "no" && existing.State == "exited" && existing.ExitCode != nil && *existing.ExitCode == 0 {
+				util.Outf("vm/%s  exited (0, restart: no) — not rerun", vmName)
+				return nil
+			}
 			if err := c.StartVM(existing, false); err != nil {
 				return err
 			}
@@ -547,12 +565,32 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return nil
 	}
 	var failures []string
+	failed := map[string]bool{}
 	for _, s := range ordered {
+		var badDeps []string
+		for _, dep := range s.DependsOn {
+			if failed[dep] {
+				badDeps = append(badDeps, dep)
+			}
+		}
+		if len(badDeps) > 0 {
+			// Never start a dependent on a failed dependency;
+			// independent services still continue.
+			util.Outf("service/%s  SKIPPED (depends_on failed: %s)", s.Name, strings.Join(badDeps, ", "))
+			failures = append(failures, s.Name+" skipped (depends_on failed: "+strings.Join(badDeps, ", ")+")")
+			failed[s.Name] = true
+			continue
+		}
+		svcFailed := false
 		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
 			if err := applyOne(s, vmName); err != nil {
 				util.Outf("vm/%s  FAILED: %v (continuing other services; koto logs %s)", vmName, err, vmName)
 				failures = append(failures, vmName+": "+err.Error())
+				svcFailed = true
 			}
+		}
+		if svcFailed {
+			failed[s.Name] = true
 		}
 		if err := scaleDownReplicas(proj, s, c); err != nil {
 			failures = append(failures, s.Name+" scale-down: "+err.Error())
@@ -661,13 +699,45 @@ func printPlan(y *image.KotoYML, file string) error {
 			}
 		}
 	}
+	// Per-replica volumes the real apply would create.
+	seenGen := map[string]bool{}
 	for _, s := range y.Services {
-		vmName := serviceVMName(proj, s.Name)
-		action := "create+start"
-		if cur, err := vm.Load(vmName); err == nil {
-			action = "existing (" + cur.State + ")"
+		if s.Replicas <= 1 {
+			continue
 		}
-		util.Outf("vm/%s\t%s\t%s", vmName, action, s.Image)
+		for _, mount := range s.Volumes {
+			src, _, ro := parseVolumeMount(mount)
+			declared := false
+			for _, v := range y.Volumes {
+				if v.Name == src && !v.ReadOnly {
+					declared = true
+				}
+			}
+			if src == "" || ro || !declared {
+				continue
+			}
+			for i := 1; i <= s.Replicas; i++ {
+				name := replicaVolumeName(src, i)
+				if seenGen[name] {
+					continue
+				}
+				seenGen[name] = true
+				action := "create (per-replica)"
+				if _, err := volume.Load(name); err == nil {
+					action = "unchanged (per-replica)"
+				}
+				util.Outf("volume/%s\t%s\tservice %s", name, action, s.Name)
+			}
+		}
+	}
+	for _, s := range y.Services {
+		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
+			action := "create+start"
+			if cur, err := vm.Load(vmName); err == nil {
+				action = "existing (" + cur.State + ")"
+			}
+			util.Outf("vm/%s\t%s\t%s", vmName, action, s.Image)
+		}
 	}
 	return nil
 }
@@ -768,35 +838,59 @@ func GetCmd(rest []string, c vm.Cmds) error {
 
 func orderServices(services []image.YMLService) ([]image.YMLService, error) {
 	byName := map[string]image.YMLService{}
+	var known []string
 	for _, s := range services {
+		if _, dup := byName[s.Name]; !dup {
+			known = append(known, s.Name)
+		}
 		byName[s.Name] = s
 	}
+	sort.Strings(known)
 	var out []image.YMLService
 	visited := map[string]int{}
-	var visit func(string) error
-	visit = func(name string) error {
+	var stack []string
+	var visit func(name, referrer string) error
+	visit = func(name, referrer string) error {
 		s, ok := byName[name]
 		if !ok {
-			return errs.Fail(errs.ExitUsage, "depends_on references unknown service %q", name)
+			return errs.Fail(errs.ExitUsage, "service %s depends_on unknown service %q (known services: %s)",
+				referrer, name, strings.Join(known, ", "))
 		}
 		switch visited[name] {
 		case 1:
-			return errs.Fail(errs.ExitUsage, "depends_on cycle at service %q", name)
+			// Print the actual cycle: a -> b -> a.
+			start := 0
+			for i, n := range stack {
+				if n == name {
+					start = i
+					break
+				}
+			}
+			cycle := append(append([]string{}, stack[start:]...), name)
+			return errs.Fail(errs.ExitUsage, "depends_on cycle: %s", strings.Join(cycle, " -> "))
 		case 2:
 			return nil
 		}
 		visited[name] = 1
+		stack = append(stack, name)
 		for _, dep := range s.DependsOn {
-			if err := visit(dep); err != nil {
+			if dep == "" {
+				// Map form (depends_on: {db: {condition: ...}})
+				// parses to an empty entry in the koto: 1 schema;
+				// conditions are compose-only.
+				return errs.Fail(errs.ExitUsage, "service %s: depends_on map form is not supported in firecracker.yml apply; use the list form depends_on: [db] (condition: is compose-only)", name)
+			}
+			if err := visit(dep, name); err != nil {
 				return err
 			}
 		}
+		stack = stack[:len(stack)-1]
 		visited[name] = 2
 		out = append(out, s)
 		return nil
 	}
 	for _, s := range services {
-		if err := visit(s.Name); err != nil {
+		if err := visit(s.Name, s.Name); err != nil {
 			return nil, err
 		}
 	}

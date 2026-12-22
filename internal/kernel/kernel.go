@@ -27,21 +27,32 @@ type Kernel struct {
 
 func dirOf(name string) string { return state.StatePath("kernels", name) }
 
-// Load reads a kernel record by name.
+// Load reads a kernel record by canonical name or unique ID
+// prefix. Exact name wins; an ambiguous prefix errors naming every
+// candidate. Callers must use the returned Name, not the raw ref.
 func Load(name string) (*Kernel, error) {
 	if err := util.ValidName("kernel", name); err != nil {
 		return nil, err
 	}
 	var k Kernel
-	if err := util.ReadJSON(filepath.Join(dirOf(name), "kernel.json"), &k); err != nil {
-		for _, cand := range List() {
-			if util.IDPrefixMatch(cand.ID, name) {
-				return cand, nil
-			}
-		}
-		return nil, errs.NotFound("kernel", name)
+	if err := util.ReadJSON(filepath.Join(dirOf(name), "kernel.json"), &k); err == nil {
+		k.Name = name
+		return &k, nil
 	}
-	return &k, nil
+	byName := map[string]*Kernel{}
+	var refs []util.IDRef
+	for _, cand := range List() {
+		byName[cand.Name] = cand
+		refs = append(refs, util.IDRef{Name: cand.Name, ID: cand.ID})
+	}
+	match, found, err := util.ResolveID("kernel", name, refs)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return byName[match.Name], nil
+	}
+	return nil, errs.NotFound("kernel", name)
 }
 
 // List returns every kernel record, sorted by name.
@@ -54,6 +65,7 @@ func List() []*Kernel {
 		}
 		var k Kernel
 		if util.ReadJSON(filepath.Join(dirOf(e.Name()), "kernel.json"), &k) == nil {
+			k.Name = e.Name()
 			if k.ID == "" {
 				k.ID = util.NewID()
 				_ = util.WriteJSON(filepath.Join(dirOf(e.Name()), "kernel.json"), &k)
@@ -162,12 +174,12 @@ func ls(args []string) error {
 	var rows []map[string]any
 	for _, k := range List() {
 		rows = append(rows, map[string]any{
-			"ID": util.ShortID(k.ID), "Name": k.Name, "Version": k.Version, "InUse": k.Path == current,
+			"ID": util.ShortID(k.ID), "FullID": k.ID, "Name": k.Name, "Version": k.Version, "InUse": k.Path == current,
 			"Created": util.Ago(k.Created), "Path": k.Path,
 		})
 	}
 	cols := []cli.Column{{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Version", Header: "VERSION"}, {Key: "InUse", Header: "IN USE"}, {Key: "Created", Header: "CREATED"}}
-	return cli.RenderRows(rows, cols, lf, "Name")
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 // install copies a kernel file into the store and writes its record.
@@ -204,7 +216,16 @@ func install(name, file, version string) error {
 	// Jailer uid must read the kernel in the chroot. Hardlinks share
 	// one inode, so repair mode here for old 0600 installs too.
 	_ = os.Chmod(dst, 0o644)
-	k := &Kernel{ID: util.NewID(), Name: name, Version: version, Path: dst, Digest: digest, Created: util.NowStamp()}
+	// Reinstalling over an existing kernel keeps its identity:
+	// same name, same ID, so ID references survive an upgrade.
+	id, created := util.NewID(), util.NowStamp()
+	if existing, err := Load(name); err == nil {
+		id, created = existing.ID, existing.Created
+		if version == "" {
+			version = existing.Version
+		}
+	}
+	k := &Kernel{ID: id, Name: name, Version: version, Path: dst, Digest: digest, Created: created}
 	if err := util.WriteJSON(filepath.Join(dirOf(name), "kernel.json"), k); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}

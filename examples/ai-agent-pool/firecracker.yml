@@ -14,7 +14,9 @@ networks:
     gateway: 172.31.0.1
     networking:
       firewall:
-        mode: deny
+        mode: allowlist
+        allow_out: ["pypi.org:443", "files.pythonhosted.org:443", "crates.io:443", "index.crates.io:443", "static.crates.io:443", "registry.npmjs.org:443"]
+        allow_in: []
 services:
   py:
     image: python-pypi:latest
@@ -24,6 +26,8 @@ services:
     cpus: 2
     memory: 512M
     networks: [agents]
+    networking:
+      firewall: {mode: allowlist, allow_out: ["pypi.org:443", "files.pythonhosted.org:443"], allow_in: []}
   rust:
     image: rust-crates:latest
     replicas: 30
@@ -32,6 +36,8 @@ services:
     cpus: 2
     memory: 512M
     networks: [agents]
+    networking:
+      firewall: {mode: allowlist, allow_out: ["crates.io:443", "index.crates.io:443", "static.crates.io:443"], allow_in: []}
   node:
     image: node-npm:latest
     replicas: 30
@@ -40,3 +46,5 @@ services:
     cpus: 2
     memory: 512M
     networks: [agents]
+    networking:
+      firewall: {mode: allowlist, allow_out: ["registry.npmjs.org:443"], allow_in: []}

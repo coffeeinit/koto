@@ -80,22 +80,26 @@ func (v *Volume) EffectiveFormat() string {
 
 func metaPath(name string) string { return state.StatePath("volumes", name+".json") }
 
-// Load reads a volume record. When the metadata is missing, it uses the file size.
+// Load reads a volume record by canonical name or unique ID
+// prefix. An exact name always wins over a prefix match; an
+// ambiguous prefix is an error naming every candidate. Callers
+// must use the returned Name (canonical), never the raw reference.
+// When the metadata is missing, it uses the file size.
 func Load(name string) (*Volume, error) {
 	if err := util.ValidName("volume", name); err != nil {
 		return nil, err
 	}
 	var vol Volume
-	if err := util.ReadJSON(metaPath(name), &vol); err != nil {
-		for _, cand := range List() {
-			if util.IDPrefixMatch(cand.ID, name) {
-				return cand, nil
-			}
+	if err := util.ReadJSON(metaPath(name), &vol); err == nil {
+		vol.Name = name // the file name is canonical, not a stale field
+		if vol.Format == "" {
+			vol.Format = "ext4"
 		}
-		p := Path(name)
-		if !util.FileExists(p) {
-			return nil, errs.NotFound("volume", name)
-		}
+		return &vol, nil
+	}
+	// Exact backing file without metadata beats a prefix match on
+	// some other volume's ID.
+	if p := Path(name); util.FileExists(p) {
 		vol = Volume{Name: name}
 		switch {
 		case strings.HasSuffix(p, ".squashfs"):
@@ -109,11 +113,22 @@ func Load(name string) (*Volume, error) {
 		if st, err := os.Stat(p); err == nil {
 			vol.Size = st.Size()
 		}
+		return &vol, nil
 	}
-	if vol.Format == "" {
-		vol.Format = "ext4"
+	byName := map[string]*Volume{}
+	var refs []util.IDRef
+	for _, cand := range List() {
+		byName[cand.Name] = cand
+		refs = append(refs, util.IDRef{Name: cand.Name, ID: cand.ID})
 	}
-	return &vol, nil
+	match, found, err := util.ResolveID("volume", name, refs)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return byName[match.Name], nil
+	}
+	return nil, errs.NotFound("volume", name)
 }
 
 // Save writes the metadata of a volume.
@@ -147,6 +162,7 @@ func List() []*Volume {
 		}
 		var vol Volume
 		if util.ReadJSON(filepath.Join(state.StatePath("volumes"), e.Name()), &vol) == nil {
+			vol.Name = strings.TrimSuffix(e.Name(), ".json")
 			if vol.ID == "" {
 				_ = Save(&vol)
 			}
@@ -162,6 +178,9 @@ func List() []*Volume {
 
 // UsedBytes returns the disk blocks that the image file uses.
 func UsedBytes(name string) int64 {
+	if vol, err := Load(name); err == nil {
+		name = vol.Name
+	}
 	var st syscall.Stat_t
 	if err := syscall.Stat(Path(name), &st); err != nil {
 		return 0
@@ -172,10 +191,13 @@ func UsedBytes(name string) int64 {
 // FreeBytes returns the free space in the filesystem, read with dumpe2fs.
 func FreeBytes(name string) (int64, bool) {
 	vol, err := Load(name)
-	if err == nil && vol.EffectiveFormat() != "ext4" {
+	if err != nil {
+		return 0, false
+	}
+	if vol.EffectiveFormat() != "ext4" {
 		return 0, true
 	}
-	out, err := util.RunToolOut("dumpe2fs", "-h", Path(name))
+	out, err := util.RunToolOut("dumpe2fs", "-h", Path(vol.Name))
 	if err != nil {
 		return 0, false
 	}

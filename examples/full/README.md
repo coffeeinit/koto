@@ -10,10 +10,10 @@ New format, two files:
 | File | What | Command |
 |---|---|---|
 | `firecracker-build.yml` | 7 images: report, app, web-static, db, cache, queue, adminer. Baked `networking.firewall` baseline per image. | `koto build -f firecracker-build.yml .` |
-| `firecracker.yml` | 8 services: web, api, db, cache, queue, adminer, migrate, nightly-report. 2 networks, 8 volumes, 3 kernels, defaults, hyphen Swagger `firecracker:` block on api. | `koto apply -f firecracker.yml --dry-run` |
+| `firecracker.yml` | 8 services: web, api, db, cache, queue, adminer, migrate, nightly-report. 2 networks, 7 volumes, default installed kernel, defaults, hyphen Swagger `firecracker:` block on api. | `koto apply -f firecracker.yml --dry-run` |
 
 Validated: `koto apply -f firecracker.yml --dry-run` exit 0 (plan:
-2 networks, 8 volumes, 3 kernels, 7 image builds, 8 VMs) and
+2 networks, 7 volumes, 7 image builds, 8 VMs) and
 `TestExamplesFullLoads` loads both files through the strict parser.
 Unknown keys error in both files.
 

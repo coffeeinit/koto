@@ -39,6 +39,7 @@ services:
     networks: [sandbox-net]
     volumes:
       - "scratch:/workspace"
+      - "app-assets:/assets:ro"
     networking:
       firewall:
         mode: allowlist

@@ -49,6 +49,19 @@ func validateRestore(v *VMInfo, label string, o restoreOptions) (fc.SnapshotLoad
 	if o.hugePages != "" && o.hugePages != "Snapshot" && !fc.IsValidHugePages(o.hugePages) {
 		return params, errs.Fail(errs.ExitUsage, "invalid --huge-pages %q (Snapshot, None, Transparent or 2M)", o.hugePages)
 	}
+	// Swagger SnapshotLoadParams.huge_pages: explicit hugetlbfs
+	// (2M) pages require the Uffd or SharedMemfd memory backend.
+	if o.hugePages == "2M" && memBackend == "File" {
+		return params, errs.Fail(errs.ExitUsage,
+			"--huge-pages 2M requires --mem-backend Uffd or SharedMemfd (explicit hugetlbfs pages cannot use the File backend)")
+	}
+	if o.enableDiff && !o.trackDirty {
+		return params, errs.Fail(errs.ExitUsage,
+			"--diff (enable_diff_snapshots) requires --track-dirty-pages; diff snapshots need dirty-page tracking")
+	}
+	if o.memPath != "" && (!filepath.IsAbs(o.memPath) || filepath.Clean(o.memPath) != o.memPath) {
+		return params, errs.Fail(errs.ExitUsage, "invalid --mem-path %q (want a canonical absolute path)", o.memPath)
+	}
 
 	driveOverrides, err := parsePathOverrides("--drive-override", o.driveSpecs)
 	if err != nil {
@@ -239,8 +252,17 @@ func parsePathOverrides(flag string, specs []string) ([]pathOverride, error) {
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		id, p, ok := strings.Cut(spec, "=")
-		if !ok || !validOverrideID(id) || p == "" {
+		if !ok || id == "" || p == "" {
 			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q (want ID=PATH)", flag, spec)
+		}
+		// The override id must be the canonical Firecracker device
+		// id ([A-Za-z0-9_]+): a hyphenated spelling never matches
+		// the device in the snapshot and Firecracker rejects it.
+		if !fc.ValidID(id) {
+			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q: id %q must match [A-Za-z0-9_]+ (the canonical Firecracker id, e.g. %q)", flag, spec, id, fc.SanitizeID(id))
+		}
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q: path %q must be a canonical absolute path", flag, spec, p)
 		}
 		if seen[id] {
 			return nil, errs.Fail(errs.ExitUsage, "duplicate %s for id %q", flag, id)
@@ -266,8 +288,11 @@ func parseNetOverrides(specs []string) ([]fc.NetworkOverride, error) {
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		id, dev, ok := strings.Cut(spec, "=")
-		if !ok || !validOverrideID(id) || !validHostDev(dev) {
+		if !ok || id == "" || !validHostDev(dev) {
 			return nil, errs.Fail(errs.ExitUsage, "invalid --network-override %q (want ID=HOSTDEV)", spec)
+		}
+		if !fc.ValidID(id) {
+			return nil, errs.Fail(errs.ExitUsage, "invalid --network-override %q: iface_id %q must match [A-Za-z0-9_]+ (the canonical Firecracker id, e.g. %q)", spec, id, fc.SanitizeID(id))
 		}
 		if seen[id] {
 			return nil, errs.Fail(errs.ExitUsage, "duplicate --network-override for id %q", id)
@@ -276,10 +301,6 @@ func parseNetOverrides(specs []string) ([]fc.NetworkOverride, error) {
 		out = append(out, fc.NetworkOverride{IfaceID: id, HostDevName: dev})
 	}
 	return out, nil
-}
-
-func validOverrideID(id string) bool {
-	return id != "" && !strings.ContainsAny(id, " \t/=")
 }
 
 // validHostDev checks the Linux interface-name shape (IFNAMSIZ-1 = 15).
@@ -302,7 +323,7 @@ func validHostDev(dev string) bool {
 // absolute, short enough for sun_path, in an existing directory, and not
 // already occupied by a non-socket file.
 func validateVsockOverride(uds string) error {
-	if !filepath.IsAbs(uds) || len(uds) > 100 {
+	if !filepath.IsAbs(uds) || filepath.Clean(uds) != uds || len(uds) > 100 {
 		return errs.Fail(errs.ExitUsage, "invalid --vsock-override %q (want an absolute path of at most 100 bytes)", uds)
 	}
 	if info, err := os.Stat(filepath.Dir(uds)); err != nil || !info.IsDir() {

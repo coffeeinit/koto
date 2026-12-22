@@ -893,6 +893,9 @@ func DriveCmd(rest []string) error {
 			IOEngine: ioEngine, CacheType: cacheType, NumQueues: numQueues,
 			BlkSize: blkSize, Discard: discard, ImageFormat: imgFmt, DmbSizeMiB: dmb, PartUUID: partUUID,
 		})
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutDrive(fc.Drive{
 				DriveID: id, PathOnHost: pathOnHost, Socket: socket, IsRoot: isRoot, IsReadOnly: ro,
@@ -1012,6 +1015,9 @@ func DriveCmd(rest []string) error {
 			v.Mounts[idx].PathOnHost = ""
 			v.Mounts[idx].RO = false
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: pathOnHost})
 		}); err != nil {
@@ -1069,24 +1075,9 @@ func DriveCmd(rest []string) error {
 		if len(rest) != 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveSetRoot)
 		}
-		v, err := Load(rest[1])
-		if err != nil {
-			return err
-		}
-		found := false
-		for i := range v.Mounts {
-			isThis := rest[2] == v.Mounts[i].DriveID || rest[2] == v.Mounts[i].Volume
-			v.Mounts[i].IsRoot = isThis
-			found = found || isThis
-		}
-		if !found {
-			return errs.NotFound("drive", rest[2])
-		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		util.Outf("%s root=%s", v.Name, rest[2])
-		return nil
+		// Koto's rootfs drive is always the root device; marking an
+		// extra drive root would send Firecracker a second root.
+		return errs.Fail(errs.ExitUsage, "drive %s cannot be the root device: koto's rootfs drive is always the root (is_root_device on an extra drive is a second root and Firecracker rejects it)", rest[2])
 	case "path", "partuuid", "readonly", "cache", "io-engine", "num-queues", "blk-size", "discard", "image-format", "dmb-size":
 		// Accepts both `koto vm drive <attr> set VM DRIVE-ID VAL` and `koto vm drive <attr> VM DRIVE-ID --flags`
 		sub := rest[1:]
@@ -1185,6 +1176,9 @@ func DriveCmd(rest []string) error {
 			}
 			v.Mounts[idx].DmbSizeMiB = n
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -1220,6 +1214,9 @@ func DriveCmd(rest []string) error {
 					return errs.Fail(errs.ExitUsage, "topology values must be >= 0")
 				}
 				v.Mounts[i].Topology = &fc.DriveTopology{PhysicalBlockExp: phys, AlignmentOffset: align, MinIOSize: minIO, OptIOSize: optIO}
+				if err := ValidateRecordForBoot(v); err != nil {
+					return err
+				}
 				if err := saveOrFail(v); err != nil {
 					return err
 				}

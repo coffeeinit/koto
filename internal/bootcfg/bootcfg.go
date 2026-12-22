@@ -302,6 +302,9 @@ func validateConfigInput(in ConfigInput) error {
 	if slots > 24 {
 		return errs.Fail(errs.ExitUsage, "too many drives: %d mounts + overlay exceed 24 guest device slots", len(in.Mounts))
 	}
+	if err := fc.ValidateRateLimiter("root drive rate_limiter", in.RootRateLimiter); err != nil {
+		return err
+	}
 	ids := map[string]bool{"rootfs": true, "config": true, "overlay": true}
 	dests := map[string]bool{}
 	for i, m := range in.Mounts {
@@ -313,14 +316,54 @@ func validateConfigInput(in ConfigInput) error {
 				return errs.Fail(errs.ExitUsage, "drive %d: socket (vhost-user) and volume/host path are mutually exclusive", i)
 			}
 		}
+		// Exactly one backing source: a socket, a volume/host file
+		// (VolumePath), or a host folder packed at start (HostPath).
+		sources := 0
+		for _, s := range []string{m.Socket, m.VolumePath, m.HostPath} {
+			if s != "" {
+				sources++
+			}
+		}
+		if sources != 1 {
+			return errs.Fail(errs.ExitUsage, "drive %d: exactly one drive source is required (socket, volume/host file or host folder), got %d", i, sources)
+		}
+		if m.IsRoot {
+			return errs.Fail(errs.ExitUsage, "drive %d: is_root_device would be a second root device (the rootfs drive is always the root); remove is_root_device", i)
+		}
+		if m.DriveID != "" && !fc.ValidID(m.DriveID) {
+			return errs.Fail(errs.ExitUsage, "drive %d: drive_id %q must match [A-Za-z0-9_]+ (e.g. %q)", i, m.DriveID, fc.SanitizeID(m.DriveID))
+		}
 		id := m.DriveID
 		if id == "" {
 			id = fmt.Sprintf("vol%d", i)
 		}
-		if ids[id] {
-			return errs.Fail(errs.ExitUsage, "duplicate drive_id %q", id)
+		if ids[fc.SanitizeID(id)] {
+			return errs.Fail(errs.ExitUsage, "duplicate drive_id %q (reserved ids rootfs/config/overlay belong to koto's own drives)", id)
 		}
-		ids[id] = true
+		ids[fc.SanitizeID(id)] = true
+		if m.NumQueues < 0 {
+			return errs.Fail(errs.ExitUsage, "drive %s: num_queues %d must be >= 1 (or 0 for the default single queue)", id, m.NumQueues)
+		}
+		if m.BlkSize != 0 && (m.BlkSize < 512 || m.BlkSize > 4096 || m.BlkSize&(m.BlkSize-1) != 0) {
+			return errs.Fail(errs.ExitUsage, "drive %s: blk_size %d must be a power of two in 512..4096 (or 0 for the 512 default)", id, m.BlkSize)
+		}
+		if m.DmbSizeMiB != 0 && (m.DmbSizeMiB < 2 || m.DmbSizeMiB > 256 || m.DmbSizeMiB%2 != 0) {
+			return errs.Fail(errs.ExitUsage, "drive %s: dmb_size_mib %d must be 0 or an even number 2..256", id, m.DmbSizeMiB)
+		}
+		if m.Discard {
+			if m.Socket != "" {
+				return errs.Fail(errs.ExitUsage, "drive %s: discard is not supported on a vhost-user (socket) drive", id)
+			}
+			if m.RO || strings.EqualFold(m.FSType, "squashfs") {
+				return errs.Fail(errs.ExitUsage, "drive %s: discard requires a writable drive (it is read-only)", id)
+			}
+			if m.IOEngine == "Async" {
+				return errs.Fail(errs.ExitUsage, "drive %s: discard requires the Sync io_engine", id)
+			}
+		}
+		if err := fc.ValidateRateLimiter("drive "+id+" rate_limiter", m.RateLimiter); err != nil {
+			return err
+		}
 		if m.Dest != "" {
 			if !filepath.IsAbs(m.Dest) {
 				return errs.Fail(errs.ExitUsage, "drive %s: mount dest %q must be an absolute guest path", id, m.Dest)

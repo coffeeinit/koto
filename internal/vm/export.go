@@ -113,6 +113,7 @@ func ImportCmd(rest []string) error {
 	if util.FileExists(JSONPath(v.Name)) {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists (use --name)", v.Name)
 	}
+	v.ID = "" // imported VM is a new object; Save assigns a fresh ID
 	v.State = "exited"
 	v.PID, v.FCPID = 0, 0
 	v.StopRequested = false
@@ -172,6 +173,7 @@ func CloneCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists", rest[1])
 	}
 	dst := *src
+	dst.ID = "" // clone is a new object; never duplicate the source ID
 	dst.Name = rest[1]
 	dst.Hostname = rest[1]
 	dst.State = "created"
@@ -235,6 +237,7 @@ func CloneCmd(rest []string) error {
 		}
 		created = append(created, newVolume)
 		cloneVol := *original
+		cloneVol.ID = "" // cloned volume is a new object, fresh ID from Save
 		cloneVol.Name = newVolume
 		cloneVol.Created = util.NowStamp()
 		if err := volume.Save(&cloneVol); err != nil {
