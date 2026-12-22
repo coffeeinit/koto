@@ -28,6 +28,13 @@ var distrolessAliases = map[string]string{
 // Non-distroless refs return unchanged.
 func ResolveDistrolessRef(from string) string {
 	f := strings.TrimSpace(from)
+	// Preserve explicit-pull scheme: oci://distroless/static ->
+	// oci://gcr.io/distroless/static-debian12:nonroot
+	for _, scheme := range []string{"oci://", "docker://"} {
+		if strings.HasPrefix(f, scheme) {
+			return scheme + ResolveDistrolessRef(strings.TrimPrefix(f, scheme))
+		}
+	}
 	if full, ok := distrolessAliases[f]; ok {
 		return full
 	}
@@ -43,6 +50,7 @@ func ResolveDistrolessRef(from string) string {
 // (alias or full gcr.io/distroless ref).
 func IsDistrolessRef(from string) bool {
 	f := strings.TrimSpace(from)
+	f = strings.TrimPrefix(strings.TrimPrefix(f, "oci://"), "docker://")
 	if _, ok := distrolessAliases[f]; ok {
 		return true
 	}

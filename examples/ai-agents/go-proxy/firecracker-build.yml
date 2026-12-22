@@ -6,7 +6,7 @@
 # these hosts are reachable. Immutable at runtime; change = edit + rebuild.
 name: go-proxy
 tag: latest
-from: distroless/static
+from: oci://distroless/static
 format: squashfs
 cmd: ["/app"]
 profile: ai-agent

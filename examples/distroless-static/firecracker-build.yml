@@ -4,9 +4,9 @@
 # Build the binary first, e.g.  CGO_ENABLED=0 go build -o app .
 name: hello-distroless
 tag: latest
-# Import base once: docker pull gcr.io/distroless/static-debian12:nonroot && docker save gcr.io/distroless/static-debian12:nonroot -o base.tar && koto import base.tar
+# oci:// = explicit declared pull of the public base on first build.
 # Build app first: CGO_ENABLED=0 go build -o app ./app-src (see README.md)
-from: distroless/static
+from: oci://distroless/static
 format: squashfs
 copy:
   - src: ./app

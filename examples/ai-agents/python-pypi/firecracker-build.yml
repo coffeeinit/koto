@@ -6,7 +6,7 @@
 # these hosts are reachable. Immutable at runtime; change = edit + rebuild.
 name: python-pypi
 tag: latest
-from: distroless/python3
+from: oci://distroless/python3
 format: squashfs
 cmd: ["python3","-c","print(1)"]
 profile: ai-agent

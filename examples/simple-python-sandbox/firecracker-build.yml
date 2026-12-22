@@ -2,7 +2,7 @@
 # networking.firewall here = baseline baked into the image.
 name: py-sandbox
 tag: latest
-from: alpine:3.20
+from: oci://alpine:3.20
 format: squashfs
 squashfs_comp: zstd
 packages: [python3, py3-pip, tini, ca-certificates]

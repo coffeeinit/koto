@@ -10,7 +10,7 @@ koto: 1
 name: shop
 images:
   report:
-    from: node:20-alpine
+    from: oci://node:20-alpine
     format: ext4
     size: 1G
     strip: [/usr/share/doc, /usr/share/man, /usr/share/locale, /var/cache]
@@ -26,7 +26,7 @@ images:
         allow_out: ["10.20.0.10/32:5432/tcp"]
         allow_in: []
   app:
-    from: node:20-alpine
+    from: oci://node:20-alpine
     format: squashfs
     squashfs_comp: zstd
     args: {NODE_ENV: production}
@@ -53,7 +53,7 @@ images:
         allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
         allow_in: ["10.20.0.0/24:8080/tcp"]
   web-static:
-    from: nginx:alpine
+    from: oci://nginx:alpine
     format: squashfs
     squashfs_comp: lz4
     copy:
@@ -69,7 +69,7 @@ images:
         allow_out: ["10.20.0.12/32:8080/tcp"]
         allow_in: ["0.0.0.0/0:80/tcp"]
   db:
-    from: postgres:16-alpine
+    from: oci://postgres:16-alpine
     format: ext4
     size: 2G
     env: {POSTGRES_DB: app, POSTGRES_USER: app, PGDATA: /var/lib/postgresql/data/pgdata}
@@ -81,7 +81,7 @@ images:
         allow_out: []
         allow_in: ["10.20.0.12/32:5432/tcp"]
   cache:
-    from: redis:7-alpine
+    from: oci://redis:7-alpine
     format: squashfs
     cmd: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
     exposed: ["6379/tcp"]
@@ -92,7 +92,7 @@ images:
         allow_out: []
         allow_in: ["10.20.0.12/32:6379/tcp"]
   queue:
-    from: redis:7-alpine
+    from: oci://redis:7-alpine
     cmd: ["redis-server", "--port", "5672", "--appendonly", "yes"]
     format: squashfs
     exposed: ["5672/tcp"]
@@ -102,7 +102,7 @@ images:
         allow_out: []
         allow_in: ["10.20.0.12/32:5672/tcp"]
   adminer:
-    from: docker.io/library/adminer:4
+    from: oci://docker.io/library/adminer:4
     format: squashfs
     exposed: ["8080/tcp"]
     networking:

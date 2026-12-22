@@ -1,12 +1,14 @@
 # scratch-static example
 
-Self-contained: app source in `app-src/`, build the static binary first, then the image, then run.
+Self-contained: app source in `app-src/`. Public base is declared
+`from: oci://...` in the build YAML = explicit pull on first build
+(koto never auto-pulls an undeclared base). One block, any cwd in repo:
 
 ```bash
-# from repo root, build koto once:
+ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
 CGO_ENABLED=0 go build -o koto ./cmd/koto
-cd examples/scratch-static
+cd "$ROOT/examples/scratch-static"
 CGO_ENABLED=0 go build -o app ./app-src
-../../koto build -f firecracker-build.yml -t scratch-static:latest .
-../../koto run -f firecracker.yml
+"$ROOT/koto" build -f firecracker-build.yml -t scratch-static:latest .
+"$ROOT/koto" run -f firecracker.yml
 ```

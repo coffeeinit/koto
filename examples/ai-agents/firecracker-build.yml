@@ -1,7 +1,7 @@
 # POLICY TEMPLATES ONLY: per-type firewall allowlists. Bases are distroless
 # (no toolchain: no cargo/go/ruby/dotnet/git/maven/npm/pip) and cmd /app
 # is YOUR agent binary to copy in. Import distroless bases first:
-# docker pull gcr.io/distroless/static-debian12:nonroot && docker save gcr.io/distroless/static-debian12:nonroot -o base.tar && koto import base.tar
+# oci:// = explicit declared pull of public bases on first build.
 # All per-agent images in one file. Build every agent image:
 #   koto build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
 # Build one:  koto build -f examples/ai-agents/firecracker-build.yml -t python-pypi examples/ai-agents
@@ -10,7 +10,7 @@ koto: 1
 name: ai-agents
 images:
   python-pypi:
-    from: distroless/python3
+    from: oci://distroless/python3
     format: squashfs
     cmd: ["python3","-c","print(1)"]
     profile: ai-agent
@@ -22,7 +22,7 @@ images:
           - "files.pythonhosted.org:443"
         allow_in: []
   rust-crates:
-    from: distroless/cc
+    from: oci://distroless/cc
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -35,7 +35,7 @@ images:
           - "static.crates.io:443"
         allow_in: []
   node-npm:
-    from: distroless/nodejs22
+    from: oci://distroless/nodejs22
     format: squashfs
     cmd: ["node","-e","console.log(1)"]
     profile: ai-agent
@@ -46,7 +46,7 @@ images:
           - "registry.npmjs.org:443"
         allow_in: []
   go-proxy:
-    from: distroless/static
+    from: oci://distroless/static
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -58,7 +58,7 @@ images:
           - "sum.golang.org:443"
         allow_in: []
   java-maven:
-    from: distroless/java21
+    from: oci://distroless/java21
     format: squashfs
     cmd: ["java","-version"]
     profile: ai-agent
@@ -70,7 +70,7 @@ images:
           - "repo1.maven.org:443"
         allow_in: []
   ruby-gems:
-    from: distroless/cc
+    from: oci://distroless/cc
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -82,7 +82,7 @@ images:
           - "index.rubygems.org:443"
         allow_in: []
   dotnet-nuget:
-    from: distroless/cc
+    from: oci://distroless/cc
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -93,7 +93,7 @@ images:
           - "api.nuget.org:443"
         allow_in: []
   ai-openai:
-    from: distroless/static
+    from: oci://distroless/static
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -104,7 +104,7 @@ images:
           - "api.openai.com:443"
         allow_in: []
   ai-anthropic:
-    from: distroless/static
+    from: oci://distroless/static
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
@@ -115,7 +115,7 @@ images:
           - "api.anthropic.com:443"
         allow_in: []
   git-github:
-    from: distroless/static
+    from: oci://distroless/static
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent

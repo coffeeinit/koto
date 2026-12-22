@@ -6,7 +6,7 @@
 # these hosts are reachable. Immutable at runtime; change = edit + rebuild.
 name: java-maven
 tag: latest
-from: distroless/java21
+from: oci://distroless/java21
 format: squashfs
 cmd: ["java","-version"]
 profile: ai-agent

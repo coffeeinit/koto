@@ -4,7 +4,7 @@ name: isolated-stack
 
 images:
   worker:
-    from: alpine:3.20
+    from: oci://alpine:3.20
     format: squashfs
     packages: [busybox, ca-certificates, tini]
     symlinks:

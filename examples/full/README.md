@@ -9,8 +9,15 @@ New format, two files:
 
 | File | What | Command |
 |---|---|---|
-| `firecracker-build.yml` | 7 images: report, app, web-static, db, cache, queue, adminer. Baked `networking.firewall` baseline per image. | `koto build -f firecracker-build.yml .` |
+| `firecracker-build.yml` | 7 images: report, app, web-static, db, cache, queue, adminer. Baked `networking.firewall` baseline per image. Public bases declared `from: oci://...` = explicit pull on first build. | see block below |
 | `firecracker.yml` | 8 services: web, api, db, cache, queue, adminer, migrate, nightly-report. 2 networks, 7 volumes, default installed kernel, defaults, hyphen Swagger `firecracker:` block on api. | `koto apply -f firecracker.yml --dry-run` |
+
+```bash
+ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
+CGO_ENABLED=0 go build -o koto ./cmd/koto
+"$ROOT/koto" build -f examples/full/firecracker-build.yml examples/full
+"$ROOT/koto" apply -f examples/full/firecracker.yml --dry-run
+```
 
 Validated: `koto apply -f firecracker.yml --dry-run` exit 0 (plan:
 2 networks, 7 volumes, 7 image builds, 8 VMs) and

@@ -9,7 +9,7 @@ koto: 1
 name: app-db
 images:
   app:
-    from: alpine:3.20
+    from: oci://alpine:3.20
     format: squashfs
     packages: [ca-certificates, tini]
     copy:
@@ -23,14 +23,14 @@ images:
         allow_out: ["172.30.0.10/32:5432/tcp", "172.30.0.11/32:6379/tcp"]
         allow_in: ["172.30.0.1/32:8080/tcp"]
   postgres:
-    from: postgres:16-alpine
+    from: oci://postgres:16-alpine
     networking:
       firewall:
         mode: allowlist
         allow_out: []
         allow_in: ["172.30.0.12/32:5432/tcp"]
   redis:
-    from: redis:7-alpine
+    from: oci://redis:7-alpine
     networking:
       firewall:
         mode: allowlist

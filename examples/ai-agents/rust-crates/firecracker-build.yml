@@ -6,7 +6,7 @@
 # these hosts are reachable. Immutable at runtime; change = edit + rebuild.
 name: rust-crates
 tag: latest
-from: distroless/cc
+from: oci://distroless/cc
 format: squashfs
 cmd: ["/app"]
 profile: ai-agent

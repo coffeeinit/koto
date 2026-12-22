@@ -32,24 +32,29 @@ localhost are denied for every agent.
 
 ## Build
 
+Public bases are declared `from: oci://distroless/...` = explicit
+pull on first build. One block, any cwd in repo:
+
 ```bash
+ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
+CGO_ENABLED=0 go build -o koto ./cmd/koto
 # all agent images from the combined file
-koto build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
+"$ROOT/koto" build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
 # one agent type
-koto build -f examples/ai-agents/python-pypi/firecracker-build.yml -t python-pypi:latest examples/ai-agents/python-pypi
-koto images            # NETWORKING column shows allowlist
-koto image inspect python-pypi:latest
+"$ROOT/koto" build -f examples/ai-agents/python-pypi/firecracker-build.yml -t python-pypi:latest examples/ai-agents/python-pypi
+"$ROOT/koto" images            # NETWORKING column shows allowlist
+"$ROOT/koto" image inspect python-pypi:latest
 ```
 
 ## Run a mix (100 agents = per-type counts, replicas only within a type)
 
 ```bash
-koto create --name py-001 --profile ai-agent python-pypi:latest
-koto run -d --name rust --replicas 30 --profile ai-agent rust-crates:latest
-koto run -d --name node --replicas 30 --profile ai-agent node-npm:latest
-koto run -d --name py   --replicas 40 --profile ai-agent python-pypi:latest
-koto ps -a --selector koto.replica.group=py
-koto host capacity
+"$ROOT/koto" create --name py-001 --profile ai-agent python-pypi:latest
+"$ROOT/koto" run -d --name rust --replicas 30 --profile ai-agent rust-crates:latest
+"$ROOT/koto" run -d --name node --replicas 30 --profile ai-agent node-npm:latest
+"$ROOT/koto" run -d --name py   --replicas 40 --profile ai-agent python-pypi:latest
+"$ROOT/koto" ps -a --selector koto.replica.group=py
+"$ROOT/koto" host capacity
 ```
 
 Copy your agent binary/script into the image (`copy:` in the

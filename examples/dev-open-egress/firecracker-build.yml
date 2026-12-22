@@ -7,7 +7,7 @@
 # unless -p / allow_in. Image is baked networking: allow-all OPEN and shown that way in
 # `koto images`; build + security check warn. Never ship this to prod/AI.
 name: dev-open
-from: alpine:3.20
+from: oci://alpine:3.20
 cmd: ["sleep", "infinity"]
 networking:
   firewall:

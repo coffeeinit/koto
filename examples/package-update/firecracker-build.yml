@@ -5,7 +5,7 @@
 # Prefer installing packages at build time (packages:) and shipping a
 # deny image; use this only when the running VM truly must update.
 name: apk-updatable
-from: alpine:3.20
+from: oci://alpine:3.20
 packages: [ca-certificates]
 cmd: ["sleep", "infinity"]
 networking:
