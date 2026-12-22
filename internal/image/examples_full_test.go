@@ -50,3 +50,28 @@ func TestFullBuildPreflightLocalOnly(t *testing.T) {
 		}
 	}
 }
+
+// Missing bases: all listed in one preflight error, plain local-import
+// workflow, no network. A base built earlier in the same file passes.
+func TestPreflightMissingBasesAllListed(t *testing.T) {
+	t.Setenv("KOTO_HOME", t.TempDir())
+	sel := []YMLImage{
+		{Name: "a", From: "redis:7-alpine"},
+		{Name: "b", From: "ghcr.io/acme/queue:1"},
+		{Name: "c", From: "a"},
+		{Name: "d", From: "oci://ghcr.io/acme/x:1"},
+	}
+	err := preflightBuild(sel, "firecracker-build.yml", ".")
+	if err == nil {
+		t.Fatal("want preflight error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"redis:7-alpine", "ghcr.io/acme/queue:1", "docker save", "koto import", "nothing is pulled", "oci-archive:"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("preflight error missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "image c:") {
+		t.Errorf("base built earlier in file must pass:\n%s", msg)
+	}
+}

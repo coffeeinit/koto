@@ -257,6 +257,7 @@ func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
 func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 	var problems []string
 	seenBase := map[string]bool{}
+	builtEarlier := map[string]bool{}
 	for _, yi := range selected {
 		imgCtx := contextDir
 		if yi.Context != "" && !IsGitContext(yi.Context) {
@@ -270,7 +271,10 @@ func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 			base := ResolveDistrolessRef(yi.From)
 			if base != "scratch" && !seenBase[base] {
 				seenBase[base] = true
-				local := false
+				local := builtEarlier[base]
+				if ref, err := ParseImageRef(base); err == nil && builtEarlier[ref.String()] {
+					local = true
+				}
 				if _, err := ResolveImage(base); err == nil {
 					local = true
 				} else if ref, err := ResolveLocalRef(base); err == nil {
@@ -279,7 +283,17 @@ func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 					}
 				}
 				archive := strings.HasPrefix(base, "oci-archive:") || strings.HasPrefix(base, "docker-archive:") || strings.HasPrefix(base, "oci-dir:")
-				if !local && !archive {
+				if archive {
+					archivePath := strings.SplitN(base, ":", 2)[1]
+					if !filepath.IsAbs(archivePath) {
+						archivePath = filepath.Join(filepath.Dir(ymlPath), archivePath)
+					}
+					if _, err := os.Stat(archivePath); err != nil {
+						problems = append(problems, fmt.Sprintf("image %s: local base archive %s not found (looked in %s)", yi.Name, base, archivePath))
+					}
+				} else if strings.HasPrefix(base, "oci://") || strings.HasPrefix(base, "docker://") {
+					problems = append(problems, fmt.Sprintf("image %s: base %s is a registry ref (koto has no registry, nothing is pulled); use a local archive: oci-archive:<file.tar>, docker-archive:<file.tar>, or oci-dir:<layout-dir>", yi.Name, yi.From))
+				} else if !local {
 					problems = append(problems, fmt.Sprintf(
 						"image %s: base %s not in local store (koto has no registry, nothing is pulled); import it first: docker pull %s && docker save %s -o base.tar && koto import base.tar",
 						yi.Name, yi.From, yi.From, yi.From))
@@ -298,6 +312,10 @@ func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 			if _, err := os.Stat(path); err != nil {
 				problems = append(problems, fmt.Sprintf("image %s: copy src %s not found (looked in %s)", yi.Name, src, path))
 			}
+		}
+		builtEarlier[yi.Name] = true
+		if ref, err := ParseImageRef(yi.Name); err == nil {
+			builtEarlier[ref.String()] = true
 		}
 	}
 	if len(problems) > 0 {
