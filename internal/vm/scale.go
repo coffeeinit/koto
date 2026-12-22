@@ -96,9 +96,10 @@ func ReplicaNames(base string, n int) []string {
 // ReplicaDelta splits desired replica names against existing VM
 // names (same base) into create (desired, absent) and remove
 // (existing replica names beyond the desired set). The bare base
-// name is never in remove: scaling 1 -> N -> 1 keeps agent, drops
-// agent-002..; a hand-created VM that merely shares the prefix but
-// is not a numbered replica is untouched.
+// name is never in remove: scaling N -> 1 keeps agent and drops
+// every numbered replica (agent-001..), because the desired set
+// for 1 is the bare name alone; a hand-created VM that merely
+// shares the prefix but is not a numbered replica is untouched.
 func ReplicaDelta(base string, desired int, existing []string) (create, remove []string) {
 	want := map[string]bool{}
 	for _, n := range ReplicaNames(base, desired) {
@@ -117,7 +118,7 @@ func ReplicaDelta(base string, desired int, existing []string) (create, remove [
 		if want[n] || n == base {
 			continue
 		}
-		if idx, ok := ReplicaIndex(base, n); ok && idx > desired {
+		if idx, ok := ReplicaIndex(base, n); ok && (desired <= 1 || idx > desired) {
 			remove = append(remove, n)
 		}
 	}

@@ -35,6 +35,13 @@ func TestReplicaNamesAndDelta(t *testing.T) {
 	if len(create) != 0 || len(remove) != 2 {
 		t.Fatalf("down create=%v remove=%v", create, remove)
 	}
+	// Scale 3 -> 1: desired set is the bare name, so every
+	// numbered replica is removed, including -001.
+	create, remove = ReplicaDelta("agent", 1,
+		[]string{"agent", "agent-001", "agent-002", "agent-003"})
+	if len(create) != 0 || len(remove) != 3 {
+		t.Fatalf("3->1 create=%v remove=%v", create, remove)
+	}
 	// Idempotent: desired == existing.
 	create, remove = ReplicaDelta("agent", 3, ReplicaNames("agent", 3))
 	if len(create) != 0 || len(remove) != 0 {

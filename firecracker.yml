@@ -39,7 +39,7 @@ volumes:
   queue-data: {size: 5G, format: ext4}
   pgdata: {size: 20G, format: ext4}
   redis-data: {size: 1G, format: ext4}
-  models: {size: 2G, format: squashfs, seed: ./examples/full/seed/models, read_only: true}
+  models: {format: squashfs, seed: ./examples/full/seed/models, read_only: true}
   session-cache: {size: 64M, format: raw}
 services:
   web:

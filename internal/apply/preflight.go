@@ -168,6 +168,20 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 	for _, v := range existingVMs {
 		existingByName[v.Name] = v
 	}
+	// Scale-down extras: numbered replicas of a manifest service
+	// beyond the desired count. Apply stops/removes them before
+	// starting the desired set, so they are not foreign holders
+	// of volumes/IPs/ports and must not false-conflict re-apply
+	// (queue 3 -> 1 with shop-queue-001/002 still running).
+	extras := scaleDownExtras(y, proj, existingVMs)
+	for _, name := range sortedKeysOf(extras) {
+		s := extras[name]
+		desired := s.Replicas
+		if desired < 1 {
+			desired = 1
+		}
+		warnings = append(warnings, fmt.Sprintf("scale-down: vm %s (service %s, replicas: %d) will be stopped and removed; its volumes are kept", name, s.Name, desired))
+	}
 
 	// Expanded VM names + adopt check.
 	expanded := map[string]string{} // vm name -> service
@@ -295,6 +309,9 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 		if _, ours := expanded[v.Name]; ours {
 			continue
 		}
+		if _, extra := extras[v.Name]; extra {
+			continue
+		}
 		if v.IP != "" && v.Network != "" {
 			if owner, dup := ipClaims[v.Network+"/"+v.IP]; dup {
 				problem("static IP %s on network %s (%s) is already used by existing vm %s", v.IP, v.Network, owner, v.Name)
@@ -392,8 +409,13 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 		}
 	}
 	// A running foreign VM already writing the same volume/path.
+	// Scale-down extras are excluded: apply removes them before
+	// the desired replica mounts its (per-replica) volume.
 	for _, v := range existingVMs {
 		if _, ours := expanded[v.Name]; ours {
+			continue
+		}
+		if _, extra := extras[v.Name]; extra {
 			continue
 		}
 		if v.State != "running" && v.State != "paused" {
@@ -481,7 +503,10 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 			problem("volume %s already exists as %s, manifest wants format %s; apply cannot reformat it — rename the volume or koto volume rm %s first",
 				v.Name, existing.EffectiveFormat(), v.Format, v.Name)
 		}
-		if v.Size != "" {
+		// Squashfs size is packed-content size, not capacity:
+		// a seed of .keep packs to ~4KB and manifest size: does
+		// not apply, so it is never drift (models 4KB vs 2G).
+		if v.Size != "" && existing.EffectiveFormat() != "squashfs" {
 			want, serr := util.ParseSize(v.Size)
 			if serr != nil {
 				problem("volume %s: %v", v.Name, serr)

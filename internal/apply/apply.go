@@ -181,7 +181,40 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if v.Mount != "" {
 			util.Outf("warning: volume %s mount: %s is not auto-attached in koto: 1; attach it from a service volumes: [%s:%s]", v.Name, v.Mount, v.Name, v.Mount)
 		}
-		if _, err := volume.Load(v.Name); err == nil {
+		if existing, err := volume.Load(v.Name); err == nil {
+			// Tiny squashfs packed from an empty seed: repack
+			// safely when the seed now has content and no
+			// running VM has it attached. ID is preserved.
+			seedPath := v.Seed
+			if seedPath != "" && !filepath.IsAbs(seedPath) {
+				seedPath = filepath.Join(baseDir, seedPath)
+			}
+			attachedRunning := false
+			for _, ev := range vm.List() {
+				if ev.State != "running" && ev.State != "paused" {
+					continue
+				}
+				for _, m := range ev.Mounts {
+					if m.Volume == v.Name {
+						attachedRunning = true
+					}
+				}
+			}
+			if squashfsRecreateNeeded(existing, seedPath, attachedRunning) {
+				oldID := existing.ID
+				if err := volume.Remove(v.Name); err != nil {
+					return err
+				}
+				if err := volume.Group([]string{"create", "--format", "squashfs", "--seed", seedPath, v.Name}, vm.VolumeHooks()); err != nil {
+					return err
+				}
+				if rec, err := volume.Load(v.Name); err == nil && oldID != "" {
+					rec.ID = oldID
+					_ = volume.Save(rec)
+				}
+				util.Outf("volume/%s  recreated (squashfs seed now has content)", v.Name)
+				continue
+			}
 			util.Outf("volume/%s  unchanged", v.Name)
 			continue
 		}
@@ -581,6 +614,14 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			failed[s.Name] = true
 			continue
 		}
+		// Scale down first: extra numbered replicas (queue
+		// 3 -> 1) must release their volume/IP before the
+		// desired set starts, not after it.
+		if err := scaleDownReplicas(proj, s, c); err != nil {
+			failures = append(failures, s.Name+" scale-down: "+err.Error())
+			failed[s.Name] = true
+			continue
+		}
 		svcFailed := false
 		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
 			if err := applyOne(s, vmName); err != nil {
@@ -591,9 +632,6 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		}
 		if svcFailed {
 			failed[s.Name] = true
-		}
-		if err := scaleDownReplicas(proj, s, c); err != nil {
-			failures = append(failures, s.Name+" scale-down: "+err.Error())
 		}
 	}
 	if len(failures) > 0 {
