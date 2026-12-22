@@ -45,7 +45,9 @@ func ImageGroup(rest []string, deps Deps) error {
 		return TagCmd(args)
 	case "rm":
 		return RmiCmd(args, deps)
-	case "pull", "push":
+	case "pull":
+		return PullCmd(args)
+	case "push":
 		return RegistryRemoved("image " + verb)
 	case "history":
 		return historyCmd(args)
@@ -165,7 +167,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		if err != nil {
 			return err
 		}
-		return errs.Fail(errs.ExitUsage, "image %s is local only (no registry); rebuild with: koto build -f firecracker-build.yml -t %s . or re-import: koto import <archive.tar>", args[0], img.Ref())
+		return errs.Fail(errs.ExitUsage, "image %s has no recorded recipe; rebuild with: koto build -f firecracker-build.yml -t %s . or re-pull: koto pull %s", args[0], img.Ref(), img.Ref())
 	case "cache":
 		if len(args) >= 1 && args[0] == "clear" {
 			if len(args) == 2 {

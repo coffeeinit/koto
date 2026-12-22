@@ -1,5 +1,5 @@
 // Package osbase lists/imports minimal guest base images (koto os ls|import).
-// Local only: koto has no registry, bases come from local archives.
+// Bases from local archives or pulled from public registries.
 package osbase
 
 import (
@@ -25,13 +25,16 @@ func Group(rest []string) error {
 		}
 		return importBase(args)
 	case "pull":
-		return image.RegistryRemoved("os pull")
+		if len(args) != 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsageOsPull)
+		}
+		return image.PullCmd(args)
 	case "ls", "list":
 		return ls(args)
 	case "-h", "--help", "help":
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "unknown os command %q. usage: koto os <import|ls>", verb)
+	return errs.Fail(errs.ExitUsage, "unknown os command %q. "+cli.UsageOs, verb)
 }
 
 // importBase converts a local docker-save/OCI archive into os/<name>.

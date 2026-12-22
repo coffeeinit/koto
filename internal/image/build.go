@@ -250,10 +250,10 @@ func findYMLImage(y *KotoYML, target string) (YMLImage, bool) {
 }
 
 // preflightBuild checks every selected image before building any:
-// from: bases must be in the local store (koto has no registry —
-// a remote ref like docker.io/library/adminer:4 is never pulled),
-// and copy: sources must exist under the build context. All
-// problems are listed together with the local-import fix.
+// copy: sources must exist, local base archives must exist, and
+// from: refs must parse. A base missing from the local store is
+// NOT a problem: it will be pulled from the public registry the
+// ref names (docker.io default, ghcr.io/, quay.io/, ...).
 func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 	var problems []string
 	seenBase := map[string]bool{}
@@ -291,12 +291,13 @@ func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 					if _, err := os.Stat(archivePath); err != nil {
 						problems = append(problems, fmt.Sprintf("image %s: local base archive %s not found (looked in %s)", yi.Name, base, archivePath))
 					}
-				} else if strings.HasPrefix(base, "oci://") || strings.HasPrefix(base, "docker://") {
-					problems = append(problems, fmt.Sprintf("image %s: base %s is a registry ref (koto has no registry, nothing is pulled); use a local archive: oci-archive:<file.tar>, docker-archive:<file.tar>, or oci-dir:<layout-dir>", yi.Name, yi.From))
 				} else if !local {
-					problems = append(problems, fmt.Sprintf(
-						"image %s: base %s not in local store (koto has no registry, nothing is pulled); import it first: docker pull %s && docker save %s -o base.tar && koto import base.tar",
-						yi.Name, yi.From, yi.From, yi.From))
+					// Will pull from the named public registry at
+					// build time; only an unparseable ref fails here.
+					refName := strings.TrimPrefix(strings.TrimPrefix(base, "oci://"), "docker://")
+					if _, err := ResolvePullRef(refName); err != nil {
+						problems = append(problems, fmt.Sprintf("image %s: base %s: %v", yi.Name, yi.From, err))
+					}
 				}
 			}
 		}
@@ -440,10 +441,9 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 
 // EnsureImageForRun checks whether imageArg is in the local store.
 // If missing, it builds from ymlPath (or the build config) when a
-// matching images.<name> recipe exists. Local only: koto has no
-// registry, so a missing image with no recipe is an error pointing
-// at koto build / koto import. pullPolicy: missing|always|never —
-// always forces a local rebuild, never requires the local image.
+// matching images.<name> recipe exists, else pulls from the public
+// registry the ref names (docker.io default, ghcr.io/, ...).
+// pullPolicy: missing|always|never (Docker semantics).
 func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 	if pullPolicy == "" {
 		pullPolicy = "missing"
@@ -492,5 +492,15 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		}
 	}
 
-	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store (koto has no registry); build it: koto build -f firecracker-build.yml -t %s . or import it: docker save %s -o image.tar && koto import image.tar", imageArg, imageArg, imageArg)
+	// No local recipe: pull from the named public registry.
+	if pullRef, err := ResolvePullRef(imageArg); err == nil {
+		util.Outf("image %s not present locally; pulling from %s...", imageArg, pullRef.Registry)
+		if perr := PullCmd([]string{imageArg}); perr != nil {
+			return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store and pull from %s failed: %v", imageArg, pullRef.Registry, perr)
+		}
+		if img, ok := lookupLocal(); ok {
+			return img, nil
+		}
+	}
+	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store; build it: koto build -f firecracker-build.yml -t %s . or pull it: koto pull %s", imageArg, imageArg, imageArg)
 }

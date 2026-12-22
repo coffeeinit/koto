@@ -22,8 +22,9 @@ It manages:
 
 Kubernetes-style resources and multi-node scheduling are reserved for v2.
 
-Command inventory: **371 commands** (registry commands removed —
-koto has no registry; images are built/imported locally).
+Command inventory: **373 commands** (pull from public registries
+such as docker.io/ghcr.io; koto has no registry of its own —
+no push/login/logout/search).
 
 ---
 
@@ -132,16 +133,19 @@ koto image mount <image>
 koto image unmount <image>
 
 koto image convert <image>
+koto image pull <image>
+koto pull <image>
 ```
 
 ### Image responsibilities
 
 Koto must manage:
 
-- Local OCI layouts/archives (`oci-dir:`, `oci-archive:`,
-  `docker-archive:`) and Docker-save tarballs — koto has no
-  registry; push/pull/login/logout/search/registry/manifest
-  commands are removed and error pointing to local import.
+- Pull from public OCI registries the user names (`docker.io/`
+  default, `ghcr.io/`, `quay.io/`, ...) plus local OCI
+  layouts/archives and Docker-save tarballs. Koto has no registry
+  of its own: push/login/logout/search/registry/manifest are
+  removed and error plainly.
 - Manifest inspection (local layouts).
 - Layer extraction.
 - Image configuration.
@@ -1265,7 +1269,7 @@ Mark uncertain operations `[verify]` until the exact binary and schema pass test
 
 ## P2 — Images
 
-- Local OCI layout/archive import (no registry).
+- Public registry pull (docker.io/ghcr.io/...) + local OCI layout/archive import. No koto registry.
 - Image manifest parsing.
 - Layer extraction.
 - Root filesystem conversion.

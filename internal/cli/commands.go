@@ -9,7 +9,7 @@ type V1Command struct {
 	Status string
 }
 
-// V1Commands is the full v1 inventory (371 commands; registry commands removed — local import only).
+// V1Commands is the full v1 inventory (373 commands; pull from public registries, no koto registry).
 var V1Commands = []V1Command{
 	{"agent install", "blocked-no-kvm"},
 	{"agent logs", "implemented+tested"},
@@ -83,6 +83,7 @@ var V1Commands = []V1Command{
 	{"image mount", "implemented-untested"},
 	{"image promote", "implemented-untested"},
 	{"image prune", "implemented-untested"},
+	{"image pull", "implemented+tested"},
 	{"image rebuild", "implemented-untested"},
 	{"image ref", "implemented-untested"},
 	{"image rm", "implemented+tested"},
@@ -172,6 +173,7 @@ var V1Commands = []V1Command{
 	{"preset ls", "implemented+tested"},
 	{"preset rm", "implemented+tested"},
 	{"ps", "implemented+tested"},
+	{"pull", "implemented+tested"},
 	{"rename", "implemented+tested"},
 	{"rm", "implemented+tested"},
 	{"rmi", "implemented+tested"},

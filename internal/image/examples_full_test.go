@@ -30,8 +30,8 @@ func TestExamplesFullLoads(t *testing.T) {
 }
 
 // Root + examples/full build files: copy sources exist, and missing
-// from: bases fail preflight plainly (no registry pull).
-func TestFullBuildPreflightLocalOnly(t *testing.T) {
+// from: bases pass preflight (they pull from docker.io at build).
+func TestFullBuildPreflightPullBases(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	for _, tc := range []struct{ yml, ctx string }{
 		{"../../firecracker-build.yml", "../.."},
@@ -41,19 +41,15 @@ func TestFullBuildPreflightLocalOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.yml, err)
 		}
-		err = preflightBuild(y.Images, tc.yml, tc.ctx)
-		if err == nil || !strings.Contains(err.Error(), "no registry") {
-			t.Fatalf("%s preflight err = %v, want no-registry base error", tc.yml, err)
-		}
-		if strings.Contains(err.Error(), "copy src") {
-			t.Fatalf("%s copy paths must resolve: %v", tc.yml, err)
+		if err := preflightBuild(y.Images, tc.yml, tc.ctx); err != nil {
+			t.Fatalf("%s preflight err = %v, want pass (bases pull, copy paths resolve)", tc.yml, err)
 		}
 	}
 }
 
-// Missing bases: all listed in one preflight error, plain local-import
-// workflow, no network. A base built earlier in the same file passes.
-func TestPreflightMissingBasesAllListed(t *testing.T) {
+// Missing registry bases pass preflight (pulled at build from the
+// named registry); missing local archives + copy sources still fail.
+func TestPreflightMissingBasesWillPull(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	sel := []YMLImage{
 		{Name: "a", From: "redis:7-alpine"},
@@ -61,17 +57,12 @@ func TestPreflightMissingBasesAllListed(t *testing.T) {
 		{Name: "c", From: "a"},
 		{Name: "d", From: "oci://ghcr.io/acme/x:1"},
 	}
-	err := preflightBuild(sel, "firecracker-build.yml", ".")
-	if err == nil {
-		t.Fatal("want preflight error")
+	if err := preflightBuild(sel, "firecracker-build.yml", "."); err != nil {
+		t.Fatalf("registry bases must pass preflight (will pull): %v", err)
 	}
-	msg := err.Error()
-	for _, want := range []string{"redis:7-alpine", "ghcr.io/acme/queue:1", "docker save", "koto import", "nothing is pulled", "oci-archive:"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("preflight error missing %q:\n%s", want, msg)
-		}
-	}
-	if strings.Contains(msg, "image c:") {
-		t.Errorf("base built earlier in file must pass:\n%s", msg)
+	bad := []YMLImage{{Name: "e", From: "oci-archive:/nonexistent/base.tar"}}
+	if err := preflightBuild(bad, "firecracker-build.yml", "."); err == nil ||
+		!strings.Contains(err.Error(), "local base archive") {
+		t.Fatalf("missing archive err = %v", err)
 	}
 }

@@ -30,9 +30,9 @@ api; adminer out db only, in host:8082; jobs out db only.
 | `defaults.boot.cmdline` | `defaults.boot.args` / `firecracker.boot-source.boot_args` |
 | `defaults.vm.smt/entropy` | `defaults.vm.smt`, `defaults.entropy.enabled` |
 | `defaults.security` jailer/seccomp/pid_ns | `defaults.security` (same); `mitigations/netns:true` dropped: jailer `netns:` takes a path, mitigations are host CPU config |
-| `defaults.metrics/update` | no home: `firecracker.metrics` per service; updates are rebuild/re-import + manual rollout (no registry) |
+| `defaults.metrics/update` | no home: `firecracker.metrics` per service; updates are rebuild/re-pull + manual rollout (no koto registry) |
 | top `env` | `firecracker.yml` env (same); top `env_file` -> per-service `env_file:` |
-| `registries` | removed: koto has no registry; bases are local store / local archive only |
+| `registries` | removed: no koto registry; bases pull from docker.io/ghcr.io/... or local archive |
 | `kernels` file/url/sha256/arch/version/default | `kernels:` path/url/sha256/arch/version/default (same) |
 | `kernels.cmdline/modules/features/initrd` | cmdline -> `boot.args`; initrd -> `firecracker.boot-source.initrd_path`; modules/features no home (kernel build property) |
 | `images.*.from/fs/size/compression/block_size` | build `from/format/size/squashfs_comp` (block_size: mksquashfs default, no key) |

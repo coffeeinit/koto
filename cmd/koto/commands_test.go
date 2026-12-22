@@ -85,7 +85,7 @@ func TestV1CommandInventory(t *testing.T) {
 			t.Errorf("top-level command %q has no help entry", top)
 		}
 	}
-	if len(reg) != 371 {
-		t.Errorf("v1 inventory = %d commands, want 371 (update doc, registry, docs/COMMANDS.md together)", len(reg))
+	if len(reg) != 373 {
+		t.Errorf("v1 inventory = %d commands, want 373 (update doc, registry, docs/COMMANDS.md together)", len(reg))
 	}
 }

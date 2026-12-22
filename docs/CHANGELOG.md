@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased — registry removed, cmd/koto restructure
+## Unreleased — no koto registry, public pull, cmd/koto restructure
 
-- **No registry.** Removed push/pull/login/logout/search, registry
-  ls|add|inspect|login|logout|rm|search, manifest inspect|create,
-  image pull/push, compose pull, os pull (now `os import ARCHIVE`).
-  Removed commands error plainly pointing to local import. Users
-  build their own image: `koto build -f firecracker-build.yml`, or
-  `docker build` + `docker save` + `koto import`, or OCI layout
-  `koto convert oci-dir:/oci-archive:/docker-archive:`. Base images
-  local store / local archive only. Commands 385 -> 371.
+- **No koto registry; pull public images.** Removed push/login/
+  logout/search, registry ls|add|inspect|login|logout|rm|search,
+  manifest inspect|create, image push, compose pull. Kept/restored
+  pull from public registries the user names: `koto pull alpine`
+  (docker.io), `koto pull docker.io/library/adminer:4`,
+  `koto pull ghcr.io/owner/image:tag`; build `from:` bases pull on
+  first build; anonymous, private via `KOTO_PULL_TOKEN` or
+  `KOTO_PULL_USERNAME`/`KOTO_PULL_PASSWORD`; `KOTO_NO_PULL=1`
+  offline. Commands 385 -> 373.
 - Entry point moved to `cmd/koto/main.go`: build with
   `go build -o koto ./cmd/koto`.
 - Full shop example restored at `examples/full/` on top of the

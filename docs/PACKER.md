@@ -40,9 +40,8 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
 - Dockerfile builds are unsupported (error suggests firecracker.yml/packer).
 - Exec steps run in a builder rootfs: provider base image
   (`node:22-alpine` / `php:8.3-cli-alpine` / `python:3.12-alpine`)
-  must already be in koto's local store (koto has no registry;
-  import it once with `docker save` + `koto import`), or use
-  `KOTO_BUILDER_ROOTFS`. A missing base fails with those instructions.
+  is pulled from docker.io on first use if not in the local store,
+  or use `KOTO_BUILDER_ROOTFS`.
 - **Builder isolation** (`internal/image/builder_isolation.go` +
   `internal/supervisor/builder_vm.go`): on a KVM host (`/dev/kvm`
   accessible) exec steps run in a **throwaway builder microVM** booted

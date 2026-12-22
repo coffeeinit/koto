@@ -162,7 +162,7 @@ koto build --builder packer -t my-app:latest .
 koto run -d --name my-app -p 3000:3000 my-app:latest
 ```
 
-Install/build steps run in a **throwaway builder microVM** on KVM hosts (own guest kernel, NAT egress for installs, host localhost isolated, no published ports); without KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled builder-rootfs **chroot on the host kernel** (trusted code only; the progress line says which backend ran, and a builder-VM failure never silently downgrades). A builder base image must already be in the local store (import it once: `docker save <base> -o base.tar && koto import base.tar`) or be provided via `KOTO_BUILDER_ROOTFS`; koto has no registry and never pulls it. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `firecracker-build.yml`.
+Install/build steps run in a **throwaway builder microVM** on KVM hosts (own guest kernel, NAT egress for installs, host localhost isolated, no published ports); without KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled builder-rootfs **chroot on the host kernel** (trusted code only; the progress line says which backend ran, and a builder-VM failure never silently downgrades). A builder base image is pulled from docker.io on first use if not in the local store, or provided via `KOTO_BUILDER_ROOTFS`. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `firecracker-build.yml`.
 
 **3. GitHub / git URL** — shallow-clones, detects `firecracker-build.yml` or packer app, removes the clone after:
 
@@ -256,7 +256,7 @@ Volumes survive VM removal unless explicitly deleted. For databases use the reco
 | :-- | :-- |
 | **VM lifecycle** | `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `exec`, `cp`, `attach`, `logs`, `stats`, `top`, `inspect`, `port`, `events`, `console` |
 | **Firecracker controls** (`koto vm ...`) | `machine-config`, `cpu-config`, `boot-source`, `drive`, `pmem`, `device-passthrough`, `network-interface`, `vsock`, `balloon`, `hotplug-memory`, `entropy`, `serial`, `mmds`, `enclave`, `metrics`, `api` |
-| **Images (local only, no registry)** | `build`, `convert`, `import`, `tag`, `rmi`, `save`, `load`, `image ...`, `os import`, `kernel ...` |
+| **Images** | `pull`, `build`, `convert`, `import`, `tag`, `rmi`, `save`, `load`, `image ...`, `os import|pull`, `kernel ...` |
 | **Storage and networks** | `volume ...`, `network ...`, `snapshot ...`, `checkpoint ...` |
 | **Security** | `jailer ...`, `security ...`, `cpu-template ...` |
 | **Declarative** | `apply`, `diff`, `delete`, `get`, `compose`, `init` |
@@ -272,22 +272,23 @@ Use `koto help <command>` for flags. Help text lives in one central file and is 
 
 **Roadmap:** v1 is single-host CLI (beta now). Next is the **koto-central** web UI (Docker-Desktop-like dashboard; its backend runs on the host and talks to the CLI/`api.sock`, the UI owns auth — the Firecracker API itself is never exposed). **v1.1** adds node/cluster registration, only after v1 is stable in real use. No cluster features are faked in v1: `koto node detail` reports `standalone`.
 
-## No registry — local import
+## Pull public images — no koto registry
 
-koto has **no registry**: no push/pull/login/logout/search. Build your
-own image and import it locally:
+koto has **no registry of its own**: no push/login/logout/search.
+Pulling from public registries the user names works (anonymous by
+default; private via `KOTO_PULL_TOKEN` or
+`KOTO_PULL_USERNAME`/`KOTO_PULL_PASSWORD`):
 
 ```bash
-koto build -f firecracker-build.yml -t name:tag .
-# or bring a Docker/OCI image in as a local archive:
+koto pull alpine:3.20                          # docker.io default
+koto pull docker.io/library/adminer:4
+koto pull ghcr.io/owner/image:tag              # any OCI registry host
+koto build -f firecracker-build.yml -t name:tag .   # from: bases pull on first build
 docker build -t name:tag . && docker save name:tag -o image.tar && koto import image.tar
-koto convert oci-dir:./layout -t name:tag    # or oci-archive:image.tar / docker-archive:image.tar
-koto os import base.tar [name]                # guest OS base, local archive only
+koto convert oci://ghcr.io/owner/image:tag -t name:tag
 ```
 
-Local image ops stay: `save`/`export`/`tag`/`rmi`/`inspect`/`history`.
-Base images (`from:`) must already be in the local store or a local
-archive. Removed registry commands error plainly and point here.
+`KOTO_NO_PULL=1` disables pulling (offline/local-store only).
 
 Share images as files: `koto save --format oci -o image.tar` (OCI
 layout tar) or a koto tar; `koto load`/`koto import` auto-detects

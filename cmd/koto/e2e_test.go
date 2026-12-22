@@ -137,18 +137,15 @@ func TestEndToEndWorkflow(t *testing.T) {
 	defer regSrv.Close()
 	regHost := strings.TrimPrefix(regSrv.URL, "http://")
 
-	// 2. Version, Init, Registry Add/LS/Inspect/Search
+	// 2. Version; own-registry commands are removed (pull only).
 	if err := dispatch([]string{"version"}); err != nil {
 		t.Fatalf("koto version: %v", err)
 	}
-	if err := dispatch([]string{"registry", "add", "local", regSrv.URL}); err != nil {
-		t.Fatalf("koto registry add: %v", err)
+	if err := dispatch([]string{"registry", "ls"}); err == nil {
+		t.Fatal("koto registry ls must error: koto has no registry of its own")
 	}
-	if err := dispatch([]string{"registry", "ls"}); err != nil {
-		t.Fatalf("koto registry ls: %v", err)
-	}
-	if err := dispatch([]string{"registry", "search", "py-sandbox"}); err != nil {
-		t.Fatalf("koto registry search: %v", err)
+	if err := dispatch([]string{"push", "alpine:3.20"}); err == nil {
+		t.Fatal("koto push must error: koto has no registry of its own")
 	}
 
 	// 3. Pure-Go OCI Pull (--native)

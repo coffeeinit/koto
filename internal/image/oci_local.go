@@ -1,8 +1,7 @@
 package image
 
-// Local OCI/docker archive parsing only. Koto has no registry client:
-// users build images themselves (koto build, or docker build + docker
-// save, or an OCI layout) and import the local artifact.
+// Local OCI/docker archive parsing (shared layer extraction with
+// the public-registry pull client in oci_pull.go).
 
 import (
 	"archive/tar"

@@ -329,7 +329,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 				}
 				break
 			}
-			baseImg, cached, err := resolveLocalBase(baseName, rep)
+			baseImg, cached, err := resolveOrPullBase(baseName, rep)
 			if err != nil {
 				return err
 			}
@@ -623,15 +623,14 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	return nil
 }
 
-// resolveLocalBase returns the base image and whether it was already
-// in the local store (truthful CACHED FROM). Local only: a base is a
-// local store image or a local OCI/docker archive (oci-archive:,
-// docker-archive:, oci-dir:). No registry fetch.
-func resolveLocalBase(baseName string, rep *progressReporter) (*Image, bool, error) {
-	if strings.HasPrefix(baseName, "oci://") || strings.HasPrefix(baseName, "docker://") {
-		return nil, false, errs.Fail(errs.ExitBuild, "base %s: registry refs were removed (koto has no registry); use a local archive instead: oci-archive:<file.tar>, docker-archive:<file.tar>, or oci-dir:<layout-dir>", baseName)
-	}
-	if strings.HasPrefix(baseName, "oci-archive:") || strings.HasPrefix(baseName, "docker-archive:") ||
+// resolveOrPullBase returns the base image and whether it was already
+// in the local store (truthful CACHED FROM; a pulled base is not).
+// Local store first, local archive next, else pull from the public
+// registry the ref names (docker.io default, ghcr.io/, quay.io/, ...).
+func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, bool, error) {
+	baseName = strings.TrimPrefix(strings.TrimPrefix(baseName, "oci://"), "docker://")
+	if strings.HasPrefix(baseName, "oci-archive:") ||
+		strings.HasPrefix(baseName, "docker-archive:") ||
 		strings.HasPrefix(baseName, "oci-dir:") {
 		tmpTag := "koto-base-" + util.RandSuffix(6) + ":latest"
 		if err := convertSingleSource(baseName, nil, nil, convertOptions{TargetTag: tmpTag, progress: rep}); err != nil {
@@ -643,12 +642,30 @@ func resolveLocalBase(baseName string, rep *progressReporter) (*Image, bool, err
 	if baseImg, err := ResolveImage(baseName); err == nil {
 		return baseImg, true, nil
 	}
-	if pullRef, err := ResolveLocalRef(baseName); err == nil {
+	if pullRef, err := ResolvePullRef(baseName); err == nil {
 		if baseImg, err := LoadImage(pullRef); err == nil {
 			return baseImg, true, nil
 		}
 	}
-	return nil, false, errs.Fail(errs.ExitBuild, "base image %s not in local store (koto has no registry); build it (koto build -f firecracker-build.yml -t %s .) or import it: docker save %s -o base.tar && koto import base.tar", baseName, baseName, baseName)
+	pullRef, err := ResolvePullRef(baseName)
+	if err != nil {
+		return nil, false, err
+	}
+	if rep != nil {
+		rep.plain("base-image", "resolve "+baseName+" (not in local store, pulling from "+pullRef.Registry+" via OCI v2)", 0)
+	}
+	pullArgs := []string{baseName}
+	if rep != nil && rep.json {
+		pullArgs = []string{"--json", baseName}
+	}
+	if perr := PullCmd(pullArgs); perr != nil {
+		return nil, false, errs.Fail(errs.ExitBuild, "base image %s not found locally and pull from %s failed: %v", baseName, pullRef.Registry, perr)
+	}
+	if baseImg, err := ResolveImage(baseName); err == nil {
+		return baseImg, false, nil
+	}
+	img, err := LoadImage(pullRef)
+	return img, false, err
 }
 
 func parseStepCommand(args string) []string {

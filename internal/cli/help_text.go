@@ -21,15 +21,15 @@ Host & Declarative
   completion bash|zsh|fish
   system info|status|start|stop|restart|logs|prune|df
   host top|capacity
-  os import|ls
+  os import|pull|ls
   profile create|ls|use|inspect
   preset ls|create|inspect|rm
 
 Images and builds
-  build, build cache ls|prune, convert
+  build, build cache ls|prune, convert, pull
   image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
-        prune|mount|unmount|convert
-  save|load|tag|rmi|history|commit|export|import
+        prune|mount|unmount|convert|pull
+  save|load|tag|rmi|history|commit|export|import|pull
   kernel ls|add|inspect|rm
 
 Virtual machines
@@ -61,7 +61,8 @@ Snapshots, access and observability
   compose up|down|ps|logs|config|build|restart|stop|start|exec|rm|top
 
 Environment: KOTO_HOME (state folder, default /var/lib/koto), KOTO_KERNEL (vmlinux),
-No registry: images are built/imported locally (koto build, koto import).
+Pull public images: koto pull [docker.io/|ghcr.io/|quay.io/]REPO[:TAG].
+No koto registry: no push/login/search.
 Exit codes: 0 ok, 1 failed, 2 usage/not implemented, 3 not found,
 4 host problem, 5 build failed.
 
@@ -73,7 +74,7 @@ var UsageByCmd = map[string]string{
 	"run": `usage: koto run [-d] [flags] IMAGE [COMMAND...]
 
 Checks if IMAGE exists locally; if missing, automatically builds it from firecracker-build.yml
-(if declared; local only, no registry), then boots a Firecracker
+(if declared), else pulls it from its public registry, then boots a Firecracker
 v1.19.0 microVM. When -f firecracker.yml (or cwd firecracker.yml) is referenced, unset VM/
 network/security parameters are inherited from firecracker.yml; CLI flags always override.
 
@@ -82,7 +83,7 @@ network/security parameters are inherited from firecracker.yml; CLI flags always
   --hostname HOST             Guest hostname
   -f, --file PATH             Optional firecracker.yml recipe/config path
                               (koto.yml legacy alias, deprecated)
-  --pull missing|always|never Local image policy: always=force local rebuild (default missing)
+  --pull missing|always|never Image policy: pull from public registry when missing (default), always, or never
   --label K=V                 Labels (repeatable)
   --cpus N                    vCPU count (default 1, or the current profile)
   --memory MiB                Memory (default 256, or the current profile)
@@ -237,7 +238,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   cat IMAGE PATH, ls-files IMAGE         Read/list files in the rootfs
   verify IMAGE                           Check kernel, rootfs (squashfs/ext4) and digest
   tag SRC DST, rm IMAGE..., prune [-f]   Name/remove unused images
-  import ARCHIVE, convert ARCHIVE        local image import (no registry)
+  pull [REGISTRY/]REPO[:TAG]             Pull from docker.io/ghcr.io/quay.io/...
   history IMAGE                          Steps and size per step
   diff IMAGE-A IMAGE-B                   Compare image sizes
   export IMAGE -o FILE [--format koto|oci], export-rootfs IMAGE -o FILE
@@ -486,7 +487,8 @@ Firecracker 1.19.0 binary/process operations.
 `,
 	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
 	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
-	"os":              "usage: koto os <import|ls>\n\nGuest OS base images from local archives (no registry).\n",
+	"os":              "usage: koto os <import|pull|ls>\n\nGuest OS base images: local archive import or public registry pull.\n",
+	"pull":            "usage: koto pull [--json] [--format squashfs|ext4] [--force] [REGISTRY/]REPO[:TAG]\n\nPull from a public OCI registry (docker.io default, ghcr.io/, quay.io/, ...).\nAnonymous by default; private: KOTO_PULL_TOKEN or KOTO_PULL_USERNAME/KOTO_PULL_PASSWORD.\nKoto has no registry of its own: no push/login/search.\n",
 	"save":            "usage: koto save IMAGE [-o FILE] [--format koto|oci]\n\nSave a local image to a tar archive (docker save equivalent).\n--format oci writes a standard OCI layout tar.\n",
 	"history":         "usage: koto history IMAGE\n\nImage build steps and sizes (alias of koto image history).\n",
 	"commit":          "usage: koto commit VM [IMAGE:TAG]\n\nCommit a VM rootfs as a new image (alias of koto vm commit).\n",
@@ -666,7 +668,9 @@ to clear it.
 	UsageNetworkRouteC3Fc               = "usage: koto network route <ls|add|rm> [CIDR] [via GATEWAY] [dev DEVICE]"
 	UsageNetworkRouteCa10               = "usage: koto network route <ls|add|rm>"
 	UsageNetworkUpdate                  = "usage: koto network update NAME [--subnet CIDR]"
-	UsageOs                             = "usage: koto os <import|ls>"
+	UsageOs                             = "usage: koto os <import|pull|ls>"
+	UsageOsPull                         = "usage: koto os pull [REGISTRY/]REPO[:TAG]"
+	UsagePull                           = "usage: koto pull [--json] [--format squashfs|ext4] [--force] [REGISTRY/]REPO[:TAG]\n"
 	UsageOsImport                       = "usage: koto os import ARCHIVE.tar [NAME[:TAG]]\n"
 	UsageOsLs                           = "usage: koto os ls\n"
 	UsagePortLs                         = "usage: koto port [ls] [VM]"

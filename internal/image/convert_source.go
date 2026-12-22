@@ -26,9 +26,9 @@ type dockerSaveEntry struct {
 	Layers   []string `json:"Layers"`
 }
 
-// unpackConvertSource resolves a LOCAL OCI image (oci-layout dir,
-// oci-archive tar) or Docker image (docker save tar, docker-archive:)
-// into bundleDir. No registry: oci:// and docker:// refs are errors.
+// unpackConvertSource resolves an OCI image into bundleDir: local
+// layout/archive, Docker save tar, or oci:// / docker:// refs pulled
+// from the public registry they name (docker.io default).
 func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressReporter) (inferredTag, detectedType string, err error) {
 	if sourceFormat == "" {
 		sourceFormat = "auto"
@@ -63,7 +63,18 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		return tag, "docker-archive", err
 
 	case strings.HasPrefix(src, "oci://"), strings.HasPrefix(src, "docker://"):
-		return "", "", errs.Fail(errs.ExitUsage, "%s: registry refs were removed (koto has no registry); use a local archive: oci-archive:<file.tar>, docker-archive:<file.tar>, oci-dir:<layout-dir>, or a docker save tarball path", src)
+		refName := strings.TrimPrefix(strings.TrimPrefix(src, "oci://"), "docker://")
+		ref, err := ResolvePullRef(refName)
+		if err != nil {
+			return "", "", err
+		}
+		if rep != nil {
+			rep.plain("convert", "resolve "+refName+" (pulling from "+ref.Registry+" via OCI v2)", 0)
+		}
+		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
+			return "", "", err
+		}
+		return ref.String(), "oci-registry", nil
 	}
 
 	// Local directory (OCI image layout)?
@@ -82,7 +93,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		return tag, kind, err
 	}
 
-	return "", "", errs.Fail(errs.ExitUsage, "%s is not a local file (koto has no registry); convert a local artifact: docker save <image> -o image.tar && koto convert image.tar, or oci-archive:/docker-archive:/oci-dir: paths", src)
+	return "", "", errs.Fail(errs.ExitUsage, "%s is not a local file; pull it first (koto pull %s) or convert oci://%s, a docker save tarball, or oci-archive:/docker-archive:/oci-dir: paths", src, src, src)
 }
 
 func unpackArchiveFile(archivePath, requiredKind, bundleDir string, rep *progressReporter) (string, error) {

@@ -115,9 +115,10 @@ koto stop py-test && koto rm py-test
 | Guest | `/koto-init` as PID 1 inside the microVM rootfs |
 
 Environment: `KOTO_HOME` (state root), `KOTO_KERNEL` (default vmlinux,
-wins over config/installed default). koto has no registry: images are
-built (`koto build -f firecracker-build.yml`) or imported locally
-(`docker save` + `koto import`, `koto convert oci-dir:`/`oci-archive:`).
+wins over config/installed default). Images pull from public
+registries (`koto pull [docker.io/|ghcr.io/]REPO[:TAG]`), are built
+(`koto build -f firecracker-build.yml`), or imported locally.
+Koto has no registry of its own: no push/login/search.
 
 ## How it runs (no daemon)
 
@@ -143,9 +144,9 @@ ports are published unless you pass `-p HOST:GUEST`**.
 
 | Docker | koto | Notes |
 |---|---|---|
-| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml`. No `koto pull` — koto has no registry; import a local archive instead (`docker save` + `koto import`) |
+| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml` or pulls the image from its public registry (`koto pull docker.io/...`, `ghcr.io/...`) |
 | `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
-| `docker images/tag/rmi/save/load` | `koto images/tag/rmi/save/load/import` | Local store/archives only, no registry, no daemon |
+| `docker images/tag/rmi/save/load/pull` | `koto images/tag/rmi/save/load/import/pull` | Pull from public registries; no koto registry (no push/login), no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |
 | `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `firecracker.yml` (`koto: 1` multi-service) |
 | `docker start/stop/kill/pause/rm/rename/wait/update` | same names in koto | stop = graceful signal, kill = stop Firecracker process, rm never deletes persistent volumes by default |

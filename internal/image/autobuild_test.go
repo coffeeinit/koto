@@ -75,24 +75,26 @@ func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 
 func TestBuildPackerMissingBuilderBaseLocalOnly(t *testing.T) {
 	installMockPackTools(t, "")
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
 	writeFile(t, filepath.Join(dir, "index.js"), "console.log(1)")
 	err := Build([]string{"--builder", "packer", "-t", "jsapp:latest", dir})
-	if err == nil || !strings.Contains(err.Error(), "not in local store") || !strings.Contains(err.Error(), "koto import") {
+	if err == nil || !strings.Contains(err.Error(), "not in local store") || !strings.Contains(err.Error(), "pull from docker.io failed") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestResolveBuilderRootfsFromLocalStore(t *testing.T) {
 	installMockPackTools(t, "")
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
-	// Missing base: local-only error with import instructions.
+	// Missing base + pull disabled: plain error naming the base.
 	if _, err := resolveBuilderRootfs("js", t.TempDir(), nil); err == nil ||
-		!strings.Contains(err.Error(), "node:22-alpine") || !strings.Contains(err.Error(), "docker save") {
+		!strings.Contains(err.Error(), "node:22-alpine") || !strings.Contains(err.Error(), "pull from docker.io failed") {
 		t.Fatalf("missing base err = %v", err)
 	}
 	// Imported base in local store resolves (rootfs is a tar here;
@@ -135,8 +137,9 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
-	// packer JS provider: exec install step -> builder base must be
-	// local (never host-exec, no registry fetch in tests).
+	// packer JS provider: exec install step -> builder base pulled
+	// (disabled here, never host-exec).
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
 	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "not in local store") {
 		t.Fatalf("packer js err = %v", err)

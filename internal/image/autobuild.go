@@ -128,9 +128,8 @@ func saveRootfsBundle(tag, bundle, fsFormat string, labels, stripPaths []string,
 	return nil
 }
 
-// builderBaseImage is the default toolchain rootfs per provider. It
-// must already be in the local store: koto has no registry, so the
-// user imports it once (docker save + koto import).
+// builderBaseImage is the default toolchain rootfs per provider,
+// pulled from docker.io on first use if not in the local store.
 func builderBaseImage(provider string) string {
 	switch provider {
 	case "js", "react":
@@ -145,7 +144,7 @@ func builderBaseImage(provider string) string {
 
 // resolveBuilderRootfs returns a writable builder rootfs dir: explicit
 // KOTO_BUILDER_ROOTFS, else extracted provider base image from store.
-// A missing base image fails with local-import instructions.
+// A missing base image is pulled from docker.io.
 func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, error) {
 	if dir := os.Getenv("KOTO_BUILDER_ROOTFS"); dir != "" {
 		if !util.FileExists(filepath.Join(dir, "bin")) && !util.FileExists(filepath.Join(dir, "usr")) {
@@ -163,7 +162,13 @@ func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, 
 	}
 	img, err := ResolveImage(base)
 	if err != nil {
-		return "", errs.Fail(errs.ExitBuild, "packer builder base %s not in local store (koto has no registry); import it once: docker pull %s && docker save %s -o base.tar && koto import base.tar — or set KOTO_BUILDER_ROOTFS to a toolchain rootfs", base, base, base)
+		if perr := PullCmd([]string{base}); perr != nil {
+			return "", errs.Fail(errs.ExitBuild, "packer builder base %s not in local store and pull from docker.io failed: %v — or set KOTO_BUILDER_ROOTFS to a toolchain rootfs", base, perr)
+		}
+		img, err = ResolveImage(base)
+		if err != nil {
+			return "", err
+		}
 	}
 	dst := filepath.Join(tmp, "builder-rootfs")
 	if err := extractRootfsToDir(img, dst); err != nil {

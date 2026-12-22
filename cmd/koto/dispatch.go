@@ -177,7 +177,9 @@ func dispatch(argv []string) error {
 		return image.SaveCmd(rest)
 	case "load":
 		return image.LoadCmd(rest)
-	case "push", "pull", "search", "registry", "login", "logout", "manifest":
+	case "pull":
+		return image.PullCmd(rest)
+	case "push", "search", "registry", "login", "logout", "manifest":
 		return image.RegistryRemoved(cmd)
 	case "convert":
 		return image.ConvertCmd(rest)

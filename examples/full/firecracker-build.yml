@@ -4,7 +4,8 @@
 # networking.firewall here is the baseline BAKED into each image (immutable
 # in-guest); firecracker.yml carries the host-operator mutable layer.
 # No Dockerfile: YAML recipe only (from/packages/copy/run).
-# No registry: every from: base must already be in the local store.
+# Bases pull from docker.io on first build (koto pull); explicit
+# hosts work too: from: ghcr.io/owner/image:tag. No koto registry.
 # Import bases first, e.g.:
 #   docker pull node:20-alpine && docker save node:20-alpine -o base.tar && koto import base.tar
 # Bases needed: node:20-alpine, nginx:alpine, postgres:16-alpine,
@@ -99,7 +100,7 @@ images:
         allow_out: []
         allow_in: ["10.20.0.12/32:5672/tcp"]
   adminer:
-    from: adminer:4
+    from: docker.io/library/adminer:4
     format: squashfs
     exposed: ["8080/tcp"]
     networking:

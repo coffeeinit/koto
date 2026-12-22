@@ -73,7 +73,7 @@ type testError struct{ s string }
 
 func (e *testError) Error() string { return e.s }
 
-// Local import path (no registry): docker save tarball -> koto convert.
+// Local import path: docker save tarball -> koto convert.
 func TestConvertDockerSaveTarballLocal(t *testing.T) {
 	installMockPackTools(t, "")
 	t.Setenv("KOTO_HOME", t.TempDir())
@@ -106,12 +106,14 @@ func TestConvertDockerSaveTarballLocal(t *testing.T) {
 	if img.Digest == "" || img.Size == 0 {
 		t.Fatalf("converted image incomplete: %+v", img)
 	}
-	// Registry refs are plain errors now.
+	// oci:// refs pull from the named registry (disabled here).
+	t.Setenv("KOTO_NO_PULL", "1")
 	if err := ConvertCmd([]string{"oci://docker.io/library/alpine:3.20"}); err == nil ||
-		!strings.Contains(err.Error(), "no registry") {
-		t.Fatalf("oci:// convert err = %v, want no-registry error", err)
+		!strings.Contains(err.Error(), "KOTO_NO_PULL") {
+		t.Fatalf("oci:// convert err = %v, want pull-disabled error", err)
 	}
-	if err := RegistryRemoved("pull"); err == nil || !strings.Contains(err.Error(), "koto import") {
+	// Own-registry commands stay removed, pointing at public pull.
+	if err := RegistryRemoved("push"); err == nil || !strings.Contains(err.Error(), "koto pull") {
 		t.Fatalf("RegistryRemoved err = %v", err)
 	}
 }
