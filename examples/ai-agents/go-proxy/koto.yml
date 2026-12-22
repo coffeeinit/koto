@@ -1,6 +1,6 @@
 # Go agent: module proxy + checksum DB only.
 # Policy is baked into the image: wherever this image runs, only
-# these hosts are reachable. Run-time may narrow, never widen.
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
 name: go-proxy
 tag: latest
 from: distroless/static

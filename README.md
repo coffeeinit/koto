@@ -4,8 +4,8 @@
 
 <h1>koto</h1>
 
-<p><b>Docker-style CLI for hardware-isolated Firecracker microVMs.</b><br/>
-One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
+<p><b>A CLI for Firecracker microVMs, like the Docker CLI for containers.</b><br/>
+Firecracker is the VMM; koto does not replace it. One static Go binary, no daemon.</p>
 
 <p>
 <a href="https://github.com/coffeeinit/koto/actions"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/coffeeinit/koto/ci.svg?variant=secondary&size=sm&theme=dark"><img alt="CI" src="https://shieldcn.dev/github/coffeeinit/koto/ci.svg?variant=secondary&size=sm&theme=light"></picture></a>
@@ -19,7 +19,19 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ---
 
-`koto` brings the workflow you already know (`pull`, `build`, `run`, `ps`, `exec`, `logs`, `port`, `volume`, `network`, `snapshot`, `compose`, `apply`) to **Firecracker `v1.19.0` microVMs**. Every workload gets its own kernel and a KVM hardware boundary instead of sharing the host kernel like a container.
+**koto is a CLI for Firecracker microVMs, like Docker CLI for
+containers. Firecracker is the VMM; koto does not replace it.** Koto
+calls the Firecracker API directly (`api.sock` + jailer), manages
+images/rootfs/network setup on the host, and gives you the workflow
+you already know (`pull`, `build`, `run`, `ps`, `exec`, `logs`,
+`port`, `volume`, `network`, `snapshot`, `compose`, `apply`) for
+**Firecracker `v1.19.0` microVMs**. The one thing koto adds:
+**networking mode allowlist** in `koto.yml`, baked into the image,
+immutable at runtime, enforced by host networking. Nothing else is
+invented — see [docs/REFERENCES.md](docs/REFERENCES.md) for how
+firecracker-containerd, Ignite, Flintlock, Kata and the Go SDK call
+Firecracker, and what koto copies vs avoids. Scheduler/central is
+future/optional, not core CLI.
 
 | | |
 | :-- | :-- |
@@ -33,23 +45,22 @@ One static Go binary. YAML-only recipes. No Dockerfiles, no daemons.</p>
 
 ## Why koto
 
-**What koto is (and is not).** Koto is a CLI provider/layer, not a new
-VMM and not a new firewall. Firecracker already provides the microVM,
-jailer, seccomp, vsock and snapshots; host Linux already provides TAP,
-bridge, nftables and DNS. Firecracker itself does no traffic filtering
-and has no domain allowlist — left alone, you hand-write IP-based nft
-rules per VM. Koto's job is the easier way to use and run all of it:
-Docker-style commands, `koto.yml` image recipes, and domain-based
-`allow_out`/`allow_in` that the CLI translates into host DNS-filter +
-per-VM nftables IP rules automatically, baked into the image, deny by
-default. The primitives are Firecracker's and Linux's; the usable
-workflow is koto's.
+**What koto is (and is not).** Not a new VMM, firewall or scheduler.
+Firecracker provides the microVM, jailer, seccomp, vsock and
+snapshots; host Linux provides TAP, bridge, nftables and DNS.
+Firecracker itself does no traffic filtering and has no domain
+allowlist. Koto's only addition is networking mode allowlist:
+domain `allow_out`/`allow_in` in `koto.yml`, baked into the image,
+translated by the CLI into host DNS-filter + per-VM nftables IP
+rules, deny by default. Every VM-touching command maps to named
+Firecracker API calls — see the Firecracker API column in
+[docs/COMMANDS.md](docs/COMMANDS.md).
 
 - **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) and the Firecracker jailer on by default for new VMs (when a usable `jailer` binary is present; warned fallback when it is not, `--no-jailer` opts out).
 - **Familiar UX.** If you can use Docker, you can use `koto run`, `koto exec`, `koto logs`, `koto compose -f compose.yml up`.
-- **Secure by default — firewall is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open egress needs explicit `egress: nat`, your decision and responsibility. See [docs/SECURITY.md](docs/SECURITY.md), per-agent images in `examples/ai-agents/`, scale math in [docs/SCALE.md](docs/SCALE.md). Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
+- **Secure by default — networking is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open outbound needs explicit `networking: {mode: allow-all}`, your decision and responsibility. See [docs/SECURITY.md](docs/SECURITY.md), per-agent images in `examples/ai-agents/`, scale math in [docs/SCALE.md](docs/SCALE.md). Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
 - **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `koto.yml` or koto's own packer.
-- **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON pull/build progress) so the upcoming koto-central web UI drives the CLI without screen-scraping.
+- **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON pull/build progress). Any central/UI layer is future/optional and drives this CLI; it is not core.
 
 ## Table of Contents
 
@@ -194,19 +205,20 @@ flowchart LR
 - **Jailer.** On by default for new VMs when a usable `jailer` binary is present: kernel/rootfs/volumes are staged into a chroot and Firecracker launches through `jailer` (UID/GID drop, PID namespace, resource limits, cgroups v2). If the binary is missing/unusable, creation warns and falls back to unjailed Firecracker (`koto doctor` warns too); `--no-jailer` (or `jailer: false` in koto.yml) opts out per VM, and an explicit `--jailer` fails instead of silently downgrading. Existing VMs keep the jailer setting stored on their record. Inspect with `koto jailer status|verify|config|cgroups|limits|netns`.
 - **Seccomp.** Defaults to `advanced` (Firecracker strict level 2). Also `basic`, `off`, or custom filters; see `koto security profile list|show|export|validate`.
 - **Localhost isolation.** Guests cannot reach host `127.0.0.0/8` or host-local sockets by default (opt out with `--allow-localhost`). No host ports are exposed unless you pass `-p [HOST_IP:]HOST:GUEST[/tcp|udp]`.
-- **Firewall: deny by default, both ways.** New VMs/networks get **no inbound and no outbound** automatically — nothing goes out, no updates, no DNS — until you list it. Open egress requires writing `networking: {mode: allow-all}` (legacy `egress: nat`) explicitly. Published ports (`-p`) remain explicit inbound allows; established/related return traffic is allowed. Guests can never reach host localhost, host-local addresses, or cloud metadata `169.254.169.254`; LAN/RFC1918 is denied unless allowlisted. Enforcement is host-side per-VM nftables (rebuilt on every VM start; siblings cannot rewrite each other's policy), so guest root cannot bypass it.
+- **Networking: deny by default, both ways.** New VMs/networks get **no inbound and no outbound** automatically — nothing goes out, no updates, no DNS — until you list it. Open egress requires writing `networking: {mode: allow-all}` explicitly. Published ports (`-p`) remain explicit inbound allows; established/related return traffic is allowed. Guests can never reach host localhost, host-local addresses, or cloud metadata `169.254.169.254`; LAN/RFC1918 is denied unless allowlisted. Enforcement is host-side per-VM nftables (rebuilt on every VM start; siblings cannot rewrite each other's policy), so guest root cannot bypass it.
 - **Networking in koto.yml** — one clear section, three modes:
 | `networking.mode` | Meaning |
 |---|---|
 | `deny` (default, also when `networking:` omitted) | No in/out at all, baked into image. apt/apk/pip/npm/DNS fail. |
 | `allowlist` | Only `allow_out`/`allow_in` entries (domain, `*.wildcard`, URL→host:port, IP/CIDR). Everything else deny. Requires at least one entry. |
-| `allow-all` | Explicit user decision: all outbound open (= legacy `egress: nat`), inbound deny unless `allow_in`/published, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
+| `allow-all` | Explicit user decision: all outbound open inbound deny unless baked `allow_in`/`expose:`, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
 
-Legacy `firewall:` / `egress:` / `outbound:` / `inbound:` fields still
-work and map to these modes (deprecated; see
-`examples/legacy-firewall/`). Mixing `networking:` with legacy fields
-in one file is a validation error, never a silent merge. CLI parity:
-`--networking deny|allowlist|allow-all` with `--allow-out/--allow-in`.
+User flow (one simple way): edit the site/IP list under
+`networking:` in koto.yml -> `koto build -t name:tag .` -> new image
+with new PolicyDigest -> run anywhere, host enforces. Networking is
+immutable at runtime: run/compose/apply/node-agent cannot change
+mode or lists (widen, narrow, or mode change all error with rebuild
+guidance); published ports need baked `allow_in`/`expose:`.
 
   Allowlist example (domain, wildcard, URL, or CIDR; URL paths are not filtered — host:port only):
 
@@ -224,7 +236,7 @@ in one file is a validation error, never a silent merge. CLI parity:
   ```
 
   Domain entries are enforced by a host-side DNS filter: guest DNS is forced to the gateway resolver, which answers only allowlisted names and admits returned IPs into the VM's nft set with TTL. Direct DNS/DoH elsewhere is dropped. Limits: CDN IP sharing can admit other names on the same IP:port; audit log at `$KOTO_HOME/firewall/dns-audit.log`, denied packets logged to the host kernel log (`koto-fw-deny-*`). CLI parity: `--allow-out` / `--allow-in` / `--profile ai-agent` / `--ttl 30m`. Build/run output prints the firewall state explicitly.
-- **Image-level isolation:** the `networking:` policy + jailer/seccomp/user/rootfs defaults are baked into the image at build time (`image.json` Policy, mirrored to `org.koto.networking.mode` + `org.koto.firewall.*` OCI labels, covered by a tamper-evident `PolicyDigest`). VMs inherit it with no flags; run-time flags/koto.yml/compose may only **narrow** it — widening is a clear error unless explicit `--firewall-widen` (warns + event). Pulled foreign images with no baked policy default to deny both ways. `koto images` shows a NETWORKING column (`deny|allowlist|allow-all OPEN`); build/run output prints `networking: <mode>` + `isolation:` lines.
+- **Image-level isolation:** the `networking:` policy + jailer/seccomp/user/rootfs defaults are baked into the image at build time (`image.json` Policy, mirrored to `org.koto.networking.mode` OCI label, covered by a tamper-evident `PolicyDigest`). VMs inherit it with no flags; networking is immutable at runtime — any run/compose/apply change errors, edit koto.yml and rebuild. Pulled foreign images with no baked policy default to deny both ways. `koto images` shows a NETWORKING column (`deny|allowlist|allow-all OPEN`); build/run output prints `networking: <mode>` + `isolation:` lines.
 - **Distroless images:** `from: distroless/static` (also `base`, `cc`, `python3`, `nodejs22`, `java21`; `:debug` only when explicit) aliases to `gcr.io/distroless/*-debian12:nonroot`. No shell/apk — copy a prebuilt artifact; `packages:`/`run:` on distroless/scratch is a clear build error. Defaults: user `65532:65532`, squashfs read-only, label `org.koto.image-type=distroless`. See `examples/distroless-static/` and `examples/ai-agent/`.
 - Audit anytime with `koto security check` and `koto doctor` (both report firewall posture; open NAT egress warns).
 

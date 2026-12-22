@@ -1,3 +1,3 @@
 # dev-open-egress
 
-`egress: nat` = user explicitly opens all outbound, user responsibility, dev only.
+`networking: {mode: allow-all}` = user explicitly opens all outbound, user responsibility, dev only. See also `examples/networking-allow-all/`.

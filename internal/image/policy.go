@@ -2,10 +2,10 @@ package image
 
 // Image-level isolation policy: baked into the image at build time,
 // stored in image.json (Config.Policy), mirrored to OCI labels
-// org.koto.firewall.* / org.koto.isolation.* so it survives
+// org.koto.networking.* / org.koto.isolation.* so it survives
 // push/pull/save/load, and covered by PolicyDigest so editing
 // image.json to widen policy is detected on load/run.
-// Run-time may only narrow it; widening needs --firewall-widen.
+// Immutable at runtime: change networking in koto.yml, rebuild.
 
 import (
 	"crypto/sha256"
@@ -33,7 +33,7 @@ type ImagePolicy struct {
 }
 
 // PolicyFromYML builds the baked policy from koto.yml runtime fields.
-// Default is deny unless the recipe explicitly wrote egress: nat.
+// Default is deny unless networking mode is allow-all.
 func PolicyFromYML(y *KotoYML) *ImagePolicy {
 	p := &ImagePolicy{Default: "deny", Jailer: true, Seccomp: "advanced"}
 	if y == nil {
@@ -66,7 +66,7 @@ func PolicyFromYML(y *KotoYML) *ImagePolicy {
 
 // PolicyForImage is the baked policy for one image in a (possibly
 // multi-image) koto.yml: the file-level policy, overridden by the
-// image's own firewall:/profile: block when present. This is what
+// image's own networking:/profile: block when present. This is what
 // makes per-agent images distinct: python-pypi and rust-crates can
 // share a rootfs shape yet carry disjoint allowlists and therefore
 // different PolicyDigests.
@@ -147,6 +147,15 @@ func (p *ImagePolicy) IsolationSummary() string {
 		jailer, p.Seccomp, user, p.RootfsFormat, ro)
 }
 
+func firstLabel(labels map[string]string, keys ...string) string {
+	for _, k := range keys {
+		if v := labels[k]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // mirrorPolicyLabels writes org.koto.* labels from the policy.
 func mirrorPolicyLabels(img *Image) {
 	p := img.Config.Policy
@@ -158,9 +167,11 @@ func mirrorPolicyLabels(img *Image) {
 	}
 	l := img.Config.Labels
 	l["org.koto.networking.mode"] = p.Mode()
-	l["org.koto.firewall.default"] = p.Default
-	l["org.koto.firewall.allow_out"] = strings.Join(p.AllowOut, ",")
-	l["org.koto.firewall.allow_in"] = strings.Join(p.AllowIn, ",")
+	l["org.koto.networking.allow_out"] = strings.Join(p.AllowOut, ",")
+	l["org.koto.networking.allow_in"] = strings.Join(p.AllowIn, ",")
+	delete(l, "org.koto.firewall.default")
+	delete(l, "org.koto.firewall.allow_out")
+	delete(l, "org.koto.firewall.allow_in")
 	l["org.koto.isolation.jailer"] = fmt.Sprint(p.Jailer)
 	l["org.koto.isolation.seccomp"] = p.Seccomp
 	if p.Profile != "" {
@@ -194,8 +205,8 @@ func PolicyFromLabels(labels map[string]string) *ImagePolicy {
 	return &ImagePolicy{
 		Default:        def,
 		NetworkingMode: mode,
-		AllowOut:       split(labels["org.koto.firewall.allow_out"]),
-		AllowIn:        split(labels["org.koto.firewall.allow_in"]),
+		AllowOut:       split(firstLabel(labels, "org.koto.networking.allow_out", "org.koto.firewall.allow_out")),
+		AllowIn:        split(firstLabel(labels, "org.koto.networking.allow_in", "org.koto.firewall.allow_in")),
 		Jailer:         labels["org.koto.isolation.jailer"] != "false",
 		Seccomp:        labels["org.koto.isolation.seccomp"],
 		Profile:        labels["org.koto.profile"],

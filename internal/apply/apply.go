@@ -346,17 +346,14 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			if s.Seccomp != "" {
 				rargs = append(rargs, "--seccomp", s.Seccomp)
 			}
-			if s.Egress != "" {
-				rargs = append(rargs, "--egress", s.Egress)
-			}
-			for _, ea := range s.EgressAllow {
-				rargs = append(rargs, "--egress-allow", ea)
-			}
-			for _, ed := range s.EgressDeny {
-				rargs = append(rargs, "--egress-deny", ed)
-			}
-			for _, ia := range s.InboundAllow {
-				rargs = append(rargs, "--inbound-allow", ia)
+			if s.NetworkingMode != "" {
+				rargs = append(rargs, "--networking", s.NetworkingMode)
+				for _, ea := range s.EgressAllow {
+					rargs = append(rargs, "--allow-out", ea)
+				}
+				for _, ia := range s.InboundAllow {
+					rargs = append(rargs, "--allow-in", ia)
+				}
 			}
 			if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
 				rargs = append(rargs, "--allow-localhost")

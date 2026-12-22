@@ -16,8 +16,8 @@ networks:
     driver: nat
     subnet: 172.30.0.0/24
     gateway: 172.30.0.1
-    outbound: none
-    inbound: deny
+    networking:
+      mode: deny
 volumes:
   pgdata:
     size: 10G

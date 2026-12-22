@@ -50,7 +50,7 @@ func (n Networking) Egress() string {
 	}
 }
 
-// ModeFor derives the networking mode from legacy egress fields.
+// ModeFor derives the mode from internal host-translation fields (VM records / old image records only; not a user schema).
 func ModeFor(egress string, allowOut, allowIn []string) string {
 	if egress == "nat" {
 		return NetworkingAllowAll
@@ -61,7 +61,11 @@ func ModeFor(egress string, allowOut, allowIn []string) string {
 	return NetworkingDeny
 }
 
-// LegacyNetworkingKeys reports whether a YAML map uses the deprecated
+// LegacyNetworkingError is the migration error for the removed
+// pre-networking schema. One simple way only: networking:.
+const LegacyNetworkingError = "legacy networking fields (firewall:/egress:/outbound:/inbound:) are removed; migrate to networking: {mode: deny|allowlist|allow-all, allow_out: [...], allow_in: [...]} and rebuild the image"
+
+// LegacyNetworkingKeys reports whether a YAML map uses the removed
 // firewall:/egress*/outbound*/inbound* networking fields.
 func LegacyNetworkingKeys(m map[string]any) bool {
 	for _, k := range []string{"firewall", "egress", "outbound",
@@ -82,7 +86,7 @@ func LegacyNetworkingKeys(m map[string]any) bool {
 // clear error, never a silent merge.
 func ParseNetworkingBlock(nw map[string]any, legacy bool) (Networking, error) {
 	if legacy {
-		return Networking{}, fmt.Errorf("networking: cannot be combined with legacy firewall:/egress:/outbound:/inbound: fields; keep only networking: {mode, allow_out, allow_in}")
+		return Networking{}, fmt.Errorf("%s", LegacyNetworkingError)
 	}
 	n := Networking{
 		Mode:     strings.ToLower(yamlx.Str(nw["mode"])),

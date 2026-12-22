@@ -5,11 +5,11 @@ Status: v1.0.0-beta, single-host, KVM verification pending. Not GA.
 ## The one rule
 
 **No baked allow = no access.** Every image carries an explicit
-firewall policy baked in at creation time. No `networking:` block in
+networking policy baked in at creation time. No `networking:` block in
 `koto.yml` means mode deny: deny all inbound and outbound — even `apt update`,
 `apk update`, `pip install`, `npm install`, DNS, NTP and telemetry
 fail. To reach anything, bake `allow_out` for exactly that host, or
-explicitly write `egress: nat` (below). There is no silent open path:
+explicitly write `networking: {mode: allow-all}` (below). There is no silent open path:
 build, packer, OCI pull, convert and load all stamp a deny policy
 into the image record when the source carries none.
 
@@ -23,11 +23,13 @@ user's domain `allow_out`/`allow_in` (koto.yml, baked into the image)
 into host DNS-filter answers + per-VM nftables IP rules, deny by
 default, so nobody hand-writes IP firewall rules per VM.
 
-Canonical schema is `networking: {mode: deny|allowlist|allow-all, allow_out, allow_in}`
-(simple, full services/defaults/networks, compose, apply). Legacy
-`firewall:`/`egress:` map to the same modes; mixing both is an error.
-Mode is baked into the image (`org.koto.networking.mode` label) and
-shown in build/run/inspect output.
+One simple schema only: `networking: {mode: deny|allowlist|allow-all, allow_out, allow_in}`
+(simple, full services/defaults/networks, compose, apply). The old
+pre-networking fields are removed (migration error). Mode is baked
+into the image (`org.koto.networking.mode` label), immutable at
+runtime, shown in build/run/inspect output. Change flow: edit the
+site/IP list in koto.yml -> `koto build -t name:tag .` -> new image
+PolicyDigest -> run anywhere, host enforces.
 
 ## Guest asks, host says no
 
@@ -45,35 +47,35 @@ the VM is never trusted. The host enforces, outside the VM:
 Guest root cannot bypass host nftables. The vsock guest agent has no
 network/policy operation (audited: ping, exec, cp, stats, shutdown,
 grow-fs only). Node-agent `vm.create` carries no egress/firewall
-fields, so it inherits the image policy and cannot widen it.
-Run/compose/apply may only **narrow** the baked policy. The single
-widening path is the host operator passing `--firewall-widen`
-explicitly; it warns and writes a `firewall-widen` event.
+fields, so it inherits the baked networking and cannot change it.
+Networking is immutable at runtime: run/compose/apply/node-agent
+attempts to change mode or lists (widen, narrow, or mode change)
+error with rebuild guidance. Published ports need baked
+`allow_in`/`expose:`. There is no runtime override.
 
 ## Policy travels with the image
 
 `allow_out` and `allow_in` are baked into `image.json`
-(`Config.Policy`), mirrored to OCI labels `org.koto.firewall.*` /
+(`Config.Policy`), mirrored to OCI labels `org.koto.networking.mode` /
 `org.koto.profile`, and covered by `PolicyDigest` (tamper-evident:
 editing `image.json` after transport is detected on load/verify).
 Save/load into a fresh `KOTO_HOME`, OCI export/import, and registry
 push/pull therefore carry the same policy to another host; a VM
-created there inherits exactly its image's policy, and widening is
-rejected there too. Per-agent images are the intended pattern: a
+created there inherits exactly its image's networking, and runtime
+changes are rejected there too. Per-agent images are the intended pattern: a
 python agent image allows only PyPI, a rust agent only crates.io —
 see `examples/ai-agents/`. Replicas are only same-policy scaling
 within one agent type.
 
-## egress: nat — your explicit decision
+## networking allow-all — your explicit decision
 
-`egress: nat` in `koto.yml`, `--egress nat`, or network
-`outbound: nat` opens **all outbound**. Why: development, unknown
+`networking: {mode: allow-all}` in `koto.yml` opens **all outbound**. Why: development, unknown
 endpoints, debugging. What you give up: exfiltration resistance,
 update/telemetry control, per-registry restriction. Still blocked
-even with nat: host loopback, host-local, metadata
+even with allow-all: host loopback, host-local, metadata
 `169.254.169.254`, LAN/RFC1918 unless allowlisted. Inbound stays
-deny unless `-p` published or `allow_in`. The image is baked
-`OPEN(nat)`, shown that way in `koto images`, and build +
+deny unless baked `allow_in`/`expose:` permits a published port.
+The image is baked `allow-all OPEN`, shown in `koto images`, build +
 `koto security check` warn. Example: `examples/dev-open-egress/`
 (dev only, your responsibility).
 

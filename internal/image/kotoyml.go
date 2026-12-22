@@ -338,22 +338,19 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	for name, raw := range yamlx.Map(m["networks"]) {
 		nm := yamlx.Map(raw)
 		netRec := YMLNetwork{
-			Name:          name,
-			Driver:        yamlx.Str(nm["driver"]),
-			Bridge:        yamlx.Str(nm["bridge"]),
-			Subnet:        yamlx.Str(nm["subnet"]),
-			Gateway:       yamlx.Str(nm["gateway"]),
-			IPv6CIDR:      yamlx.Str(nm["ipv6_cidr"]),
-			MTU:           yamlx.Int(nm["mtu"]),
-			DNS:           yamlx.StrList(nm["dns"]),
-			Outbound:      firstNonEmpty(yamlx.Str(nm["outbound"]), yamlx.Str(nm["egress"])),
-			OutboundAllow: firstNonEmptySlice(yamlx.StrList(nm["outbound_allow"]), yamlx.StrList(nm["egress_allow"])),
-			OutboundDeny:  firstNonEmptySlice(yamlx.StrList(nm["outbound_deny"]), yamlx.StrList(nm["egress_deny"])),
-			Inbound:       yamlx.Str(nm["inbound"]),
-			InboundAllow:  yamlx.StrList(nm["inbound_allow"]),
-			Labels:        strMap(yamlx.Map(nm["labels"])),
+			Name:     name,
+			Driver:   yamlx.Str(nm["driver"]),
+			Bridge:   yamlx.Str(nm["bridge"]),
+			Subnet:   yamlx.Str(nm["subnet"]),
+			Gateway:  yamlx.Str(nm["gateway"]),
+			IPv6CIDR: yamlx.Str(nm["ipv6_cidr"]),
+			MTU:      yamlx.Int(nm["mtu"]),
+			DNS:      yamlx.StrList(nm["dns"]),
+			Labels:   strMap(yamlx.Map(nm["labels"])),
 		}
-		applyFirewallBlock(yamlx.Map(nm["firewall"]), &netRec.Outbound, &netRec.OutboundAllow, &netRec.InboundAllow)
+		if network.LegacyNetworkingKeys(nm) {
+			netRec.NetworkingErr = network.LegacyNetworkingError
+		}
 		if nw := yamlx.Map(nm["networking"]); len(nw) > 0 {
 			parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(nm))
 			if perr != nil {
@@ -513,12 +510,8 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 		}
 	}
 	img.Profile = yamlx.Str(im["profile"])
-	img.Egress = firstNonEmpty(yamlx.Str(im["egress"]), yamlx.Str(im["outbound"]))
-	img.AllowOut = firstNonEmptySlice(yamlx.StrList(im["egress_allow"]), yamlx.StrList(im["outbound_allow"]))
-	img.AllowIn = yamlx.StrList(im["inbound_allow"])
-	if fw := yamlx.Map(im["firewall"]); len(fw) > 0 {
-		img.HasFirewall = true
-		applyFirewallBlock(fw, &img.Egress, &img.AllowOut, &img.AllowIn)
+	if network.LegacyNetworkingKeys(im) {
+		img.NetworkingErr = network.LegacyNetworkingError
 	}
 	if nw := yamlx.Map(im["networking"]); len(nw) > 0 {
 		parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(im))
@@ -611,18 +604,10 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	s.Seccomp = firstNonEmpty(yamlx.Str(secMap["seccomp"]), yamlx.Str(sm["seccomp"]), yamlx.Str(defaults["seccomp"]))
 	s.Jailer = parseJailer(sm, secMap, defaults)
 
-	// Egress & inbound isolation controls
-	s.Egress = firstNonEmpty(yamlx.Str(sm["egress"]), yamlx.Str(sm["outbound"]), yamlx.Str(defaults["egress"]), yamlx.Str(defaults["outbound"]))
-	s.EgressAllow = firstNonEmptySlice(yamlx.StrList(sm["egress_allow"]), yamlx.StrList(sm["outbound_allow"]), yamlx.StrList(defaults["egress_allow"]))
-	s.EgressDeny = firstNonEmptySlice(yamlx.StrList(sm["egress_deny"]), yamlx.StrList(sm["outbound_deny"]), yamlx.StrList(defaults["egress_deny"]))
-	s.InboundAllow = firstNonEmptySlice(yamlx.StrList(sm["inbound_allow"]), yamlx.StrList(defaults["inbound_allow"]))
-	// firewall: {default: deny, allow_out: [...], allow_in: [...]}
-	// Service block wins over defaults block; old egress_* fields keep working.
-	fw := yamlx.Map(sm["firewall"])
-	if len(fw) == 0 {
-		fw = yamlx.Map(defaults["firewall"])
+	// Networking: one simple way only (networking: block below).
+	if network.LegacyNetworkingKeys(sm) || network.LegacyNetworkingKeys(defaults) {
+		s.NetworkingErr = network.LegacyNetworkingError
 	}
-	applyFirewallBlock(fw, &s.Egress, &s.EgressAllow, &s.InboundAllow)
 	nw := yamlx.Map(sm["networking"])
 	if len(nw) == 0 {
 		nw = yamlx.Map(defaults["networking"])
@@ -643,7 +628,7 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	s.Replicas = yamlx.Int(sm["replicas"])
 	s.TTL = firstNonEmpty(yamlx.Str(sm["ttl"]), yamlx.Str(sm["timeout"]), yamlx.Str(defaults["ttl"]))
 	if s.Profile == "ai-agent" {
-		// AI-agent preset: deny-default firewall, jailer+seccomp,
+		// AI-agent preset: deny-default networking, jailer+seccomp,
 		// capped size, TTL. Explicit fields in the file still win;
 		// published ports are rejected in validation.
 		if s.Egress == "" {
@@ -954,32 +939,6 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 	}
 	return issues
-}
-
-// applyFirewallBlock maps firewall: {default, allow_out, allow_in}
-// onto the existing egress fields. default: deny (the default) means
-// nothing goes out except allow_out; default: allow/open is the
-// explicit opt-out equivalent to egress: nat.
-func applyFirewallBlock(fw map[string]any, egress *string, allowOut, allowIn *[]string) {
-	if len(fw) == 0 {
-		return
-	}
-	if v := yamlx.StrList(fw["allow_out"]); len(v) > 0 {
-		*allowOut = v
-	}
-	if v := yamlx.StrList(fw["allow_in"]); len(v) > 0 {
-		*allowIn = v
-	}
-	switch strings.ToLower(yamlx.Str(fw["default"])) {
-	case "allow", "open", "nat":
-		*egress = "nat"
-	case "deny", "":
-		if len(*allowOut) > 0 {
-			*egress = "restricted"
-		} else if *egress == "" {
-			*egress = "none"
-		}
-	}
 }
 
 func strMap(m map[string]any) map[string]string {

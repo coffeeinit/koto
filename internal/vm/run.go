@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -559,39 +560,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pcieHotplugPorts)
 	}
 
-	// Canonical --networking deny|allowlist|allow-all (koto.yml
-	// networking: parity). Legacy --egress still works; both = error.
-	if networkingMode != "" {
-		if fs.Seen("egress") {
-			return errs.Fail(errs.ExitUsage, "--networking cannot be combined with legacy --egress; keep only --networking deny|allowlist|allow-all")
-		}
-		switch networkingMode {
-		case network.NetworkingDeny:
-			if len(egressAllow) > 0 || len(inboundAllow) > 0 {
-				return errs.Fail(errs.ExitUsage, "--networking deny with --allow-out/--allow-in is contradictory; use --networking allowlist")
-			}
-			egress = "none"
-		case network.NetworkingAllowlist:
-			if len(egressAllow) == 0 && len(inboundAllow) == 0 {
-				return errs.Fail(errs.ExitUsage, "--networking allowlist requires --allow-out or --allow-in (or the image baked allowlist)")
-			}
-			egress = "restricted"
-			if len(egressAllow) == 0 {
-				egress = "none"
-			}
-		case network.NetworkingAllowAll:
-			egress = "nat"
-		default:
-			return errs.Fail(errs.ExitUsage, "invalid --networking %q (deny|allowlist|allow-all)", networkingMode)
-		}
-	}
-	// Validate egress policy if supplied
-	if egress != "" && egress != "nat" && egress != "none" && egress != "restricted" {
-		return errs.Fail(errs.ExitUsage, "invalid --egress %q (nat|none|restricted)", egress)
-	}
-	if _, err := network.ValidateAllowEntries(append(append([]string{}, egressAllow...), inboundAllow...)); err != nil {
-		return err
-	}
 	if profileName != "" && profileName != "ai-agent" {
 		return errs.Fail(errs.ExitUsage, "unknown --profile %q (ai-agent)", profileName)
 	}
@@ -608,49 +576,90 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	} else if profileName == "ai-agent" {
 		ttlSeconds = 1800
 	}
-	// Deny-by-default egress for new VMs: open NAT only when the user
-	// wrote egress: nat / --egress nat, or explicitly chose a network
-	// whose record says outbound: nat.
-	if egress == "" {
+	// Networking is baked into the image and immutable at runtime.
+	// One simple way: edit networking: in koto.yml, rebuild the image.
+	// Any run/compose/apply attempt to change mode or lists (widen,
+	// narrow, or mode change) is an error; identical values inherit.
+	pol := img.Config.Policy
+	if pol == nil {
+		pol = &image.ImagePolicy{Default: "deny", NetworkingMode: network.NetworkingDeny}
+	}
+	bakedErr := func() error {
+		return errs.Fail(errs.ExitUsage,
+			"networking is baked into image %s (mode %s); edit koto.yml networking and rebuild image",
+			img.Ref().String(), pol.Mode())
+	}
+	if firewallWiden || fs.Seen("egress") || fs.Seen("egress-deny") || len(egressDeny) > 0 {
+		return bakedErr()
+	}
+	if networkingMode != "" && networkingMode != pol.Mode() {
+		return bakedErr()
+	}
+	sameSet := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		seen := map[string]int{}
+		for _, v := range a {
+			seen[v]++
+		}
+		for _, v := range b {
+			seen[v]--
+			if seen[v] < 0 {
+				return false
+			}
+		}
+		return true
+	}
+	if len(egressAllow) > 0 && !sameSet(egressAllow, pol.AllowOut) {
+		return bakedErr()
+	}
+	if len(inboundAllow) > 0 && !sameSet(inboundAllow, pol.AllowIn) {
+		return bakedErr()
+	}
+	if _, err := network.ValidateAllowEntries(append(append([]string{}, egressAllow...), inboundAllow...)); err != nil {
+		return err
+	}
+	// Published ports only when the baked image permits them
+	// (allow_in entry for the guest port, or exposed: in koto.yml).
+	for _, ps := range ports {
+		pm, perr := network.ParsePort(ps)
+		if perr != nil {
+			return perr
+		}
+		guest := strconv.Itoa(pm.Guest)
+		permitted := false
+		for _, e := range append(append([]string{}, pol.Exposed...), img.Config.Exposed...) {
+			if strings.TrimSuffix(strings.TrimSuffix(e, "/tcp"), "/udp") == guest {
+				permitted = true
+			}
+		}
+		for _, e := range pol.AllowIn {
+			entry := strings.TrimSuffix(strings.TrimSuffix(e, "/tcp"), "/udp")
+			if i := strings.LastIndex(entry, ":"); i >= 0 && entry[i+1:] == guest {
+				permitted = true
+			}
+		}
+		if !permitted {
+			return errs.Fail(errs.ExitUsage,
+				"published port %s not permitted by image %s baked networking (mode %s); add allow_in/expose for guest port %s in koto.yml networking and rebuild image",
+				ps, img.Ref().String(), pol.Mode(), guest)
+		}
+	}
+	// Inherit baked networking exactly; host enforces it.
+	egressAllow = append([]string{}, pol.AllowOut...)
+	inboundAllow = append([]string{}, pol.AllowIn...)
+	switch pol.Mode() {
+	case network.NetworkingAllowAll:
+		egress = "nat"
+	case network.NetworkingAllowlist:
 		if len(egressAllow) > 0 {
 			egress = "restricted"
-		} else if netName != "" && netName != "none" && netName != errs.DefaultNetworkName {
-			if nrec, nerr := network.Load(netName); nerr == nil && network.EffectiveOutbound(nrec) == "nat" {
-				egress = "nat"
-			} else {
-				egress = "none"
-			}
 		} else {
 			egress = "none"
 		}
-	}
-	// Image-level policy: inherit baked policy; run-time may only
-	// narrow it. Widening needs explicit --firewall-widen (warns).
-	if img.Config.Policy != nil {
-		pol := img.Config.Policy
-		widening := network.WideningEntries(egressAllow, pol.AllowOut)
-		wideningIn := network.WideningEntries(inboundAllow, pol.AllowIn)
-		egressWiden := egress == "nat" && pol.Default != "nat"
-		if (len(widening) > 0 || len(wideningIn) > 0 || egressWiden) && !firewallWiden {
-			return errs.Fail(errs.ExitUsage,
-				"run would widen image %s baked firewall policy (%s): widening allow_out=%v allow_in=%v egress_nat=%v; narrow the request, rebuild the image with the new allowlist, or pass --firewall-widen to override explicitly",
-				img.Ref().String(), pol.Summary(), widening, wideningIn, egressWiden)
-		}
-		if firewallWiden && (len(widening) > 0 || len(wideningIn) > 0 || egressWiden) {
-			util.Logf("warning: --firewall-widen overrides image %s baked firewall policy (%s)", img.Ref().String(), pol.Summary())
-			state.EmitEvent("vm", name, "firewall-widen", img.Ref().String())
-		}
-		if len(egressAllow) == 0 && len(pol.AllowOut) > 0 && egress != "nat" {
-			egressAllow = append([]string{}, pol.AllowOut...)
-			egress = "restricted"
-		}
-		if len(inboundAllow) == 0 && len(pol.AllowIn) > 0 {
-			inboundAllow = append([]string{}, pol.AllowIn...)
-		}
-		if pol.Default == "nat" && egress == "none" && len(egressAllow) == 0 {
-			// Image baked open egress; VM deny-default still wins
-			// unless user explicitly asked nat (handled above).
-		}
+	default:
+		egress = "none"
 	}
 	// Baked profile travels with the image: an ai-agent image run
 	// without --profile still gets profile rules (jailer mandatory

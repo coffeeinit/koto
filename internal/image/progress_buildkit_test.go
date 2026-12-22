@@ -204,7 +204,7 @@ func TestDistrolessAliasAndValidation(t *testing.T) {
 
 func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 	ctx := t.TempDir()
-	yml := "name: agent\nfrom: distroless/static\ncmd: [\"/app\"]\nprofile: ai-agent\nfirewall:\n  default: deny\n  allow_out:\n    - \"api.openai.com:443\"\n    - \"https://api.anthropic.com/v1\"\n  allow_in:\n    - \"10.0.0.0/8:8080\"\n"
+	yml := "name: agent\nfrom: distroless/static\ncmd: [\"/app\"]\nprofile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out:\n    - \"api.openai.com:443\"\n    - \"https://api.anthropic.com/v1\"\n  allow_in:\n    - \"10.0.0.0/8:8080\"\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 	}
 	// Bad allow entry + ai-agent with ports both rejected.
 	for _, bad := range []string{
-		"name: a\nfrom: scratch\nfirewall:\n  allow_out: [\"not a domain\"]\n",
+		"name: a\nfrom: scratch\nnetworking:\n  mode: allowlist\n  allow_out: [\"not a domain\"]\n",
 		"name: a\nfrom: scratch\nprofile: ai-agent\nports: [\"8080:80\"]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(bad), 0o600); err != nil {
@@ -230,7 +230,7 @@ func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 		}
 	}
 	// Backward compat: old egress fields still parse.
-	yml = "name: a\nfrom: alpine:3.20\negress: nat\n"
+	yml = "name: a\nfrom: alpine:3.20\nnetworking:\n  mode: allow-all\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}

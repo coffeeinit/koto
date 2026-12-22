@@ -21,29 +21,32 @@
   Omitted = deny baked into image (apt/apk/pip/DNS fail).
   `allowlist` requires entries; `deny`+lists and
   `allow-all`+`allow_out` are validation errors. `allow-all` =
-  legacy `egress: nat` (explicit user decision, inbound deny,
-  metadata/LAN/loopback blocked, baked OPEN + warnings).
-  Legacy `firewall:`/`egress:`/`outbound:`/`inbound:` still work,
-  mapped to modes; mixing with `networking:` is an error.
-  Baked mode in image policy + `org.koto.networking.mode` OCI
-  label; `koto images` NETWORKING column; build/run print
-  `networking: <mode>`. CLI: `--networking deny|allowlist|allow-all`.
-  Examples migrated; `examples/legacy-firewall/` kept labelled.
+  explicit user decision, inbound deny, metadata/LAN/loopback
+  blocked, baked OPEN + warnings. One simple way only: the old
+  pre-networking fields are removed (migration error). Networking
+  is baked into the image and **immutable at runtime** — run/
+  compose/apply/node-agent cannot change mode or lists (widen,
+  narrow, or mode change error; published ports need baked
+  `allow_in`/`expose:`). Change flow: edit site/IP list in koto.yml
+  -> `koto build -t name:tag .` -> new PolicyDigest -> run anywhere.
+  `org.koto.networking.*` OCI labels; `koto images` NETWORKING
+  column; examples `networking-{deny,allowlist,allow-all}/`.
 - Positioning: koto is a CLI layer over Firecracker (microVM/
   jailer/seccomp/vsock/snapshot) + host Linux (TAP/bridge/nft/DNS),
   not a new VMM/firewall. Firecracker does no traffic filtering;
   koto translates domain allowlists to host DNS + per-VM nft rules.
 
-### BREAKING: deny-default firewall baked into every image
+### BREAKING: deny-default networking baked into every image
 - **No baked allow = no access.** Images built/pulled/converted/loaded
-  without a `firewall:` policy now carry explicit deny-all (in + out)
+  without a `networking:` policy now carry explicit deny-all (in + out)
   in the image record. `apt`/`apk`/`pip`/`npm` updates, DNS, NTP and
   telemetry inside a VM fail until `allow_out` is baked.
-  Migration: add `firewall: {default: deny, allow_out: [...]}` for
-  exactly what the VM may reach (preferred), or `egress: nat` to
-  explicitly open outbound (your responsibility; inbound stays deny,
-  metadata/LAN/loopback still blocked). Run-time may narrow baked
-  policy, never widen (except explicit `--firewall-widen`, logged).
+  Migration: add `networking: {mode: allowlist, allow_out: [...]}`
+  for exactly what the VM may reach (preferred), or
+  `networking: {mode: allow-all}` to explicitly open outbound
+  (your responsibility; inbound stays deny, metadata/LAN/loopback
+  still blocked). Networking is immutable at runtime; change =
+  edit koto.yml and rebuild the image.
 - Per-agent images (`examples/ai-agents/`): separate image + baked
   allowlist per agent type (PyPI-only, crates-only, npm-only, ...).
   Policy travels via save/load, OCI export/import, push/pull;

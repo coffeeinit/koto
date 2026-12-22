@@ -132,10 +132,10 @@ registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
 
 ## Image-level isolation (baked at build time)
 
-The `networking:` block (canonical; legacy `firewall:` still works) and isolation defaults are baked into the image
+The `networking:` block and isolation defaults are baked into the image
 itself, not just the VM: `image.json` carries `Config.Policy`
 (default deny, allow_out, allow_in, jailer, seccomp, user, rootfs
-format, exposed ports), mirrored to OCI labels `org.koto.networking.mode` + `org.koto.firewall.*`
+format, exposed ports), mirrored to OCI label `org.koto.networking.mode`
 so policy survives push/pull/save/load, and covered by
 `PolicyDigest` (sha256 of rootfs digest + canonical config/policy).
 Editing `image.json` to widen policy fails load with a digest
@@ -143,10 +143,13 @@ mismatch. Build output prints `networking: <mode>` and `isolation:`
 lines; `koto images` shows a NETWORKING column; `koto image inspect`
 shows the full policy.
 
-Run-time inherits the baked policy with no flags. Flags, run
-`-f koto.yml`, compose, apply and node-agent vm.create may only
-narrow it (subset allowlist); widening errors naming the image
-policy, unless explicit `--firewall-widen` (warning + event log).
+Run-time inherits the baked networking with no flags. Networking
+is immutable at runtime: flags, run `-f koto.yml`, compose, apply
+and node-agent cannot change mode or lists (widen, narrow, or mode
+change all error). User flow: edit the site/IP list under
+`networking:` in koto.yml -> `koto build -t name:tag .` -> new image
+PolicyDigest -> run anywhere, host enforces. Published ports need
+baked `allow_in`/`expose:`.
 Pulled foreign OCI images with no baked policy default to deny both
 ways; distroless/scratch builds bake deny-default even without a
 `networking:` block. Example: `examples/ai-agent/koto.yml`.
@@ -157,13 +160,14 @@ ways; distroless/scratch builds bake deny-default even without a
 |---|---|
 | `deny` (default, also when `networking:` omitted) | No in/out at all, baked into image. apt/apk/pip/npm/DNS fail. |
 | `allowlist` | Only `allow_out`/`allow_in` entries (domain, `*.wildcard`, URL→host:port, IP/CIDR). Everything else deny. Requires at least one entry. |
-| `allow-all` | Explicit user decision: all outbound open (= legacy `egress: nat`), inbound deny unless `allow_in`/published, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
+| `allow-all` | Explicit user decision: all outbound open inbound deny unless baked `allow_in`/`expose:`, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
 
-Legacy `firewall:` / `egress:` / `outbound:` / `inbound:` fields still
-work and map to these modes (deprecated; see
-`examples/legacy-firewall/`). Mixing `networking:` with legacy fields
-in one file is a validation error, never a silent merge. CLI parity:
-`--networking deny|allowlist|allow-all` with `--allow-out/--allow-in`.
+User flow (one simple way): edit the site/IP list under
+`networking:` in koto.yml -> `koto build -t name:tag .` -> new image
+with new PolicyDigest -> run anywhere, host enforces. Networking is
+immutable at runtime: run/compose/apply/node-agent cannot change
+mode or lists (widen, narrow, or mode change all error with rebuild
+guidance); published ports need baked `allow_in`/`expose:`.
 
 No `networking:` block means mode deny: deny all in + out, baked into the image.
 Even `apt update` / `apk update` / `pip` / `npm` / DNS inside the VM
@@ -178,7 +182,7 @@ Build-time honesty: `packages:`/`run:` steps execute in a host
 chroot with host network + host DNS — NOT firewalled. Build output
 warns. Trusted recipes only; baked policy governs the running VM.
 
-`networking: {mode: allow-all}` (legacy `egress: nat`) explicitly opens all outbound — your decision, your
+`networking: {mode: allow-all}` explicitly opens all outbound — your decision, your
 responsibility (dev/unknown endpoints). Still blocked: loopback,
 host-local, metadata, LAN unless allowlisted. Inbound stays deny.
 Baked `allow-all OPEN`, warned at build and in security check.

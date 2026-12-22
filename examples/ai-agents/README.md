@@ -6,8 +6,8 @@ agent may reach PyPI and nothing else, a Rust agent crates.io and
 nothing else, and so on. The policy travels with the image
 (`image.json` + OCI labels + `PolicyDigest`): save/load, push/pull
 or copy it to another host and the VM created there inherits exactly
-that allowlist. Run-time flags may narrow it, never widen it
-(`--firewall-widen` is the explicit, logged override).
+that allowlist. Networking is immutable at runtime: change the list
+in koto.yml and rebuild the image.
 
 | Image | Base | allow_out (everything else denied) |
 |---|---|---|
@@ -37,7 +37,7 @@ localhost are denied for every agent.
 koto build -f examples/ai-agents/koto.yml examples/ai-agents
 # one agent type
 koto build -f examples/ai-agents/python-pypi/koto.yml -t python-pypi:latest examples/ai-agents/python-pypi
-koto images            # FIREWALL column shows deny+allow_out
+koto images            # NETWORKING column shows allowlist
 koto image inspect python-pypi:latest
 ```
 

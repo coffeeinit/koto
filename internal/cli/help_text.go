@@ -104,25 +104,14 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
-  --networking deny|allowlist|allow-all  Canonical networking mode (koto.yml networking: parity)
-  --egress nat|none|restricted  Outbound policy (default: deny ALL — even
-                              apt/apk/pip/npm updates and DNS fail with no
-                              baked allow. nat = open outbound, your explicit
-                              decision and responsibility; inbound stays deny)
-  --allow-out ENTRY           Allow outbound: domain[:port], *.domain[:port],
-                              https://host/path, or CIDR[:port] (repeatable;
-                              alias --egress-allow). Nothing else goes out.
-                              Firewall allow is MANDATORY for any network
-                              access; prefer baking allow_out into the image
-                              (koto.yml firewall:) so policy travels with it.
+  Networking is baked into the image (koto.yml networking:
+                              mode deny|allowlist|allow-all + allow_out/allow_in);
+                              runtime cannot change it — edit koto.yml, rebuild.
   --replicas N                Create N same-policy VMs NAME-001..NNN (needs
                               --name; no -p). Different agent types = different
                               images with different baked allow_out.
   --force-capacity            Override host capacity admission (max VMs/RAM)
-  --egress-deny CIDR[:PORT]   Deny outbound target
-  --allow-in ENTRY            Allow inbound source CIDR[:port] (alias --inbound-allow)
-  --profile ai-agent          Deny-default firewall, jailer+seccomp, TTL, no -p
-  --firewall-widen            Explicitly widen image baked firewall policy (warns)
+  --profile ai-agent          Deny-default networking, jailer+seccomp, TTL, no -p
   --ttl DURATION              Kill VM after e.g. 30m, 2h
   --allow-localhost           Opt out of host localhost (127.0.0.0/8) isolation
   --jailer                    Run Firecracker inside the jailer chroot (default for
@@ -202,8 +191,8 @@ NETWORKING IS MANDATORY: no networking: block in koto.yml = mode deny,
 deny all in+out baked into the image (apt/apk/pip/npm/DNS will fail).
 Use networking: {mode: allowlist, allow_out: [...]} for exactly what
 the VM may reach, or networking: {mode: allow-all} to explicitly open
-outbound (your responsibility, dev only). Legacy firewall:/egress:
-still work; mixing them with networking: is an error. Build steps
+outbound (your responsibility, dev only). Networking is baked into
+the image and immutable at runtime: change = edit koto.yml, rebuild. Build steps
 (packages/run) execute in a host chroot with host network — NOT
 firewalled; trusted recipes only. Baked policy governs the running VM.
 --plan accepts packer plan

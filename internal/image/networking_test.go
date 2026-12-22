@@ -23,9 +23,8 @@ func TestNetworkingModesBaked(t *testing.T) {
 		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: deny\n", "deny"},
 		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\n", "allowlist"},
 		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allow-all\n", "allow-all"},
-		// legacy mapping
-		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nfirewall:\n  default: deny\n  allow_out: [\"pypi.org:443\"]\n", "allowlist"},
-		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\negress: nat\n", "allow-all"},
+		// legacy schema removed: see TestNetworkingConflicts
+		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\n", "allowlist"},
 	}
 	for _, tc := range cases {
 		y, err := loadYML(t, tc.body)
@@ -50,9 +49,11 @@ func TestNetworkingModesBaked(t *testing.T) {
 
 func TestNetworkingConflicts(t *testing.T) {
 	bad := []string{
+		"name: a\nfrom: scratch\nfirewall:\n  default: deny\n  allow_out: [\"pypi.org:443\"]\n",
+		"name: a\nfrom: scratch\negress: nat\n",
 		"name: a\nfrom: scratch\nnetworking:\n  mode: deny\n  allow_out: [\"pypi.org:443\"]\n",
 		"name: a\nfrom: scratch\nnetworking:\n  mode: allowlist\n",
-		"name: a\nfrom: scratch\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\nfirewall:\n  default: deny\n",
+		"name: a\nfrom: scratch\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\nnetworking:\n  mode: allowlist\n",
 		"name: a\nfrom: scratch\nnetworking:\n  mode: allow-all\negress: nat\n",
 		"koto: 1\nservices:\n  web:\n    image: alpine\n    networking:\n      mode: deny\n    egress_allow: [\"pypi.org:443\"]\n",
 		"koto: 1\nnetworks:\n  back:\n    networking:\n      mode: allowlist\n      allow_out: [\"pypi.org:443\"]\n    outbound: restricted\n",
@@ -116,5 +117,50 @@ func TestExamplesParse(t *testing.T) {
 	}
 	if !strings.Contains(PolicyFromYML(nil).Summary(), "networking: deny") {
 		t.Error("summary must show networking mode")
+	}
+}
+
+// Table: 3 modes x parse/bake/inspect; rebuild with a new list
+// changes PolicyDigest (networking change = new image).
+func TestNetworkingThreeModesTable(t *testing.T) {
+	cases := []struct{ body, mode, summary string }{
+		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: deny\n", "deny", "networking: deny"},
+		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\n", "allowlist", "networking: allowlist"},
+		{"name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allow-all\n", "allow-all", "networking: allow-all"},
+	}
+	digests := map[string]string{}
+	for _, tc := range cases {
+		y, err := loadYML(t, tc.body)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.mode, err)
+		}
+		p := PolicyForImage(y, y.Images[0])
+		if p.Mode() != tc.mode || !strings.Contains(p.Summary(), tc.summary) {
+			t.Errorf("%s: mode=%s summary=%q", tc.mode, p.Mode(), p.Summary())
+		}
+		img := &Image{Name: "a", Tag: "latest", Digest: "sha256:x",
+			Config: ImageConfig{Policy: p}}
+		mirrorPolicyLabels(img)
+		if img.Config.Labels["org.koto.networking.mode"] != tc.mode {
+			t.Errorf("%s: label %q", tc.mode, img.Config.Labels["org.koto.networking.mode"])
+		}
+		digests[tc.mode] = ComputePolicyDigest(img)
+	}
+	// Rebuild allowlist with a different site list -> new PolicyDigest.
+	y, err := loadYML(t, "name: a\nfrom: scratch\ncmd: [\"/app\"]\nnetworking:\n  mode: allowlist\n  allow_out: [\"crates.io:443\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := &Image{Name: "a", Tag: "latest", Digest: "sha256:x",
+		Config: ImageConfig{Policy: PolicyForImage(y, y.Images[0])}}
+	if ComputePolicyDigest(img) == digests["allowlist"] {
+		t.Error("changed allow_out must change PolicyDigest")
+	}
+	seen := map[string]bool{}
+	for _, d := range digests {
+		if seen[d] {
+			t.Error("modes must have distinct PolicyDigests")
+		}
+		seen[d] = true
 	}
 }

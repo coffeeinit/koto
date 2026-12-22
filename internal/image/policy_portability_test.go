@@ -36,7 +36,7 @@ func TestBuildNoFirewallBakesDeny(t *testing.T) {
 	if p == nil || p.Default != "deny" || len(p.AllowOut) != 0 || len(p.AllowIn) != 0 {
 		t.Fatalf("policy = %+v, want baked deny with empty allows", p)
 	}
-	if img.PolicyDigest == "" || img.Config.Labels["org.koto.firewall.default"] != "deny" {
+	if img.PolicyDigest == "" || img.Config.Labels["org.koto.networking.mode"] == "" {
 		t.Fatalf("digest/labels missing: %q %v", img.PolicyDigest, img.Config.Labels)
 	}
 }
@@ -47,11 +47,11 @@ func TestPolicyVariantsDisjointAndDeduped(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
 	py := buildScratch(t, ctx, "python-pypi",
-		"profile: ai-agent\nfirewall:\n  default: deny\n  allow_out: [\"pypi.org:443\", \"files.pythonhosted.org:443\"]\n  allow_in: []\n")
+		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\", \"files.pythonhosted.org:443\"]\n  allow_in: []\n")
 	rs := buildScratch(t, ctx, "rust-crates",
-		"profile: ai-agent\nfirewall:\n  default: deny\n  allow_out: [\"crates.io:443\", \"index.crates.io:443\", \"static.crates.io:443\"]\n  allow_in: []\n")
+		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"crates.io:443\", \"index.crates.io:443\", \"static.crates.io:443\"]\n  allow_in: []\n")
 	node := buildScratch(t, ctx, "node-npm",
-		"profile: ai-agent\nfirewall:\n  default: deny\n  allow_out: [\"registry.npmjs.org:443\"]\n  allow_in: []\n")
+		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"registry.npmjs.org:443\"]\n  allow_in: []\n")
 	seen := map[string]string{}
 	for _, img := range []*Image{py, rs, node} {
 		for _, a := range img.Config.Policy.AllowOut {
@@ -75,7 +75,7 @@ func TestPolicySaveLoadFreshHomeAndTamper(t *testing.T) {
 	home1 := t.TempDir()
 	t.Setenv("KOTO_HOME", home1)
 	img := buildScratch(t, t.TempDir(), "python-pypi",
-		"firewall:\n  default: deny\n  allow_out: [\"pypi.org:443\"]\n  allow_in: [\"10.0.0.0/8:8080\"]\n")
+		"networking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\n  allow_in: [\"10.0.0.0/8:8080\"]\n")
 	tarPath := filepath.Join(t.TempDir(), "img.tar")
 	if _, err := captureStdout(t, func() error { return SaveCmd([]string{"python-pypi:latest", "-o", tarPath}) }); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestPolicyOCIExportLoadFreshHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildScratch(t, ctx, "rust-crates",
-		"copy:\n  - src: ./app\n    dst: /app\nfirewall:\n  default: deny\n  allow_out: [\"crates.io:443\", \"static.crates.io:443\"]\n")
+		"copy:\n  - src: ./app\n    dst: /app\nnetworking:\n  mode: allowlist\n  allow_out: [\"crates.io:443\", \"static.crates.io:443\"]\n")
 	tarPath := filepath.Join(t.TempDir(), "img-oci.tar")
 	if _, err := captureStdout(t, func() error {
 		return SaveCmd([]string{"rust-crates:latest", "-o", tarPath, "--format", "oci"})
@@ -185,16 +185,16 @@ images:
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
-    firewall:
-      default: deny
+    networking:
+      mode: allowlist
       allow_out: ["pypi.org:443"]
   rust-crates:
     from: scratch
     format: squashfs
     cmd: ["/app"]
     profile: ai-agent
-    firewall:
-      default: deny
+    networking:
+      mode: allowlist
       allow_out: ["crates.io:443"]
 `
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {

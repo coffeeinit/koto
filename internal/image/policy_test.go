@@ -12,7 +12,7 @@ import (
 func TestImagePolicyBakedAndTamperEvident(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := "name: agent\nfrom: scratch\nformat: squashfs\ncmd: [\"/app\"]\nprofile: ai-agent\nfirewall:\n  default: deny\n  allow_out: [\"api.openai.com:443\"]\n"
+	yml := "name: agent\nfrom: scratch\nformat: squashfs\ncmd: [\"/app\"]\nprofile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"api.openai.com:443\"]\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestImagePolicyBakedAndTamperEvident(t *testing.T) {
 	if img.Config.Policy == nil || len(img.Config.Policy.AllowOut) != 1 || img.PolicyDigest == "" {
 		t.Fatalf("policy not baked: %+v digest=%q", img.Config.Policy, img.PolicyDigest)
 	}
-	if img.Config.Labels["org.koto.firewall.allow_out"] != "api.openai.com:443" {
+	if img.Config.Labels["org.koto.networking.allow_out"] != "api.openai.com:443" {
 		t.Fatalf("labels not mirrored: %v", img.Config.Labels)
 	}
 	// OCI label round-trip reconstructs policy.

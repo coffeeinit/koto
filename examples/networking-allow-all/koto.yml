@@ -1,0 +1,8 @@
+# networking mode allow-all: explicit user decision, all outbound
+# open, inbound deny unless allow_in/expose, metadata/LAN/loopback
+# still blocked. Baked OPEN + warnings. Dev only.
+name: net-allow-all
+from: alpine:3.20
+cmd: ["sleep", "infinity"]
+networking:
+  mode: allow-all

@@ -7,12 +7,12 @@ Single-host beta. KVM verification pending. Not GA.
 
 - Docker-style CLI for Firecracker v1.19.0 microVMs; YAML-only
   `koto.yml`, no Dockerfile; BuildKit-style build output.
-- **Deny-default firewall baked into every image** (in + out).
-  `firewall: allow_out/allow_in` per image; policy travels with
-  save/load, OCI export/import, registry push/pull; tamper-evident
-  PolicyDigest; run may narrow, never widen (except explicit
-  `--firewall-widen`, logged). Host nft + DNS enforcement outside
-  the guest. `egress: nat` only as explicit user decision.
+- **Deny-default networking baked into every image** (in + out).
+  One schema: `networking: {mode: deny|allowlist|allow-all,
+  allow_out, allow_in}`; travels with save/load, OCI export/import,
+  registry push/pull; tamper-evident PolicyDigest; immutable at
+  runtime (change = edit koto.yml, rebuild). Host nft + DNS
+  enforcement outside the guest.
 - Distroless bases, `profile: ai-agent` (jailer fail-closed,
   seccomp, TTL, no published ports), per-agent example images.
 - Jailer + seccomp defaults, per-VM jailer UID/GID, lifecycle
@@ -28,8 +28,7 @@ implemented+tested, 90 implemented-untested (smoke-probed),
 `upgrade`), 0 missing. See `docs/COMMANDS.md`; guard:
 `make commands-check`. Canonical `networking: {mode:
 deny|allowlist|allow-all, allow_out, allow_in}` in koto.yml
-(legacy `firewall:`/`egress:` mapped, mixing = error); mode
-baked into image + `org.koto.networking.mode` label.
+mode baked into image, immutable at runtime; + `org.koto.networking.mode` label.
 Koto is a CLI layer over Firecracker + host Linux networking,
 not a new VMM/firewall primitive.
 

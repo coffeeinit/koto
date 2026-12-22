@@ -61,7 +61,8 @@ Tune with `KOTO_MAX_VMS`, `KOTO_CPU_OVERCOMMIT`,
   (`koto build -f examples/ai-agents/koto.yml .`).
 - Node-agent heartbeat carries capacity (allocatable/allocated
   vCPU, memory, VM counts, max VMs).
-- Pure placement package `internal/scheduler` (binpack/spread,
+- Scheduler/central is future/optional, not core CLI and not a
+  koto invention claim. Pure placement package `internal/scheduler` (binpack/spread,
   labels/region, volume pins, anti-affinity, unschedulable reasons)
   for koto-central; no fake central server in this repo.
 - App/db example `examples/app-db/` (app + postgres + redis,

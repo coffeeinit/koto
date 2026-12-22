@@ -12,8 +12,8 @@ networks:
     driver: nat
     subnet: 172.31.0.0/16
     gateway: 172.31.0.1
-    outbound: restricted
-    inbound: deny
+    networking:
+      mode: deny
 services:
   py:
     image: python-pypi:latest

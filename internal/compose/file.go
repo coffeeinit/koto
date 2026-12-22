@@ -329,21 +329,8 @@ func parseService(name string, sm map[string]any, dir string, cf *composeFile) (
 		s.NetworkingMode = parsed.Mode
 		s.AllowOut = parsed.AllowOut
 		s.AllowIn = parsed.AllowIn
-	} else if fw := yamlx.Map(sm["firewall"]); len(fw) > 0 || yamlx.Str(sm["egress"]) != "" {
-		// Legacy firewall:/egress: mapped to networking mode.
-		s.AllowOut = yamlx.StrList(sm["egress_allow"])
-		s.AllowIn = yamlx.StrList(sm["inbound_allow"])
-		if v := yamlx.StrList(fw["allow_out"]); len(v) > 0 {
-			s.AllowOut = v
-		}
-		if v := yamlx.StrList(fw["allow_in"]); len(v) > 0 {
-			s.AllowIn = v
-		}
-		egress := yamlx.Str(sm["egress"])
-		if d := yamlx.Str(fw["default"]); d == "allow" || d == "open" || d == "nat" {
-			egress = "nat"
-		}
-		s.NetworkingMode = network.ModeFor(egress, s.AllowOut, s.AllowIn)
+	} else if network.LegacyNetworkingKeys(sm) {
+		return service{}, errs.Fail(errs.ExitUsage, "%s: %s", where, network.LegacyNetworkingError)
 	}
 	return s, nil
 }

@@ -821,7 +821,7 @@
     "networking": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Canonical networking: mode deny|allowlist|allow-all. Omitted = deny baked into image. Legacy firewall:/egress: still work; mixing is an error.",
+      "description": "Canonical networking: mode deny|allowlist|allow-all. Omitted = deny baked into image. Immutable at runtime: change = edit + rebuild.",
       "properties": {
         "mode": { "enum": ["deny", "allowlist", "allow-all"] },
         "allow_out": { "type": "array", "items": { "type": "string" } },
@@ -829,12 +829,6 @@
       }
     },
 
-    "egress": {
-      "oneOf": [
-        { "type": "boolean" },
-        { "type": "array", "items": { "type": "string" } }
-      ]
-    },
 
     "pull": { "enum": ["always", "missing", "never"] },
 
@@ -1191,7 +1185,6 @@
         "root": { "$ref": "#/$defs/root" },
         "allow": { "type": "array", "items": { "$ref": "#/$defs/allowItem" } },
         "networking": { "$ref": "#/$defs/networking" },
-        "egress": { "$ref": "#/$defs/egress" },
         "update": { "$ref": "#/$defs/update" },
         "vsock": { "$ref": "#/$defs/vsock" },
         "enclave": { "$ref": "#/$defs/enclave" },
@@ -1293,7 +1286,6 @@
         "root": { "$ref": "#/$defs/root" },
         "allow": { "type": "array", "items": { "$ref": "#/$defs/allowItem" } },
         "networking": { "$ref": "#/$defs/networking" },
-        "egress": { "$ref": "#/$defs/egress" },
         "update": { "$ref": "#/$defs/update" }
       }
     },

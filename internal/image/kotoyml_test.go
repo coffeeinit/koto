@@ -175,9 +175,10 @@ volumes:
 ports:
   - "127.0.0.1:8080:8080/tcp"
 network: sandbox-net
-egress: restricted
-egress_allow: ["1.1.1.1/32:443"]
-inbound_allow: ["10.0.0.0/8:8080"]
+networking:
+  mode: allowlist
+  allow_out: ["1.1.1.1/32:443"]
+  allow_in: ["10.0.0.0/8:8080"]
 isolate_localhost: true
 jailer: true
 seccomp: advanced
@@ -214,16 +215,17 @@ defaults:
   cpu_template: custom-x86
   seccomp: basic
   jailer: true
-  egress: none
+  networking:
+    mode: deny
 networks:
   isolated-net:
     driver: isolated
     subnet: 172.24.0.0/24
     isolate_localhost: true
-    outbound: restricted
-    outbound_allow: ["1.1.1.1/32:443/tcp"]
-    inbound: deny
-    inbound_allow: ["10.1.0.0/16:8080"]
+    networking:
+      mode: allowlist
+      allow_out: ["1.1.1.1/32:443/tcp"]
+      allow_in: ["10.1.0.0/16:8080"]
 volumes:
   assets:
     format: squashfs
@@ -241,7 +243,7 @@ services:
 	if err != nil {
 		t.Fatalf("LoadKotoYML full defaults failed: %v", err)
 	}
-	if len(yf.Networks) != 1 || yf.Networks[0].Outbound != "restricted" || yf.Networks[0].Inbound != "deny" {
+	if len(yf.Networks) != 1 || yf.Networks[0].Outbound != "restricted" || yf.Networks[0].NetworkingMode != "allowlist" {
 		t.Fatalf("unexpected full network isolation fields: %+v", yf.Networks)
 	}
 	if len(yf.Volumes) != 1 || yf.Volumes[0].Format != "squashfs" || yf.Volumes[0].Label != "ASSETS" {

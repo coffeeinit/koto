@@ -6,7 +6,7 @@ koto apply -f examples/app-db/koto.yml
 koto ps -a
 curl http://127.0.0.1:8080/
 # db is not reachable from the host or LAN: no published port,
-# inbound_allow only from the app VM (172.30.0.12).
+# networking allow_in only from the app VM (172.30.0.12).
 koto delete -f examples/app-db/koto.yml --force
 ```
 
