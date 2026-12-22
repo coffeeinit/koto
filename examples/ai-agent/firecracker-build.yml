@@ -17,6 +17,6 @@ networking:
     mode: allowlist
     allow_out:
       - "api.openai.com:443"
-      # - "*.example.com:443"
+      # - "registry.npmjs.org:443"
       # - "https://api.anthropic.com/v1"
     allow_in: []

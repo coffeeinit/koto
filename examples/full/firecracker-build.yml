@@ -44,7 +44,7 @@ images:
       interval: 10s
       timeout: 3s
       retries: 3
-    labels: {org.opencontainers.image.source: "https://example.com/acme/api"}
+    labels: {org.opencontainers.image.source: "https://github.com/coffeeinit/koto"}
     networking:
       firewall:
         mode: allowlist

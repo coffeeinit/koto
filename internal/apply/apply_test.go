@@ -3,6 +3,7 @@ package apply
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coffeeinit/koto/internal/image"
@@ -76,6 +77,10 @@ func TestApplyFirecrackerHydrationParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	initrd := filepath.Join(dir, "initrd.img")
+	if err := os.WriteFile(initrd, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	ymlPath := filepath.Join(dir, "koto.yml")
 	content := `koto: 1
 name: demo
@@ -87,7 +92,7 @@ services:
     memory: 512M
     boot:
       args: quiet
-      initrd: /tmp/initrd.img
+      initrd: INITRD_PATH
     balloon:
       amount_mib: 128
       stats_polling_interval_s: 5
@@ -105,6 +110,7 @@ services:
       vsock:
         guest_cid: 42
 `
+	content = strings.Replace(content, "INITRD_PATH", initrd, 1)
 	if err := os.WriteFile(ymlPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +132,7 @@ services:
 	if v.Balloon == nil || v.Balloon.TargetMiB != 128 || v.Balloon.StatsPollingIntervalS != 5 {
 		t.Errorf("balloon %+v", v.Balloon)
 	}
-	if v.BootArgs != "quiet" || v.Initrd != "/tmp/initrd.img" {
+	if v.BootArgs != "quiet" || v.Initrd != initrd {
 		t.Errorf("boot %q initrd %q", v.BootArgs, v.Initrd)
 	}
 	if v.Entropy == nil || !v.Entropy.Enabled || v.VsockCID != 42 {

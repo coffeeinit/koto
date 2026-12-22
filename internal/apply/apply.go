@@ -72,6 +72,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	if err != nil {
 		return err
 	}
+	if err := preflightPaths(y, file); err != nil {
+		return err
+	}
 	if y.Koto == 0 && len(y.Services) == 0 && y.SourceImage == "" && len(y.Images) == 0 {
 		// Split example: firecracker.yml (run) + sibling
 		// firecracker-build.yml (build). Build first if the image

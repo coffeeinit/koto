@@ -12,27 +12,12 @@ defaults:
   memory: 256M
   stop_timeout: 20s
   labels: {team: platform}
-  kernel: lts-6.1
   boot: {args: "console=ttyS0 reboot=k panic=1 pci=off"}
   vm: {smt: false}
   entropy: {enabled: true}
   security: {jailer: true, seccomp: advanced, pid_ns: true}
   networking:
     firewall: {mode: deny}
-kernels:
-  lts-6.1:
-    path: ./kernels/vmlinux-6.1.102
-    sha256: 3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855e
-    arch: x86_64
-    version: "6.1.102"
-    default: true
-  minimal:
-    path: ./kernels/vmlinux-minimal
-  edge:
-    url: https://example.com/kernels/vmlinux-6.6.30
-    sha256: a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a
-    arch: x86_64
-    version: "6.6.30"
 networks:
   front:
     driver: nat
@@ -79,7 +64,6 @@ services:
     image: app
     cpus: 2
     memory: 512M
-    kernel: edge
     ip: 10.20.0.12
     networks: [back]
     depends_on: [db, cache, migrate]
@@ -109,9 +93,7 @@ services:
         track_dirty_pages: true
         pcie_hotplug_ports: 8
       boot-source:
-        kernel_image_path: ./kernels/vmlinux-6.6.30
         boot_args: "console=ttyS0 reboot=k panic=1 pci=off quiet"
-        initrd_path: ./kernels/initrd-6.6.img
       cpu-config:
         kvm_capabilities: ["121", "!122"]
         cpuid_modifiers:
@@ -235,7 +217,6 @@ services:
         allow_in: ["10.20.0.12/32:5672/tcp"]
   adminer:
     image: adminer
-    kernel: minimal
     ip: 10.20.0.50
     networks: [back]
     depends_on: [db]
