@@ -8,6 +8,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -124,7 +125,11 @@ func createCmd(args []string) error {
 			return err
 		}
 		readOnly = true
-		if err := util.RunTool("mksquashfs", seed, outPath, "-comp", "zstd", "-noappend", "-no-progress", "-quiet"); err != nil {
+		args, err := image.DeterministicSquashfsArgs(seed, outPath, "zstd")
+		if err != nil {
+			return err
+		}
+		if err := util.RunTool("mksquashfs", args...); err != nil {
 			_ = os.Remove(outPath)
 			return err
 		}

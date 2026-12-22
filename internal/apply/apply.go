@@ -3,6 +3,8 @@
 package apply
 
 import (
+	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -71,6 +73,15 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return err
 	}
 	if y.Koto == 0 && len(y.Services) == 0 && y.SourceImage == "" && len(y.Images) == 0 {
+		// Split example: firecracker.yml (run) + sibling
+		// firecracker-build.yml (build). Build first if the image
+		// is missing locally instead of failing/pulling.
+		if dryRun {
+			return printPlan(y, file)
+		}
+		if err := ensureSplitImages(y, file); err != nil {
+			return err
+		}
 		return compose.Group([]string{"up", "-f", file}, c)
 	}
 	if dryRun {
@@ -80,7 +91,21 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 
 	// 1. Networks
 	for _, n := range y.Networks {
-		if _, err := network.Load(n.Name); err == nil {
+		if n.IPv6CIDR != "" {
+			// Parsed but the host network backend is IPv4-only;
+			// fail loud instead of silently dropping the field.
+			if ip, _, err := net.ParseCIDR(n.IPv6CIDR); err != nil || ip.To4() != nil {
+				return errs.Fail(errs.ExitUsage, "network %s: invalid ipv6_cidr %q (want an IPv6 CIDR)", n.Name, n.IPv6CIDR)
+			}
+			return errs.Fail(errs.ExitUsage, "network %s: ipv6_cidr %q is not supported yet (host networking is IPv4-only); remove ipv6_cidr", n.Name, n.IPv6CIDR)
+		}
+		if existing, err := network.Load(n.Name); err == nil {
+			if len(n.Labels) > 0 {
+				existing.Labels = n.Labels
+				if err := network.Save(existing); err != nil {
+					return errs.Fail(errs.ExitFailed, "network %s labels: %v", n.Name, err)
+				}
+			}
 			util.Outf("network/%s  unchanged", n.Name)
 			continue
 		}
@@ -125,6 +150,16 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if err := network.Group(nargs, vm.NetworkHooks()); err != nil {
 			return err
 		}
+		if len(n.Labels) > 0 {
+			// network create has no --label flag; persist labels
+			// on the record so labels: is applied, not dropped.
+			if rec, err := network.Load(n.Name); err == nil {
+				rec.Labels = n.Labels
+				if err := network.Save(rec); err != nil {
+					return errs.Fail(errs.ExitFailed, "network %s labels: %v", n.Name, err)
+				}
+			}
+		}
 		util.Outf("network/%s  created", n.Name)
 	}
 
@@ -132,6 +167,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	for _, v := range y.Volumes {
 		if v.Name == "" {
 			continue
+		}
+		if v.Mount != "" {
+			util.Outf("warning: volume %s mount: %s is not auto-attached in koto: 1; attach it from a service volumes: [%s:%s]", v.Name, v.Mount, v.Name, v.Mount)
 		}
 		if _, err := volume.Load(v.Name); err == nil {
 			util.Outf("volume/%s  unchanged", v.Name)
@@ -167,23 +205,47 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		util.Outf("volume/%s  created", v.Name)
 	}
 
-	// 3. Kernels
+	// 3. Kernels (path or url, sha256-verified, arch-checked)
 	for _, k := range y.Kernels {
-		if _, err := kernel.Load(k.Name); err == nil {
+		if err := checkKernelArch(k); err != nil {
+			return err
+		}
+		if existing, err := kernel.Load(k.Name); err == nil {
+			if k.SHA256 != "" && !sha256Matches(existing.Digest, k.SHA256) {
+				return errs.Fail(errs.ExitFailed, "kernel %s already installed with digest %s, want sha256 %s (remove it first)", k.Name, existing.Digest, k.SHA256)
+			}
 			util.Outf("kernel/%s  unchanged", k.Name)
-		} else if k.Path != "" {
-			kPath := k.Path
-			if !filepath.IsAbs(kPath) {
-				kPath = filepath.Join(baseDir, kPath)
+		} else {
+			src := k.Path
+			if src == "" && k.URL != "" {
+				downloaded, err := downloadKernel(k)
+				if err != nil {
+					return err
+				}
+				defer os.Remove(downloaded)
+				src = downloaded
 			}
-			kargs := []string{"install", k.Name, "--file", kPath}
-			if k.Version != "" {
-				kargs = append(kargs, "--version", k.Version)
+			if src != "" {
+				kPath := src
+				if !filepath.IsAbs(kPath) {
+					kPath = filepath.Join(baseDir, kPath)
+				}
+				if k.SHA256 != "" {
+					if err := verifyFileSHA256(kPath, k.SHA256); err != nil {
+						return err
+					}
+				}
+				kargs := []string{"install", k.Name, "--file", kPath}
+				if k.Version != "" {
+					kargs = append(kargs, "--version", k.Version)
+				}
+				if err := kernel.Group(kargs); err != nil {
+					return err
+				}
+				util.Outf("kernel/%s  installed", k.Name)
+			} else if k.SHA256 != "" || k.Version != "" {
+				return errs.Fail(errs.ExitUsage, "kernel %s: sha256/version set but no path: or url: to install from", k.Name)
 			}
-			if err := kernel.Group(kargs); err != nil {
-				return err
-			}
-			util.Outf("kernel/%s  installed", k.Name)
 		}
 		if k.Default {
 			_ = kernel.Group([]string{"use", k.Name})
@@ -192,7 +254,15 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 
 	// 4. Images (pure firecracker.yml recipes or OCI convert)
 	for _, img := range y.Images {
-		hasYMLRecipe := len(img.Packages) > 0 || len(img.Copy) > 0 || len(img.Symlinks) > 0 || len(img.Run) > 0 || len(img.Steps) > 0
+		// Any recipe/config field beyond a bare from: must go
+		// through build (which reads the full recipe); the
+		// convert shortcut would silently drop env/cmd/profile/
+		// networking/etc.
+		hasYMLRecipe := len(img.Packages) > 0 || len(img.Copy) > 0 || len(img.Symlinks) > 0 || len(img.Run) > 0 || len(img.Steps) > 0 ||
+			len(img.Env) > 0 || len(img.Cmd) > 0 || len(img.Entrypoint) > 0 || img.User != "" || img.Workdir != "" ||
+			img.StopSignal != "" || len(img.Exposed) > 0 || len(img.Args) > 0 || img.Healthcheck != "" ||
+			len(img.Volumes) > 0 || len(img.Keep) > 0 || img.Profile != "" || img.NetworkingMode != "" ||
+			len(img.AllowOut) > 0 || len(img.AllowIn) > 0 || img.HasFirewall
 		if img.From != "" && img.Context == "" && !hasYMLRecipe {
 			if _, err := image.ResolveImage(img.Name); err == nil {
 				util.Outf("image/%s  unchanged", img.Name)
@@ -201,6 +271,21 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			cargs := []string{img.From, "-t", img.Name}
 			if img.RootfsFormat != "" {
 				cargs = append(cargs, "--rootfs-format", img.RootfsFormat)
+			}
+			if img.Size != "" {
+				cargs = append(cargs, "--size", img.Size)
+			}
+			if img.SquashfsComp != "" {
+				cargs = append(cargs, "--comp", img.SquashfsComp)
+			}
+			if img.Kernel != "" {
+				cargs = append(cargs, "--kernel", img.Kernel)
+			}
+			for _, lk := range sortedKeys(img.Labels) {
+				cargs = append(cargs, "--label", lk+"="+img.Labels[lk])
+			}
+			for _, strip := range img.Strip {
+				cargs = append(cargs, "--strip", strip)
 			}
 			if err := image.ConvertCmd(cargs); err != nil {
 				return err
@@ -217,8 +302,8 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if img.RootfsFormat != "" {
 			bargs = append(bargs, "--fs", img.RootfsFormat)
 		}
-		for k, val := range img.Labels {
-			bargs = append(bargs, "--label", k+"="+val)
+		for _, lk := range sortedKeys(img.Labels) {
+			bargs = append(bargs, "--label", lk+"="+img.Labels[lk])
 		}
 		for _, s := range img.Strip {
 			bargs = append(bargs, "--strip", s)
@@ -227,6 +312,11 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if err := image.Build(bargs); err != nil {
 			return err
 		}
+	}
+
+	// 4b. Split-example / build: images: build first if missing.
+	if err := ensureSplitImages(y, file); err != nil {
+		return err
 	}
 
 	// 5. Services (ordered by depends_on)
@@ -342,6 +432,18 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 				for _, ia := range s.InboundAllow {
 					rargs = append(rargs, "--allow-in", ia)
 				}
+			} else if s.Egress != "" {
+				// Legacy egress: spelling; was parsed but dropped.
+				rargs = append(rargs, "--egress", s.Egress)
+				for _, ea := range s.EgressAllow {
+					rargs = append(rargs, "--allow-out", ea)
+				}
+				for _, ia := range s.InboundAllow {
+					rargs = append(rargs, "--allow-in", ia)
+				}
+			}
+			for _, ed := range s.EgressDeny {
+				rargs = append(rargs, "--egress-deny", ed)
 			}
 			if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
 				rargs = append(rargs, "--allow-localhost")
@@ -357,6 +459,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			}
 			if len(s.Networks) > 0 {
 				rargs = append(rargs, "--network", s.Networks[0])
+				for _, extra := range s.Networks[1:] {
+					rargs = append(rargs, "--extra-network", extra)
+				}
 			}
 			if s.IP != "" {
 				rargs = append(rargs, "--ip", s.IP)
@@ -370,11 +475,20 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			for _, tmp := range s.Tmpfs {
 				rargs = append(rargs, "--tmpfs", tmp)
 			}
-			envKeys := make([]string, 0, len(y.Env)+len(s.Env))
 			mergedEnv := map[string]string{}
+			// env_file: was parsed but never read in apply.
+			// Precedence: env_file < top env: < service env:.
+			fileEnv, err := readEnvFiles(baseDir, s.EnvFile)
+			if err != nil {
+				return err
+			}
+			for k, val := range fileEnv {
+				mergedEnv[k] = val
+			}
 			for k, val := range y.Env {
 				mergedEnv[k] = val
 			}
+			envKeys := make([]string, 0, len(mergedEnv)+len(s.Env))
 			for k, val := range s.Env {
 				mergedEnv[k] = val
 			}
@@ -385,8 +499,8 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			for _, k := range envKeys {
 				rargs = append(rargs, "-e", k+"="+mergedEnv[k])
 			}
-			for k, val := range s.Labels {
-				rargs = append(rargs, "--label", k+"="+val)
+			for _, lk := range sortedKeys(s.Labels) {
+				rargs = append(rargs, "--label", lk+"="+s.Labels[lk])
 			}
 			rargs = append(rargs, s.Image)
 			rargs = append(rargs, s.Command...)
@@ -512,6 +626,13 @@ func printPlan(y *image.KotoYML, file string) error {
 			action = "rebuild"
 		}
 		util.Outf("image/%s\t%s\t%s", img.Name, action, img.RootfsFormat)
+	}
+	if bf := siblingBuildFile(file); bf != "" {
+		for _, ref := range wantedImages(y) {
+			if _, err := image.ResolveImage(ref); err != nil && buildFileDefinesImage(bf, ref) {
+				util.Outf("image/%s\tbuild\tfrom %s (missing locally)", ref, filepath.Base(bf))
+			}
+		}
 	}
 	for _, s := range y.Services {
 		vmName := serviceVMName(proj, s.Name)

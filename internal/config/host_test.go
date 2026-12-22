@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -33,3 +34,53 @@ func TestHostConfigAndLookups(t *testing.T) {
 		t.Fatalf("env overrides failed")
 	}
 }
+
+func TestLogLevelAppliedAndValidated(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "koto")
+	t.Setenv("KOTO_HOME", home)
+	t.Setenv("KOTO_LOG_LEVEL", "")
+	if err := state.EnsureHome(); err != nil {
+		t.Fatal(err)
+	}
+	if got := LogLevel(); got != "Info" {
+		t.Fatalf("default LogLevel = %q", got)
+	}
+	// LogLevel was stored in config.json but never read before.
+	if err := SaveHostConfig(HostConfig{LogLevel: "debug"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := LogLevel(); got != "Debug" {
+		t.Fatalf("config LogLevel = %q, want Debug (canonicalised)", got)
+	}
+	t.Setenv("KOTO_LOG_LEVEL", "Trace")
+	if got := LogLevel(); got != "Trace" {
+		t.Fatalf("env LogLevel = %q, want Trace", got)
+	}
+	if err := SaveHostConfig(HostConfig{LogLevel: "loud"}); err == nil {
+		t.Fatal("invalid LogLevel must be rejected at save")
+	}
+}
+
+func TestLoadHostConfigECorrupt(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "koto")
+	t.Setenv("KOTO_HOME", home)
+	if err := state.EnsureHome(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHostConfigE(); err != nil {
+		t.Fatalf("missing config must not error: %v", err)
+	}
+	if err := SaveHostConfig(HostConfig{Registry: "ghcr.io"}); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt it: must surface, not silently drop every field.
+	p := filepath.Join(home, "config.json")
+	if err := writeCorrupt(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHostConfigE(); err == nil {
+		t.Fatal("corrupt config.json must error")
+	}
+}
+
+func writeCorrupt(p string) error { return os.WriteFile(p, []byte("{nope"), 0o600) }

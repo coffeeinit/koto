@@ -24,6 +24,7 @@ import (
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/security"
+	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
@@ -161,6 +162,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if foreground {
 		return Supervise(v.Name, "", true)
 	}
+	rotateFileIfLarge(vm.SupLogPath(v.Name), 16<<20, 3)
 	log, err := os.OpenFile(vm.SupLogPath(v.Name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -400,29 +402,36 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	v.PID = os.Getpid()
 	_ = vm.Save(v)
 
-	sigCh := make(chan os.Signal, 1)
+	sigCh := make(chan os.Signal, 2)
 	notifySignals(sigCh)
 	go func() {
-		<-sigCh
-		cur, err := vm.ReadRecord(name)
-		if err != nil {
-			return
+		for range sigCh {
+			cur, err := vm.ReadRecord(name)
+			if err != nil {
+				continue
+			}
+			if cur.StopRequested {
+				// Second signal while stopping: kill now instead of
+				// waiting out the stop timeout.
+				KillProcess(cur)
+				continue
+			}
+			cur.StopRequested = true
+			_ = vm.Save(cur)
+			sig := cur.StopSignal
+			if sig == "" {
+				sig = img.Config.StopSignal
+			}
+			if sig == "" {
+				sig = "SIGTERM"
+			}
+			_ = guestSignal(cur, sig)
+			waitSec := cur.StopTimeout
+			if waitSec <= 0 {
+				waitSec = 10
+			}
+			time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 		}
-		cur.StopRequested = true
-		_ = vm.Save(cur)
-		sig := cur.StopSignal
-		if sig == "" {
-			sig = img.Config.StopSignal
-		}
-		if sig == "" {
-			sig = "SIGTERM"
-		}
-		_ = guestSignal(cur, sig)
-		waitSec := cur.StopTimeout
-		if waitSec <= 0 {
-			waitSec = 10
-		}
-		time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 	}()
 
 	if v.TTLSeconds > 0 {
@@ -437,11 +446,22 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			KillProcess(cur)
 		})
 	}
+	consecutiveFailures := 0
+	firstRun := true
 	for {
 		v, err = vm.Load(name)
 		if err != nil {
 			return err
 		}
+		if !firstRun && v.StopRequested {
+			// Stop was requested during restart backoff: do not
+			// clear it and resurrect the VM.
+			v.State = "exited"
+			_ = vm.Save(v)
+			return nil
+		}
+		firstRun = false
+		runStarted := time.Now()
 		v.PID = os.Getpid()
 		v.StopRequested = false
 		_ = vm.Save(v)
@@ -452,7 +472,11 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		if st, err := os.Stat(vm.ConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
 		}
-		console, err := os.OpenFile(vm.ConsolePath(name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		var logMax int64
+		if v.LogMaxSize != "" {
+			logMax, _ = util.ParseSize(v.LogMaxSize)
+		}
+		console, err := newRotatingWriter(vm.ConsolePath(name), logMax, v.LogKeep)
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
@@ -508,8 +532,34 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			jailSpec = *v.Jailer
 		}
 
+		// Preflight that must fail before any process starts: jailer
+		// spec shape, fsize vs guest memory, and vhost-user backend
+		// sockets (existence, uniqueness, jailer-uid access).
+		if jailSpec.Enabled {
+			if verr := validateJailerForVM(v, jailSpec); verr != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return verr
+			}
+		}
+		{
+			uid, gid := 0, 0
+			if jailSpec.Enabled {
+				uid, gid = jailerTapOwner(v)
+			}
+			if verr := vm.ValidateVhostDrives(v, uid, gid); verr != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return verr
+			}
+		}
+
 		var proc *exec.Cmd
 		var chrootMap map[string]string
+		var chrootRoot string
+		var memHandler *snapshot.UFFDHandler
 		if jailSpec.Enabled && fcOpts != nil &&
 			(fcOpts.APISock != "" || fcOpts.ConfigFile != "" || fcOpts.LogPath != "" ||
 				fcOpts.MetricsPath != "" || fcOpts.NoAPI || fcOpts.Metadata != "") {
@@ -527,7 +577,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				console.Close()
 				return jerr
 			}
-			chrootRoot := jailer.ChrootRoot(jailSpec, v.Name)
+			chrootRoot = jailer.ChrootRoot(jailSpec, v.Name)
 			_ = os.MkdirAll(filepath.Join(chrootRoot, "run"), 0o700)
 			toStage := []string{vm.KernelPathFor(v), v.Initrd}
 			for _, d := range drives {
@@ -546,6 +596,35 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				<-copyDone
 				console.Close()
 				return err
+			}
+			// Vhost-user backend sockets and an external SharedMemfd
+			// backend socket live on the host; bind-mount them into
+			// the chroot so jailed Firecracker can connect. Passing
+			// the host path through (the old behaviour) named a path
+			// that does not exist inside the jail.
+			for _, d := range drives {
+				if d.Socket == "" {
+					continue
+				}
+				inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, d.Socket)
+				if serr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return serr
+				}
+				chrootMap[d.Socket] = inChroot
+			}
+			if v.MemBackendType == "SharedMemfd" && v.MemBackendPath != "" &&
+				v.MemBackendPath != snapshot.ManagedUFFDSocket(name) {
+				inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, v.MemBackendPath)
+				if serr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return serr
+				}
+				chrootMap[v.MemBackendPath] = inChroot
 			}
 			// Translate host seccomp BPF path inside chroot when needed
 			jailedSecArgs := append([]string{}, seccompArgs...)
@@ -604,6 +683,41 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			proc = exec.Command(fcPath, fcOpts.Args(vm.APIPath(name), seccompArgs)...)
 		}
 
+		// SharedMemfd at boot: Firecracker sends the guest-memory
+		// memfd to the backend socket at InstanceStart. With no
+		// external backend named, koto's handler holds the memfd;
+		// an external socket must already be listening.
+		if restoreLabel == "" && v.MemBackendType == "SharedMemfd" {
+			managed := v.MemBackendPath == "" || v.MemBackendPath == snapshot.ManagedUFFDSocket(name)
+			if managed {
+				sockPath := snapshot.ManagedUFFDSocket(name)
+				uid, gid := 0, 0
+				if jailSpec.Enabled {
+					sockPath = filepath.Join(chrootRoot, "run", "uffd.sock")
+					uid, gid = jailerTapOwner(v)
+					if chrootMap == nil {
+						chrootMap = map[string]string{}
+					}
+					chrootMap[snapshot.ManagedUFFDSocket(name)] = "/run/uffd.sock"
+				}
+				memHandler = &snapshot.UFFDHandler{SocketPath: sockPath, UID: uid, GID: gid,
+					Logf: func(f string, a ...any) { fmt.Fprintf(pw, "uffd: "+f+"\n", a...) }}
+				if herr := memHandler.Start(); herr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return herr
+				}
+			} else if !jailSpec.Enabled {
+				if verr := vm.ValidateVhostSocket("mem-backend", v.MemBackendPath, 0, 0); verr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return verr
+				}
+			}
+		}
+
 		proc.Stdout, proc.Stderr = pw, pw
 		if err := proc.Start(); err != nil {
 			pw.Close()
@@ -611,17 +725,20 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			console.Close()
 			return errs.Fail(errs.ExitHost, "firecracker: %v", err)
 		}
-		v.FCPID = proc.Process.Pid
+		realPID := discoverFCPID(proc, jailSpec, chrootRoot)
+		v.FCPID = realPID
 		_ = vm.Save(v)
 		client := fc.NewClient(vm.APIPath(name))
 		err = nil
+		attemptedRestore := restoreLabel != ""
 		if fcOpts == nil || !fcOpts.NoAPI {
 			err = client.WaitReady(5 * time.Second)
 		}
 		if err == nil {
 			switch {
 			case restoreLabel != "":
-				err = loadSnapshotWithOpts(client, name, restoreLabel)
+				memHandler, err = loadSnapshotWithOpts(client, name, restoreLabel, jailSpec, chrootRoot,
+					func(f string, a ...any) { fmt.Fprintf(pw, "uffd: "+f+"\n", a...) })
 				restoreLabel = ""
 			case fcOpts != nil && fcOpts.ConfigFile != "":
 				// Firecracker configured and started the VM from the
@@ -632,17 +749,42 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			}
 		}
 		if err != nil {
+			bootErr := err
+			if realPID != proc.Process.Pid && util.PidAlive(realPID) {
+				_ = syscall.Kill(realPID, syscall.SIGKILL)
+			}
 			_ = proc.Process.Kill()
 			_ = proc.Wait()
+			if memHandler != nil {
+				memHandler.Close()
+			}
 			pw.Close()
 			<-copyDone
 			console.Close()
-			v.State = "exited"
+			v.FCPID = 0
 			c := 1
 			v.ExitCode = &c
 			v.FinishedAt = util.NowStamp()
+			stopRequested := false
+			if disk, rerr := vm.ReadRecord(name); rerr == nil {
+				stopRequested = disk.StopRequested
+			}
+			v.StopRequested = stopRequested
+			// A failed restore must not fall through to a fresh boot
+			// on retry; every other boot failure honours the restart
+			// policy with backoff.
+			if !attemptedRestore && restartDecision(v.Restart, c, stopRequested) {
+				consecutiveFailures++
+				v.State = "created"
+				_ = vm.Save(v)
+				state.EmitEvent("vm", name, "restart", fmt.Sprintf("boot failed: %v", bootErr))
+				util.Logf("warn  vm %s boot failed (%v); restarting in %s (attempt %d)", name, bootErr, restartBackoff(consecutiveFailures), consecutiveFailures)
+				time.Sleep(restartBackoff(consecutiveFailures))
+				continue
+			}
+			v.State = "exited"
 			_ = vm.Save(v)
-			return err
+			return bootErr
 		}
 		v.State = "running"
 		v.StartedAt = util.NowStamp()
@@ -655,7 +797,13 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			tailDone = make(chan struct{})
 			go tailConsoleToStdout(vm.ConsolePath(name), consoleOffset, tailDone)
 		}
-		_ = proc.Wait()
+		waitRes := waitFCExit(proc, jailSpec, chrootRoot, name, realPID)
+		if memHandler != nil {
+			if herr := memHandler.Err(); herr != nil {
+				util.Logf("warn  vm %s uffd handler: %v", name, herr)
+			}
+			memHandler.Close()
+		}
 		pw.Close()
 		<-copyDone
 		console.Close()
@@ -663,7 +811,17 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			close(tailDone)
 			time.Sleep(250 * time.Millisecond)
 		}
-		code := consoleExitCodeFrom(vm.ConsolePath(name), consoleOffset)
+		markerCode, markerFound := consoleMarkerCode(vm.ConsolePath(name), consoleOffset)
+		code := resolveExitCode(markerCode, markerFound, waitRes.ProcErr)
+		if !markerFound && realPID != proc.Process.Pid && waitRes.ProcErr == nil {
+			// Jailed Firecracker exit status is unknowable (not our
+			// child) and the guest left no marker: keep the historic
+			// 137 rather than reporting a clean exit we cannot prove,
+			// unless a stop was requested.
+			if disk, rerr := vm.ReadRecord(name); rerr != nil || !disk.StopRequested {
+				code = 137
+			}
+		}
 		stopRequested := false
 		if disk, err := vm.ReadRecord(name); err == nil {
 			stopRequested = disk.StopRequested
@@ -672,20 +830,19 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		v.ExitCode = &code
 		v.FinishedAt = util.NowStamp()
 		v.StopRequested = stopRequested
-		restart := false
-		if !stopRequested {
-			switch v.Restart {
-			case "always":
-				restart = true
-			case "on-failure":
-				restart = code != 0
-			}
+		if time.Since(runStarted) >= time.Minute {
+			consecutiveFailures = 0
 		}
-		if restart {
+		if restartDecision(v.Restart, code, stopRequested) {
+			if code != 0 {
+				consecutiveFailures++
+			} else {
+				consecutiveFailures = 0
+			}
 			v.State = "created"
 			_ = vm.Save(v)
 			state.EmitEvent("vm", name, "restart", fmt.Sprintf("exit %d", code))
-			time.Sleep(1 * time.Second)
+			time.Sleep(restartBackoff(consecutiveFailures))
 			continue
 		}
 		v.State = "exited"
@@ -701,7 +858,16 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	}
 }
 
-func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
+// loadSnapshotWithOpts issues PUT /snapshot/load for a restore. When
+// jailed, every host path in the params (vmstate, mem file, drive/pmem
+// overrides) is staged into the chroot and translated — Firecracker
+// cannot see host paths inside its jail. For Uffd/SharedMemfd with no
+// external handler socket named, koto's own page-fault handler is
+// started first (bound inside the chroot when jailed, chowned to the
+// jailer uid/gid, as the Firecracker UFFD document requires) and
+// returned so the supervisor owns its lifetime. An external handler
+// socket is bind-mounted into the chroot when jailed.
+func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec jailer.Spec, chrootRoot string, logf func(string, ...any)) (*snapshot.UFFDHandler, error) {
 	snap := vm.SnapDir(name, restoreLabel)
 	params := fc.SnapshotLoadParams{
 		SnapshotPath: filepath.Join(snap, "vmstate"),
@@ -721,7 +887,99 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
 		}
 		_ = os.Remove(optsPath)
 	}
-	return client.LoadSnapshot(params)
+	if params.MemBackend == nil {
+		params.MemBackend = &fc.MemBackend{BackendType: "File", BackendPath: filepath.Join(snap, "mem")}
+	}
+
+	managed := (params.MemBackend.BackendType == "Uffd" || params.MemBackend.BackendType == "SharedMemfd") &&
+		(params.MemBackend.BackendPath == "" || params.MemBackend.BackendPath == snapshot.ManagedUFFDSocket(name))
+
+	var handler *snapshot.UFFDHandler
+	if managed {
+		sockPath := snapshot.ManagedUFFDSocket(name)
+		uid, gid := 0, 0
+		if jailSpec.Enabled {
+			sockPath = filepath.Join(chrootRoot, "run", "uffd.sock")
+			uid, gid = jailSpec.UID, jailSpec.GID
+			if uid <= 0 {
+				uid = 1000
+			}
+			if gid <= 0 {
+				gid = 1000
+			}
+		}
+		handler = &snapshot.UFFDHandler{
+			SocketPath: sockPath,
+			MemPath:    filepath.Join(snap, "mem"),
+			UID:        uid, GID: gid,
+			Logf: logf,
+		}
+		if err := handler.Start(); err != nil {
+			return nil, err
+		}
+		if jailSpec.Enabled {
+			params.MemBackend.BackendPath = "/run/uffd.sock"
+		} else {
+			params.MemBackend.BackendPath = sockPath
+		}
+	}
+
+	if jailSpec.Enabled {
+		toStage := []string{params.SnapshotPath}
+		if params.MemBackend.BackendType == "File" {
+			toStage = append(toStage, params.MemBackend.BackendPath)
+		}
+		for _, ov := range params.DriveOverrides {
+			toStage = append(toStage, ov.PathOnHost)
+		}
+		for _, ov := range params.PmemOverrides {
+			toStage = append(toStage, ov.PathOnHost)
+		}
+		staged, err := jailer.StageIntoChrootFor(chrootRoot, toStage, jailSpec.UID, jailSpec.GID)
+		if err != nil {
+			if handler != nil {
+				handler.Close()
+			}
+			return nil, err
+		}
+		mapPath := func(host string) string {
+			if rel, ok := staged[host]; ok {
+				return rel
+			}
+			return host
+		}
+		params.SnapshotPath = mapPath(params.SnapshotPath)
+		if params.MemBackend.BackendType == "File" {
+			params.MemBackend.BackendPath = mapPath(params.MemBackend.BackendPath)
+		} else if !managed {
+			// External handler socket: bind-mount into the chroot.
+			inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, params.MemBackend.BackendPath)
+			if serr != nil {
+				if handler != nil {
+					handler.Close()
+				}
+				return nil, serr
+			}
+			params.MemBackend.BackendPath = inChroot
+		}
+		for i := range params.DriveOverrides {
+			params.DriveOverrides[i].PathOnHost = mapPath(params.DriveOverrides[i].PathOnHost)
+		}
+		for i := range params.PmemOverrides {
+			params.PmemOverrides[i].PathOnHost = mapPath(params.PmemOverrides[i].PathOnHost)
+		}
+		if params.VsockOverride != nil {
+			params.VsockOverride.UDSPath = "/run/vsock.sock"
+		}
+	}
+
+	if err := client.LoadSnapshot(params); err != nil {
+		if handler != nil {
+			handler.Close()
+		}
+		return nil, err
+	}
+	return handler, nil
 }
 
 // bootFresh configures a new Firecracker v1.19.0 VM and starts it.
@@ -740,6 +998,13 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		logPath := logger.LogPath
 		if chrootMap != nil {
 			logPath = "/run/firecracker.log"
+		} else if dir := filepath.Dir(logPath); dir != "" && dir != "." {
+			// Firecracker creates the log file but not its parent
+			// directories; a missing parent otherwise fails PUT
+			// /logger with an opaque error after the process starts.
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return errs.Fail(errs.ExitHost, "logger log_path %s: create parent dir: %v", logPath, err)
+			}
 		}
 		if err := client.PutLogger(fc.Logger{
 			LogPath: logPath, Level: logger.Level, ShowLevel: logger.ShowLevel,
@@ -753,7 +1018,11 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		if v.MemBackendType != "SharedMemfd" {
 			return errs.Fail(errs.ExitUsage, "vm %s mem_backend %q: machine-config accepts SharedMemfd only; unset it with: koto vm machine-config set %s --mem-backend=", v.Name, v.MemBackendType, v.Name)
 		}
-		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
+		backendPath := v.MemBackendPath
+		if backendPath == "" {
+			backendPath = snapshot.ManagedUFFDSocket(v.Name)
+		}
+		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: mapPath(backendPath)}
 	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
 		VcpuCount:        v.CPUs,
@@ -807,7 +1076,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			ImageFormat: d.ImageFormat,
 			DmbSizeMiB:  d.DmbSizeMiB,
 			Topology:    d.Topology,
-			Socket:      d.Socket,
+			Socket:      mapPath(d.Socket),
 			RateLimiter: d.RateLimiter,
 		}); err != nil {
 			return err
@@ -949,13 +1218,6 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	return client.PutAction("InstanceStart")
 }
 
-func timestampCopy(r io.Reader, w io.Writer) {
-	sc := newLineScanner(r)
-	for sc.Scan() {
-		fmt.Fprintf(w, "%s %s\n", time.Now().UTC().Format(time.RFC3339Nano), sc.Text())
-	}
-}
-
 func tailConsoleToStdout(path string, offset int64, done chan struct{}) {
 	for {
 		f, err := os.Open(path)
@@ -1035,6 +1297,12 @@ func pidIdentityOK(pid int, name string, supervisor bool) bool {
 	}
 	if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
 		if util.PidMatches(pid, "firecracker") && strings.Contains(cwd, "/"+name+"/") {
+			return true
+		}
+		// Custom jailer --id: the chroot path carries the id, not
+		// the VM name.
+		if spec, err := jailer.LoadSpec(name); err == nil && spec.ID != "" &&
+			util.PidMatches(pid, "firecracker") && strings.Contains(cwd, "/"+spec.ID+"/") {
 			return true
 		}
 	}

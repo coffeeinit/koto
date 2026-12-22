@@ -231,7 +231,7 @@ services:
     ip: 172.24.0.10
     dns: [1.1.1.1]
     depends_on: [db]
-    restart: unless-stopped
+    restart: always            # no | on-failure | always (supervisor restart policy)
     labels: {team: core}
     profile: ai-agent
     replicas: 3
@@ -336,6 +336,55 @@ for a single VM); drives/pmem/passthrough are service lists.
 | Process flags (argv) | flat in `firecracker:` | `api_sock`, `config_file`, `seccomp_filter`, `enable_pci`, `log_path`, `metrics_path`, `level`, `show_level`, `show_log_origin`, `boot_timer`, `http_api_max_payload_size`, `mmds_size_limit`, `no_api`, `metadata` |
 | Jailer (argv) | `jailer:` top/service/`firecracker.jailer`, or `jailer: true\|false` | `enabled`, `id`, `exec_file`, `uid` (auto\|nonzero), `gid` (nonzero), `cgroup_version`, `cgroups[]`, `parent_cgroup`, `chroot_base_dir`, `netns`, `resource_limits {nofile, fsize}`, `daemonize`, `new_pid_ns`, `extra_args` (allowlisted) |
 | — koto addition (sole) | `networking.firewall` | `mode`, `allow_out`, `allow_in` — mutable host-only layer over the baked baseline |
+
+## apply: split-example auto-build + applied fields
+
+`koto apply -f firecracker.yml` builds first when a wanted image
+(single-VM `image:` or any service `image:`) is missing locally
+and the sibling `firecracker-build.yml` defines it — no manual
+build step, no registry pull for a locally-defined image.
+`--dry-run` prints the planned `image/<ref> build` line. A service
+`build: <context>` likewise builds from
+`<context>/firecracker-build.yml` when its image is missing
+(error if that file is absent). Images defined in the manifest's
+own `images:` are built by the images step as before.
+
+Fields apply now honours (previously parsed but dropped):
+service `env_file:` (read relative to the manifest;
+precedence env_file < top `env:` < service `env:`), service
+`build:`, extra `networks:` entries beyond the first (eth1+ via
+`--extra-network`), legacy `egress:` + `egress_deny:`,
+`networks.<name>.labels` (persisted on the network record),
+`kernels.<name>.url` (downloaded), `.sha256` (verified before
+install; mismatch refuses), `.arch` (checked against the host).
+`networks.<name>.ipv6_cidr` is parsed but **not supported**
+(host networking is IPv4-only): apply fails loud naming the field
+instead of silently dropping it. `volumes.<name>.mount` in
+`koto: 1` warns — attach from a service `volumes:` instead.
+
+Supervisor fields (`restart`, `ttl`, `stop_timeout`,
+`protected`, `locked`) and vhost-user drive `socket:` are parsed,
+validated and applied to the VM record / drive config; socket
+drives must use an absolute path and cannot also set a
+volume/host path, and `path_on_host`/`is_read_only` are omitted
+on the wire for them.
+
+## Swagger fields with no YAML spelling (N/A, by design)
+
+Every *configurable* Swagger field has a YAML spelling above.
+The rest are runtime operations or response-only, not boot
+config, so they are CLI/API only:
+
+| Swagger | Why no YAML |
+|---|---|
+| `InstanceInfo`, `FirecrackerVersion`, `Error` | GET responses |
+| `BalloonStats`, `BalloonHintingStatus`, `MemoryHotplugStatus` | GET responses (stats/status) |
+| `BalloonUpdate`, `BalloonStatsUpdate`, `BalloonStartCmd`, `MemoryHotplugSizeUpdate` | live PATCH ops (`koto vm balloon/hotplug ...`); initial values are `firecracker.balloon` / `memory_hotplug.requested_size_mib` |
+| `PartialDrive`, `PartialNetworkInterface`, `PartialPmem` | live PATCH ops (rate-limiter/path updates on a running VM) |
+| `SnapshotCreateParams`, `SnapshotLoadParams`, `NetworkOverride`, `VsockOverride`, `DriveOverride`, `PmemOverride` | snapshot create/restore ops, not VM boot config |
+| `InstanceActionInfo`, `Vm`, `UnplugParams` | action/state/unplug ops |
+| `FullVmConfiguration` | GET /vm/config aggregate response (note: upstream omits `serial` here too) |
+| `CpuTemplate`, `DmbSizeMib`, `MmdsContentsObject` | enum/scalar/free-form types, spelled inline (`cpu_template:`, `dmb_size_mib:`, `mmds.data:`) |
 
 ## UI contract
 

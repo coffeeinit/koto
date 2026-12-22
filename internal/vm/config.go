@@ -2552,7 +2552,17 @@ func VsockCmd(rest []string, c Cmds) error {
 	case "exec":
 		return c.Exec(append([]string{v.Name}, rest[2:]...))
 	case "listen":
-		return errs.NotBuilt("koto vm vsock listen", "The Firecracker host UDS protocol supports host-to-guest connections, not a host-side guest service listener.")
+		if len(rest) != 3 {
+			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockListen)
+		}
+		if v.VsockDisabled {
+			return errs.Fail(errs.ExitFailed, "vm %s has no vsock device configured (vsock disabled)", v.Name)
+		}
+		port, err := cli.ParseVsockPort(rest[2])
+		if err != nil {
+			return errs.Fail(errs.ExitUsage, "%v", err)
+		}
+		return cli.VsockListen(VsockPathOf(v), port, os.Stdin, os.Stdout)
 	case "connect":
 		if len(rest) < 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockConnect)

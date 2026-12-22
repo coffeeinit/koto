@@ -75,13 +75,20 @@ func SpecPath(vmName string) string {
 	return filepath.Join(jailPath(vmName), "config.json")
 }
 
-// ChrootRoot returns Firecracker's jailer root directory (<base>/firecracker/<id>/root).
+// ChrootRoot returns Firecracker's jailer root directory
+// (<base>/firecracker/<id>/root). The id is spec.ID when set — staging
+// into a root named after the VM while the jailer builds one named
+// after the id would leave Firecracker in an empty chroot.
 func ChrootRoot(spec Spec, vmName string) string {
 	base := spec.ChrootBaseDir
 	if base == "" {
 		base = state.StatePath("jailer")
 	}
-	return filepath.Join(base, "firecracker", vmName, "root")
+	id := spec.ID
+	if id == "" {
+		id = vmName
+	}
+	return filepath.Join(base, "firecracker", id, "root")
 }
 
 // LoadSpec reads the jailer configuration for vmName, returning a zero Spec if none is saved.
@@ -104,6 +111,9 @@ func SaveSpec(vmName string, s Spec) error {
 	}
 	if s.CgroupVersion == "" {
 		s.CgroupVersion = "2"
+	}
+	if err := s.Validate(vmName); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(jailPath(vmName), 0o700); err != nil {
 		return errs.Fail(errs.ExitFailed, "mkdir jailer dir: %v", err)
@@ -190,7 +200,20 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 		args = append(args, "--cgroup", "cpuset.mems="+s.CPUSetMems)
 	}
 	if s.CPUWeight > 0 {
-		args = append(args, "--cgroup", fmt.Sprintf("cpu.weight=%d", s.CPUWeight))
+		if cgVer == "2" {
+			args = append(args, "--cgroup", fmt.Sprintf("cpu.weight=%d", s.CPUWeight))
+		} else {
+			// cgroup v1 has no cpu.weight; cpu.shares is the same
+			// relative-weight knob (default weight 100 == 1024 shares).
+			shares := s.CPUWeight * 1024 / 100
+			if shares < 2 {
+				shares = 2
+			}
+			if shares > 262144 {
+				shares = 262144
+			}
+			args = append(args, "--cgroup", fmt.Sprintf("cpu.shares=%d", shares))
+		}
 	}
 	if s.PidsMax > 0 {
 		args = append(args, "--cgroup", fmt.Sprintf("pids.max=%d", s.PidsMax))
@@ -233,6 +256,7 @@ var ExtraArgAllowlist = map[string]bool{
 // ValidateExtraArgs checks extra jailer argv against the allowlist.
 // Value flags must be "--flag=value" or "--flag value" pairs.
 func ValidateExtraArgs(args []string) error {
+	seenSingleton := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" || !strings.HasPrefix(a, "--") {
@@ -243,13 +267,31 @@ func ValidateExtraArgs(args []string) error {
 			return errs.Fail(errs.ExitUsage, "jailer extra_args: %q is not allowlisted (allowed: --cgroup, --resource-limit, --parent-cgroup, --netns, --cgroup-version, --new-pid-ns, --daemonize); use the dedicated jailer fields for id/exec_file/uid/gid/chroot_base_dir", name)
 		}
 		if name == "--new-pid-ns" || name == "--daemonize" {
+			if hasEq {
+				return errs.Fail(errs.ExitUsage, "jailer extra_args: %s takes no value", name)
+			}
 			continue
 		}
-		if !hasEq {
+		// Singleton flags: a second occurrence would silently win in
+		// the jailer, hiding the first; refuse the ambiguity.
+		if name == "--parent-cgroup" || name == "--netns" || name == "--cgroup-version" {
+			if seenSingleton[name] {
+				return errs.Fail(errs.ExitUsage, "jailer extra_args: %s given more than once", name)
+			}
+			seenSingleton[name] = true
+		}
+		value := ""
+		if hasEq {
+			_, value, _ = strings.Cut(a, "=")
+		} else {
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
 				return errs.Fail(errs.ExitUsage, "jailer extra_args: %s needs a value", name)
 			}
 			i++
+			value = args[i]
+		}
+		if err := validateExtraValue(name, value); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -271,11 +313,23 @@ func StageIntoChrootFor(chrootRoot string, paths []string, uid, gid int) (map[st
 		return nil, errs.Fail(errs.ExitHost, "create jailer chroot: %v", err)
 	}
 	mapped := map[string]string{}
+	byBase := map[string]string{}
 	for _, hostPath := range paths {
 		if hostPath == "" || !util.FileExists(hostPath) {
 			continue
 		}
 		base := filepath.Base(hostPath)
+		// Two different host files with the same basename would
+		// silently overwrite each other in the chroot and both
+		// devices would open whichever was staged last.
+		if prev, ok := byBase[base]; ok {
+			if prev == hostPath {
+				continue
+			}
+			return nil, errs.Fail(errs.ExitHost,
+				"cannot stage both %s and %s into the jailer chroot: same file name %q; rename one of them", prev, hostPath, base)
+		}
+		byBase[base] = hostPath
 		dst := filepath.Join(chrootRoot, base)
 		_ = os.Remove(dst)
 		if err := os.Link(hostPath, dst); err != nil {
@@ -308,7 +362,8 @@ func RemoveStaleExec(chrootRoot string) error {
 // jailer binary then fails mknod with File exists. Staged drive and
 // kernel files stay; StageIntoChrootFor relinks them each start.
 func CleanStaleChroot(chrootRoot string) error {
-	for _, rel := range []string{"dev", filepath.Join("run", "api.sock"), filepath.Join("run", "vsock.sock")} {
+	cleanStaleSockets(chrootRoot)
+	for _, rel := range []string{"dev", filepath.Join("run", "api.sock"), filepath.Join("run", "vsock.sock"), filepath.Join("run", "uffd.sock")} {
 		if err := os.RemoveAll(filepath.Join(chrootRoot, rel)); err != nil {
 			return err
 		}
@@ -346,7 +401,10 @@ func Group(rest []string, h Hooks) error {
 		if jailBin == "" {
 			jailBin = "missing"
 		}
-		util.Outf("firecracker=%s jailer=%s usable=%v chroot_base=%s", fc.Version(), jailBin, a.Usable, state.StatePath("jailer"))
+		util.Outf("firecracker=%s jailer=%s usable=%v cgroup_v2=%v chroot_base=%s", fc.Version(), jailBin, a.Usable, a.CgroupV2, state.StatePath("jailer"))
+		if a.Usable && !a.CgroupV2 {
+			util.Logf("warn  no unified cgroup v2 hierarchy at /sys/fs/cgroup; jailer cgroup_version=2 limits (cpu.max/memory.max/pids.max) will fail — mount cgroup2 or set cgroup_version=1")
+		}
 		if !a.Usable {
 			util.Logf("warn  %s; new VMs fall back to unjailed Firecracker (pass --no-jailer to opt out explicitly)", a.Reason)
 		}

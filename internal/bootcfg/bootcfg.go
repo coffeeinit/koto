@@ -17,9 +17,9 @@ import (
 // FCDrive is a drive entry for the Firecracker v1.19.0 API.
 type FCDrive struct {
 	ID          string            `json:"drive_id"`
-	Path        string            `json:"path_on_host"`
+	Path        string            `json:"path_on_host,omitempty"` // omitted for socket (vhost-user) drives
 	IsRoot      bool              `json:"is_root_device"`
-	IsReadOnly  bool              `json:"is_read_only"`
+	IsReadOnly  bool              `json:"is_read_only,omitempty"` // omitted for socket drives / writable (FC default false)
 	PartUUID    string            `json:"partuuid,omitempty"`
 	IOEngine    string            `json:"io_engine,omitempty"`
 	CacheType   string            `json:"cache_type,omitempty"`
@@ -109,6 +109,9 @@ var DefaultDNS = []string{"1.1.1.1", "8.8.8.8"}
 // BuildConfigDrive writes koto.json into an ext4 image and returns the drives to attach.
 // Host folders are packed into fresh ext4 images. Guest writes do not go back to the host.
 func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
+	if err := validateConfigInput(in); err != nil {
+		return nil, err
+	}
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return nil, err
 	}
@@ -277,4 +280,65 @@ func DefaultWritableTmpfs(existing []GuestMount) []GuestMount {
 		}
 	}
 	return out
+}
+
+// validateConfigInput rejects config that would otherwise be
+// silently dropped or fail as an opaque Firecracker/mkfs error:
+// vhost-user socket drives with a backing file also set, relative
+// socket paths, duplicate drive ids / guest mount points, and more
+// drives than guest device letters (overlay included).
+func validateConfigInput(in ConfigInput) error {
+	if in.RootfsPath == "" {
+		return errs.Fail(errs.ExitUsage, "rootfs path is empty")
+	}
+	if in.ConfigDrivePath == "" {
+		return errs.Fail(errs.ExitUsage, "config drive path is empty")
+	}
+	// /dev/vdc../dev/vdz = 24 slots; the writable overlay takes one.
+	slots := len(in.Mounts)
+	if in.WritableOverlayPath != "" {
+		slots++
+	}
+	if slots > 24 {
+		return errs.Fail(errs.ExitUsage, "too many drives: %d mounts + overlay exceed 24 guest device slots", len(in.Mounts))
+	}
+	ids := map[string]bool{"rootfs": true, "config": true, "overlay": true}
+	dests := map[string]bool{}
+	for i, m := range in.Mounts {
+		if m.Socket != "" {
+			if !filepath.IsAbs(m.Socket) {
+				return errs.Fail(errs.ExitUsage, "drive %d: vhost-user socket %q must be an absolute path", i, m.Socket)
+			}
+			if m.Volume != "" || m.VolumePath != "" || m.HostPath != "" {
+				return errs.Fail(errs.ExitUsage, "drive %d: socket (vhost-user) and volume/host path are mutually exclusive", i)
+			}
+		}
+		id := m.DriveID
+		if id == "" {
+			id = fmt.Sprintf("vol%d", i)
+		}
+		if ids[id] {
+			return errs.Fail(errs.ExitUsage, "duplicate drive_id %q", id)
+		}
+		ids[id] = true
+		if m.Dest != "" {
+			if !filepath.IsAbs(m.Dest) {
+				return errs.Fail(errs.ExitUsage, "drive %s: mount dest %q must be an absolute guest path", id, m.Dest)
+			}
+			if dests[m.Dest] {
+				return errs.Fail(errs.ExitUsage, "duplicate guest mount point %q", m.Dest)
+			}
+			dests[m.Dest] = true
+		}
+	}
+	for _, t := range in.Tmpfs {
+		if !filepath.IsAbs(t.Path) {
+			return errs.Fail(errs.ExitUsage, "tmpfs path %q must be an absolute guest path", t.Path)
+		}
+		if dests[t.Path] {
+			return errs.Fail(errs.ExitUsage, "tmpfs %q collides with a volume mount point", t.Path)
+		}
+		dests[t.Path] = true
+	}
+	return nil
 }

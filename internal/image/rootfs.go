@@ -98,11 +98,23 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if err := installGuestInit(rootDir); err != nil {
 		return "", 0, err
 	}
+	// Fresh identity per VM: never bake the build machine's
+	// machine-id / SSH host keys / hostname / RNG seed into an
+	// image every clone would share (see ReseedRootfsIdentity).
+	if _, err := ReseedRootfsIdentity(rootDir); err != nil {
+		return "", 0, errs.Fail(errs.ExitBuild, "reseed rootfs identity: %v", err)
+	}
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
 	}
-	// -mkfs-time 0: reproducible image timestamp; file mtimes/owners preserved.
-	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet", "-mkfs-time", "0")
+	epoch, err := squashfsEpoch()
+	if err != nil {
+		return "", 0, err
+	}
+	// Deterministic packing (see squashfs.go): same tree in, same
+	// digest out, regardless of build time or host.
+	args := filterSquashfsArgs(squashfsArgs(rootDir, outFile, comp, epoch), mksquashfsHelp())
+	cmd := exec.Command("mksquashfs", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "mksquashfs: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -113,6 +125,9 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error) {
 	if err := installGuestInit(rootDir); err != nil {
 		return "", 0, err
+	}
+	if _, err := ReseedRootfsIdentity(rootDir); err != nil {
+		return "", 0, errs.Fail(errs.ExitBuild, "reseed rootfs identity: %v", err)
 	}
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return "", 0, err

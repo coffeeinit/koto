@@ -1,4 +1,4 @@
-# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t my-sandbox:latest .)
+# Run VM only: koto apply -f firecracker.yml (builds from sibling firecracker-build.yml automatically if my-sandbox:latest is missing; or koto run -f firecracker.yml)
 # networking.firewall here = host-operator mutable allowlist.
 name: my-sandbox
 image: my-sandbox:latest

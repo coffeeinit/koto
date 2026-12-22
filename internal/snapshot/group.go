@@ -71,6 +71,9 @@ func create(args []string, h Hooks) error {
 	if v.State != "running" {
 		return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
 	}
+	if n := vhostDriveCount(v.Name); n > 0 {
+		return errs.Fail(errs.ExitFailed, "vm %s has %d vhost-user drive(s); Firecracker cannot snapshot a microVM with vhost-user devices — detach them first (koto vm drive detach)", v.Name, n)
+	}
 	if v.Passthrough > 0 {
 		return errs.Fail(errs.ExitFailed, "vm %s has %d device-passthrough device(s) attached; Firecracker cannot snapshot it — detach first (koto vm device-passthrough rm)", v.Name, v.Passthrough)
 	}

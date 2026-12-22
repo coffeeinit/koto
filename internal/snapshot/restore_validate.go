@@ -78,7 +78,14 @@ func validateRestore(v *VMInfo, label string, o restoreOptions) (fc.SnapshotLoad
 
 	backendPath := o.memPath
 	if backendPath == "" {
-		backendPath = filepath.Join(snap, "mem")
+		if memBackend == "Uffd" || memBackend == "SharedMemfd" {
+			// No external handler named: koto's own handler serves
+			// the faults from the snapshot mem file (supervisor
+			// binds this socket before snapshot/load).
+			backendPath = ManagedUFFDSocket(v.Name)
+		} else {
+			backendPath = filepath.Join(snap, "mem")
+		}
 	}
 	if err := checkMemBackend(v.Name, label, memBackend, backendPath, o.memPath != ""); err != nil {
 		return params, err
@@ -174,21 +181,39 @@ func checkSnapshotMeta(v *VMInfo, label, path string) error {
 	return nil
 }
 
-// checkMemBackend validates the memory backend path for its type. File and
-// SharedMemfd back guest memory with a regular file; Uffd talks to a
-// userfaultfd handler over a Unix socket, so the snapshot's mem file can
-// never serve as its backend path.
+// checkMemBackend validates the memory backend path for its type.
+// File backs guest memory with a regular file. Uffd and SharedMemfd
+// both name a page-fault handler Unix socket — SharedMemfd is Uffd
+// plus the guest-memory memfd, not a file (docs/snapshotting/
+// shared-memfd.md) — so the snapshot's mem file can never serve as
+// their backend path. With no --mem-path, koto's managed handler
+// socket is used and the snapshot mem file must exist for it to serve
+// from.
 func checkMemBackend(vmName, label, memBackend, backendPath string, userSupplied bool) error {
-	if memBackend == "Uffd" {
-		if !userSupplied {
-			return errs.Fail(errs.ExitUsage, "--mem-backend Uffd needs --mem-path pointing at the userfaultfd handler socket")
+	if memBackend == "Uffd" || memBackend == "SharedMemfd" {
+		if !userSupplied || backendPath == ManagedUFFDSocket(vmName) {
+			return checkSnapshotFile(vmName, label, filepath.Join(snapDir(vmName, label), "mem"), "mem")
+		}
+		if !filepath.IsAbs(backendPath) || len(backendPath) > 107 {
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: want an absolute Unix socket path of at most 107 bytes (or omit --mem-path to use koto's built-in page-fault handler)",
+				backendPath, memBackend)
 		}
 		info, err := os.Stat(backendPath)
 		if err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid --mem-path %q for Uffd: %v", backendPath, err)
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: %v (the external page-fault handler must already be listening; omit --mem-path to use koto's built-in handler)",
+				backendPath, memBackend, err)
 		}
 		if info.Mode()&os.ModeSocket == 0 {
-			return errs.Fail(errs.ExitUsage, "invalid --mem-path %q for Uffd: not a Unix socket", backendPath)
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: not a Unix socket (the backend path names the page-fault handler socket, not the mem file)",
+				backendPath, memBackend)
+		}
+		if info.Mode().Perm()&0o600 == 0 {
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: socket has no read/write permission bits; Firecracker could not connect",
+				backendPath, memBackend)
 		}
 		return nil
 	}

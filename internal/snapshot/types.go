@@ -4,6 +4,8 @@
 package snapshot
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 
 	"github.com/coffeeinit/koto/internal/state"
@@ -82,4 +84,30 @@ func listFor(name string) []Meta {
 		}
 	}
 	return out
+}
+
+// vhostDriveCount counts vhost-user (socket) drives on the VM record.
+// The snapshot package does not import vm (Hooks carry the VM view and
+// have no mount list), so it reads the record file directly, the same
+// way the jailer cleanup reads vm.json for state.
+func vhostDriveCount(vmName string) int {
+	data, err := os.ReadFile(filepath.Join(vmDir(vmName), "vm.json"))
+	if err != nil {
+		return 0
+	}
+	var rec struct {
+		Mounts []struct {
+			Socket string `json:"Socket"`
+		} `json:"Mounts"`
+	}
+	if json.Unmarshal(data, &rec) != nil {
+		return 0
+	}
+	n := 0
+	for _, m := range rec.Mounts {
+		if m.Socket != "" {
+			n++
+		}
+	}
+	return n
 }

@@ -40,8 +40,8 @@ func (c *Client) PutEnclave(e Enclave) error {
 type Pmem struct {
 	ID          string       `json:"id"`
 	PathOnHost  string       `json:"path_on_host"`
-	RootDevice  bool         `json:"root_device,omitempty"`
-	ReadOnly    bool         `json:"read_only,omitempty"`
+	RootDevice  bool         `json:"root_device"`
+	ReadOnly    bool         `json:"read_only"`
 	RateLimiter *RateLimiter `json:"rate_limiter,omitempty"`
 }
 

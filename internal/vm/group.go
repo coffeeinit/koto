@@ -862,6 +862,23 @@ func DriveCmd(rest []string) error {
 			if m.DriveID == id {
 				return errs.Fail(errs.ExitFailed, "drive %s already attached to vm %s", id, v.Name)
 			}
+			if socket != "" && m.Socket == socket {
+				return errs.Fail(errs.ExitUsage, "drive %s already uses vhost-user socket %s; each vhost-user device needs its own backend socket", m.DriveID, socket)
+			}
+		}
+		if socket != "" {
+			if err := ValidateVhostSocketShape(id, socket); err != nil {
+				return err
+			}
+			if isLive(v) {
+				// Firecracker connects at drive creation on a live VM.
+				if err := ValidateVhostSocket(id, socket, 0, 0); err != nil {
+					return err
+				}
+			}
+			if isLive(v) && !HasVhostDrive(v) {
+				return errs.Fail(errs.ExitFailed, "vm %s was booted without a vhost-user drive; Firecracker cannot hotplug one now (guest memory is not memfd-backed) — stop the vm, attach, and start it again", v.Name)
+			}
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
@@ -964,6 +981,16 @@ func DriveCmd(rest []string) error {
 		}
 		if socket != "" && isLive(v) {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before switching drive %s to a socket (PATCH /drives cannot change the backing type)", v.Name, rest[2])
+		}
+		if socket != "" {
+			if err := ValidateVhostSocketShape(rest[2], socket); err != nil {
+				return err
+			}
+			for i, m := range v.Mounts {
+				if i != idx && m.Socket == socket {
+					return errs.Fail(errs.ExitUsage, "drive %s already uses vhost-user socket %s; each vhost-user device needs its own backend socket", m.DriveID, socket)
+				}
+			}
 		}
 		orig, err := cloneVM(v)
 		if err != nil {

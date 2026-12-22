@@ -78,7 +78,10 @@ networking:                 # THE one koto addition: firewall allowlist
     allow_in: []
 ```
 
-`koto build -t name:tag .` (no `-f`) discovers
+`koto apply -f firecracker.yml` builds from this file
+automatically when the run file's image is missing locally (see
+[FIRECRACKER-YML.md](FIRECRACKER-YML.md)); manual build stays
+available. `koto build -t name:tag .` (no `-f`) discovers
 `firecracker-build.yml` first, then legacy `koto.yml`.
 No Dockerfile, ever: YAML recipe or koto's zero-config packer.
 

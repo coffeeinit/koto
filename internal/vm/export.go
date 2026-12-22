@@ -10,6 +10,7 @@ import (
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
 )
@@ -186,6 +187,21 @@ func CloneCmd(rest []string) error {
 	// A clone is a new VM: it starts from the baked baseline, not
 	// the source's host-operator firewall override.
 	dst.FirewallOverride = nil
+	// Fresh identity: never inherit vsock CID/path or extra-NIC MAC/IP.
+	usedCIDs := map[int]bool{}
+	for _, other := range List() {
+		usedCIDs[VsockCIDOf(other)] = true
+	}
+	ident, err := state.NewCloneIdentity(dst.Name, usedCIDs)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "clone identity: %v", err)
+	}
+	dst.VsockCID = ident.VsockCID
+	dst.VsockPath = ""
+	for i := range dst.ExtraInterfaces {
+		dst.ExtraInterfaces[i].MAC = state.MACForInterface(dst.Name, i+1)
+		dst.ExtraInterfaces[i].IP = ""
+	}
 	var created []string
 	fail := func(e error) error {
 		for _, name := range created {

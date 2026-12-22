@@ -34,9 +34,11 @@ func TestSeccompProfilesAndBuildArgs(t *testing.T) {
 }
 
 // Firecracker's --level is its logger level, never a seccomp level: JSON
-// filters (basic profile, custom .json) must fail with guidance instead of
-// emitting an invalid --level 1/2 or silently running a different filter.
+// filters (basic profile, custom .json) compile via seccompiler-bin when
+// present and otherwise fail with guidance instead of emitting an invalid
+// --level 1/2 or silently running a different filter.
 func TestBuildSeccompArgsJSONFilterRejected(t *testing.T) {
+	stubSeccompiler(t, false)
 	vmDir := t.TempDir()
 	if _, _, err := BuildSeccompArgs(vmDir, "basic", ""); err == nil {
 		t.Fatal("basic JSON profile must not produce Firecracker args")

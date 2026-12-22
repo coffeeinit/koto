@@ -15,7 +15,7 @@ each VM-touching command maps to; "host CLI only" = image/rootfs/
 host setup convenience, no FC call. Reference audit:
 docs/REFERENCES.md.
 
-**Total: 385 commands.** blocked-no-kvm: 82, implemented+tested: 211, implemented-untested: 90, stub-notbuilt: 2.
+**Total: 385 commands.** blocked-no-kvm: 83, implemented+tested: 212, implemented-untested: 90, stub-notbuilt: 0.
 
 Status meaning: `implemented+tested` = routed, validated, unit/mock
 tests cover it; `implemented-untested` = routed and smoke-probed
@@ -234,7 +234,7 @@ Kubernetes, live migration, etc.) are not commands and not built.
 | `koto uninstall` | implemented+tested | host CLI only (image/rootfs/host network setup); no FC API until run |
 | `koto unpause` | blocked-no-kvm | PATCH /vm {state:Paused} |
 | `koto update` | implemented+tested | host CLI only (image/rootfs/host network setup); no FC API until run |
-| `koto upgrade` | stub-notbuilt | host CLI only (image/rootfs/host network setup); no FC API until run |
+| `koto upgrade` | implemented+tested | host CLI only (image/rootfs/host network setup); no FC API until run |
 | `koto version` | implemented+tested | host CLI only (image/rootfs/host network setup); no FC API until run |
 | `koto vm action` | blocked-no-kvm | host CLI / guest vsock; no direct FC API |
 | `koto vm annotate` | implemented-untested | host CLI / guest vsock; no direct FC API |
@@ -385,7 +385,7 @@ Kubernetes, live migration, etc.) are not commands and not built.
 | `koto vm vsock connect` | blocked-no-kvm | PUT /vsock; guest agent over vsock UDS |
 | `koto vm vsock exec` | blocked-no-kvm | PUT /vsock; guest agent over vsock UDS |
 | `koto vm vsock inspect` | implemented+tested | PUT /vsock; guest agent over vsock UDS |
-| `koto vm vsock listen` | stub-notbuilt | PUT /vsock; guest agent over vsock UDS |
+| `koto vm vsock listen` | blocked-no-kvm | PUT /vsock; guest agent over vsock UDS |
 | `koto vm vsock ls` | implemented+tested | PUT /vsock; guest agent over vsock UDS |
 | `koto vm vsock rm` | implemented+tested | PUT /vsock; guest agent over vsock UDS |
 | `koto vm vsock set` | implemented+tested | PUT /vsock; guest agent over vsock UDS |

@@ -58,7 +58,7 @@ Snapshots, access and observability
   metrics host|node|firecracker|prometheus
   jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
          start|stop
-  security check | security profile list|show|validate|export
+  security check | security profile list|show|validate|export|compile
   cpu-template list|show|init|validate|helper
   compose up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top
 
@@ -714,7 +714,7 @@ to clear it.
 	UsageRoot8855                       = "usage: koto %s [flags] IMAGE [COMMAND...]"
 	UsageSave                           = "usage: koto save IMAGE [-o FILE] [--format koto|oci]"
 	UsageSecurity                       = "usage: koto security <check|profile>"
-	UsageSecurityProfile                = "usage: koto security profile <list|show|validate|export> [NAME|FILE]"
+	UsageSecurityProfile                = "usage: koto security profile <list|show|validate|export|compile> [NAME|FILE] [OUTPUT.bpf]"
 	UsageSecurityProfile55E1            = "usage: koto security profile <list|show|validate|export>"
 	UsageSecurityProfileExport          = "usage: koto security profile export <advanced|basic> [-o FILE]"
 	UsageSecurityProfileShow            = "usage: koto security profile show <advanced|basic|off>"
@@ -873,6 +873,7 @@ to clear it.
 	UsageVmVsock                        = "usage: koto vm vsock %s VM"
 	UsageVmVsockAb59                    = "usage: koto vm vsock <ls|inspect|show|set|rm|connect|listen|exec>"
 	UsageVmVsockConnect                 = "usage: koto vm vsock connect VM PORT"
+	UsageVmVsockListen                  = "usage: koto vm vsock listen VM PORT"
 	UsageVmVsockRm                      = "usage: koto vm vsock rm VM"
 	UsageVmVsockSet                     = "usage: koto vm vsock set VM [--vsock-id ID] [--uds-path PATH] [--cid N] [--dmb-size-mib MiB]"
 	UsageVmVsockSet6A74                 = "usage: koto vm vsock set VM [--vsock-id ID] [--uds-path PATH] [--cid N] [--dmb-size-mib MiB]"

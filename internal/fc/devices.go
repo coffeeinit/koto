@@ -21,7 +21,7 @@ type BalloonStatsUpdate struct {
 
 // BalloonHintingStart maps PATCH /balloon/hinting/start (swagger BalloonStartCmd).
 type BalloonHintingStart struct {
-	AcknowledgeOnStop bool `json:"acknowledge_on_stop,omitempty"`
+	AcknowledgeOnStop bool `json:"acknowledge_on_stop"` // explicit false must be sent
 }
 
 // BalloonStats maps GET /balloon/statistics.

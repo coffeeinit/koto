@@ -22,9 +22,9 @@ Single-host beta. KVM verification pending. Not GA.
 
 ## v1 command-loop closure
 
-385 documented leaf/alias commands audited vs CLI: 211
+385 documented leaf/alias commands audited vs CLI: 212
 implemented+tested, 90 implemented-untested (smoke-probed),
-82 blocked-no-KVM, 2 stub-notbuilt (`vm vsock listen`, remote
+83 blocked-no-KVM, 0 stub-notbuilt (remote
 `upgrade`), 0 missing. See `docs/COMMANDS.md`; guard:
 `make commands-check`. Canonical `networking: {mode:
 deny|allowlist|allow-all, allow_out, allow_in}` in firecracker.yml

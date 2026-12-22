@@ -3,6 +3,7 @@ package jailer
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -16,6 +17,10 @@ type Availability struct {
 	Version string // first line of `jailer --version`, "" when unavailable
 	Usable  bool
 	Reason  string // why the jailer is unavailable; "" when Usable
+	// CgroupV2 reports a unified cgroup v2 hierarchy at
+	// /sys/fs/cgroup; jailer cgroup settings (cpu.max, memory.max,
+	// cpu.weight, pids.max) need it when cgroup_version=2.
+	CgroupV2 bool
 }
 
 // Probe reports whether a jailer binary is present on PATH and usable,
@@ -23,7 +28,11 @@ type Availability struct {
 // A version that differs from Firecracker's is still usable here; doctor
 // warns about the mismatch separately.
 func Probe() Availability {
-	return probe(exec.LookPath, runVersion)
+	a := probe(exec.LookPath, runVersion)
+	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err == nil {
+		a.CgroupV2 = true
+	}
+	return a
 }
 
 func probe(lookPath func(string) (string, error), version func(string) (string, error)) Availability {

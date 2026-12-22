@@ -178,3 +178,74 @@ cannot widen.
   entries where that matters.
 - URL entries filter host:port only (L3/L4); URL paths are not
   filtered.
+
+## Supervisor, jailer, vhost-user, UFFD, seccompiler
+
+- **Process ownership.** One supervisor per VM owns the Firecracker
+  process. With jailer `--new-pid-ns`/`--daemonize` the spawned jailer
+  exits immediately; the supervisor resolves the real Firecracker PID
+  from `<chroot>/firecracker.pid`, records it, and waits on it — a
+  running VM is never marked exited because the jailer parent died,
+  and the restart policy cannot spawn a duplicate next to it.
+- **Restart policy.** `always`/`on-failure` apply to boot failures
+  too, with exponential backoff (1s→30s cap, reset after a ≥1min
+  run). A stop requested during backoff is honoured. Exit code: guest
+  workload marker first, then the Firecracker process status (clean
+  poweroff is 0); a second stop signal kills immediately.
+- **Logs.** Console log rotates by size during the run
+  (`--log-max-size`/`--log-keep`), not only at start; over-long
+  Firecracker output lines are truncated, never allowed to block the
+  process on a full pipe. `supervisor.log` rotates at spawn (16MiB).
+- **Jailer spec validation.** `--id` shape (alphanumeric+hyphen,
+  ≤64), absolute chroot/netns/exec paths, relative `--parent-cgroup`
+  without `..`, cgroup version, cpu_weight range, cpuset syntax,
+  `--cgroup file=value` and `--resource-limit no-file|fsize` shapes
+  (including in `extra_args`) are validated before anything is
+  persisted or launched. `cpu.weight` maps to `cpu.shares` on cgroup
+  v1. An `fsize` limit below guest memory is refused (it would kill
+  Firecracker creating the memory memfd / snapshot file). Staging two
+  same-named files into the chroot is an error, not a silent
+  overwrite. `koto jailer status` reports cgroup-v2 presence.
+- **vhost-user block.** Firecracker has vhost-user *block* only (no
+  vhost-user net). Each drive needs its own backend socket; duplicate
+  sockets, relative/non-socket paths, and sockets the jailer uid/gid
+  cannot traverse/connect to are refused with the fix named. Jailed:
+  the backend socket is bind-mounted into the chroot at
+  `/run/<name>` and that in-chroot path is what Firecracker receives
+  (host paths do not exist inside the jail). Hotplugging a vhost-user
+  drive to a VM booted without one, and snapshotting a VM that has
+  one, are refused up front (Firecracker limits). The backend itself
+  is not jailed by koto and receives guest-memory fds — run it under
+  its own isolation; rate limiting is the backend's job.
+- **UFFD snapshot restore.** `--mem-backend Uffd|SharedMemfd` without
+  `--mem-path` uses koto's built-in page-fault handler: the
+  supervisor binds a 0600 socket (inside the chroot, chowned to the
+  jailer uid/gid, when jailed), receives the userfaultfd (plus the
+  guest-memory memfd for SharedMemfd) and region mappings, and serves
+  faults from the snapshot mem file, including balloon `remove`
+  ranges (zero pages). An explicit `--mem-path` names an external
+  handler socket that must already be listening; it is bind-mounted
+  into the chroot when jailed. SharedMemfd at boot likewise holds the
+  memfd via the built-in handler when no external backend is named.
+  Jailed restore stages/translates vmstate, mem file and drive/pmem
+  overrides into the chroot. If the handler dies mid-restore
+  Firecracker blocks on the next fault (upstream caveat) — the
+  handler lives in the supervisor, so it cannot die independently of
+  the VM's owner process.
+- **Seccompiler.** JSON seccomp profiles (`basic`, custom `.json`)
+  compile with `seccompiler-bin` when present
+  (`--target-arch`/`--input-file`/`--output-file`, cached BPF in the
+  VM dir) and are passed as `--seccomp-filter`. When absent, the
+  error names the install source (Firecracker release archive,
+  matching version) and the alternatives; `koto security check`
+  probes it doctor-style and `koto security profile compile` compiles
+  a filter explicitly. Filter JSON is validated against the
+  seccompiler format (mandatory vmm/api/vcpu, optional blk_worker,
+  action spellings, dword condition restrictions) at config time.
+  `advanced` (Firecracker built-in) and `off` never need the tool.
+
+BLOCKED-no-KVM: live Firecracker boot under the jailer, real
+vhost-user backend I/O, UFFD restore against a running guest, and
+seccompiler-bin output acceptance by Firecracker are not yet proven
+on a KVM host; the unit tests cover protocol, validation, staging
+(bind-mount connect), process waiting and compilation invocation.

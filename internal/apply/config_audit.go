@@ -1,0 +1,244 @@
+package apply
+
+// Config-audit fixes: fields that were parsed from firecracker.yml /
+// firecracker-build.yml but silently dropped by apply — split-example
+// auto-build, service env_file / build:, kernel url/sha256/arch.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/util"
+)
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// wantedImages is every image ref the run file needs: the single-VM
+// top-level image: plus each service image:.
+func wantedImages(y *image.KotoYML) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(ref string) {
+		if ref != "" && !seen[ref] {
+			seen[ref] = true
+			out = append(out, ref)
+		}
+	}
+	add(y.DefaultRun.Image)
+	for _, s := range y.Services {
+		add(s.Image)
+	}
+	return out
+}
+
+// siblingBuildFile returns the firecracker-build.yml next to the run
+// file ("" if none, or if the manifest itself is the build file).
+func siblingBuildFile(manifest string) string {
+	dir := filepath.Dir(manifest)
+	for _, name := range []string{"firecracker-build.yml", "firecracker-build.yaml"} {
+		p := filepath.Join(dir, name)
+		if p != manifest && util.FileExists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+// imageRefMatches reports whether a build-file image name (single
+// name:tag or images: key) is the wanted ref (tag defaults latest).
+func imageRefMatches(defined, wanted string) bool {
+	d, err1 := image.ParseImageRef(defined)
+	w, err2 := image.ParseImageRef(wanted)
+	if err1 != nil || err2 != nil {
+		return defined == wanted
+	}
+	return d.Repo == w.Repo && d.Tag == w.Tag
+}
+
+// buildFileDefinesImage reports whether the build file defines ref
+// (top-level single image or images: map).
+func buildFileDefinesImage(buildFile, ref string) bool {
+	y, err := image.LoadKotoYML(buildFile)
+	if err != nil {
+		return false
+	}
+	for _, img := range y.Images {
+		if imageRefMatches(img.Name, ref) {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureSplitImages builds any wanted image that is missing locally
+// from the sibling firecracker-build.yml (split example) or from a
+// service build: context. Images defined in the manifest itself are
+// handled by the images: step; unknown refs fall through to the
+// normal pull path in run.
+func ensureSplitImages(y *image.KotoYML, manifest string) error {
+	baseDir := filepath.Dir(manifest)
+	// Service build: <context> — build from that context's
+	// firecracker-build.yml when the image is missing.
+	for _, s := range y.Services {
+		if s.BuildContext == "" || s.Image == "" {
+			continue
+		}
+		if _, err := image.ResolveImage(s.Image); err == nil {
+			continue
+		}
+		ctx := s.BuildContext
+		if !filepath.IsAbs(ctx) {
+			ctx = filepath.Join(baseDir, ctx)
+		}
+		bf := siblingBuildFile(filepath.Join(ctx, "firecracker.yml"))
+		if bf == "" {
+			return errs.Fail(errs.ExitUsage, "service %s: build: %s has no firecracker-build.yml to build %s from", s.Name, s.BuildContext, s.Image)
+		}
+		util.Outf("image/%s  building from %s (service %s build:)", s.Image, bf, s.Name)
+		if err := image.Build([]string{"-f", bf, "-t", s.Image, ctx}); err != nil {
+			return err
+		}
+	}
+	bf := siblingBuildFile(manifest)
+	if bf == "" {
+		return nil
+	}
+	for _, ref := range wantedImages(y) {
+		if _, err := image.ResolveImage(ref); err == nil {
+			continue
+		}
+		// Defined in the manifest itself: images: step builds it.
+		definedHere := false
+		for _, img := range y.Images {
+			if imageRefMatches(img.Name, ref) {
+				definedHere = true
+			}
+		}
+		if definedHere || !buildFileDefinesImage(bf, ref) {
+			continue
+		}
+		util.Outf("image/%s  building from %s (missing locally)", ref, filepath.Base(bf))
+		if err := image.Build([]string{"-f", bf, "-t", ref, baseDir}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readEnvFiles reads service env_file: entries (relative to the
+// manifest dir). KEY=VALUE lines, # comments, optional export
+// prefix and surrounding quotes. Later files win.
+func readEnvFiles(baseDir string, files []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, f := range files {
+		p := f
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(baseDir, p)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, errs.Fail(errs.ExitUsage, "cannot read env_file %s: %v", f, err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			line = strings.TrimPrefix(line, "export ")
+			k, v, ok := strings.Cut(line, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return nil, errs.Fail(errs.ExitUsage, "invalid line in env_file %s: %q (want KEY=VALUE)", f, line)
+			}
+			v = strings.TrimSpace(v)
+			if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
+				v = v[1 : len(v)-1]
+			}
+			out[strings.TrimSpace(k)] = v
+		}
+	}
+	return out, nil
+}
+
+// checkKernelArch validates kernels.<name>.arch against the host.
+func checkKernelArch(k image.YMLKernel) error {
+	if k.Arch == "" {
+		return nil
+	}
+	aliases := map[string]string{
+		"x86_64": "amd64", "amd64": "amd64",
+		"aarch64": "arm64", "arm64": "arm64",
+	}
+	want, ok := aliases[strings.ToLower(k.Arch)]
+	if !ok {
+		return errs.Fail(errs.ExitUsage, "kernel %s: invalid arch %q (want amd64|x86_64|arm64|aarch64)", k.Name, k.Arch)
+	}
+	if want != runtime.GOARCH {
+		return errs.Fail(errs.ExitUsage, "kernel %s: arch %q does not match host %s", k.Name, k.Arch, runtime.GOARCH)
+	}
+	return nil
+}
+
+func sha256Matches(digest, want string) bool {
+	return strings.EqualFold(strings.TrimPrefix(digest, "sha256:"), strings.TrimPrefix(want, "sha256:"))
+}
+
+func verifyFileSHA256(path, want string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return errs.Fail(errs.ExitUsage, "cannot read kernel %s: %v", path, err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return errs.Fail(errs.ExitFailed, "hash kernel %s: %v", path, err)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !sha256Matches(got, want) {
+		return errs.Fail(errs.ExitFailed, "kernel %s sha256 mismatch: got %s want %s (refusing to install)", path, got, want)
+	}
+	return nil
+}
+
+// downloadKernel fetches kernels.<name>.url to a temp file. The
+// caller verifies sha256 (when set) before installing.
+func downloadKernel(k image.YMLKernel) (string, error) {
+	if !strings.HasPrefix(k.URL, "https://") && !strings.HasPrefix(k.URL, "http://") {
+		return "", errs.Fail(errs.ExitUsage, "kernel %s: invalid url %q (want http(s)://...)", k.Name, k.URL)
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Get(k.URL)
+	if err != nil {
+		return "", errs.Fail(errs.ExitHost, "kernel %s: download %s: %v", k.Name, k.URL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", errs.Fail(errs.ExitHost, "kernel %s: download %s: HTTP %d", k.Name, k.URL, resp.StatusCode)
+	}
+	tmp, err := os.CreateTemp("", "koto-kernel-*")
+	if err != nil {
+		return "", errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	defer tmp.Close()
+	if _, err := io.Copy(tmp, resp.Body); err != nil {
+		os.Remove(tmp.Name())
+		return "", errs.Fail(errs.ExitHost, "kernel %s: download %s: %v", k.Name, k.URL, err)
+	}
+	return tmp.Name(), nil
+}

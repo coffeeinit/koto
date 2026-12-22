@@ -1,4 +1,4 @@
-# Image build only: koto build -f firecracker-build.yml -t my-sandbox:latest .
+# Image build only: koto build -f firecracker-build.yml -t my-sandbox:latest . (koto apply -f firecracker.yml also builds this automatically when the image is missing)
 # networking.firewall here = baseline baked into the image.
 name: my-sandbox
 tag: latest
