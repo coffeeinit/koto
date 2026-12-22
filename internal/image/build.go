@@ -311,7 +311,11 @@ func preflightBuild(selected []YMLImage, ymlPath, contextDir string) error {
 				path = filepath.Join(imgCtx, src)
 			}
 			if _, err := os.Stat(path); err != nil {
-				problems = append(problems, fmt.Sprintf("image %s: copy src %s not found (looked in %s)", yi.Name, src, path))
+				hint := ""
+				if util.FileExists(filepath.Join(imgCtx, "app-src")) {
+					hint = "; compile it first: CGO_ENABLED=0 go build -o app ./app-src (see example README)"
+				}
+				problems = append(problems, fmt.Sprintf("image %s: copy src %s not found (looked in %s)%s", yi.Name, src, path, hint))
 			}
 		}
 		builtEarlier[yi.Name] = true

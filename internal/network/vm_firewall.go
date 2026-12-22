@@ -141,10 +141,10 @@ func BuildVMFirewallScript(p VMFirewallPolicy) (string, error) {
 	}
 	rule("ct state established,related accept")
 	// Always denied, allowlist cannot open these.
-	rule("ip saddr %s ip daddr 127.0.0.0/8 drop comment \"koto-fw-loopback\"", p.GuestIP)
-	rule("ip saddr %s ip daddr 169.254.169.254/32 drop comment \"koto-fw-metadata\"", p.GuestIP)
+	rule("ip saddr %s ip daddr 127.0.0.0/8 limit rate 30/minute log prefix \"koto-fw-deny-out %s \" drop comment \"koto-fw-loopback\"", p.GuestIP, p.VMName)
+	rule("ip saddr %s ip daddr 169.254.169.254/32 limit rate 30/minute log prefix \"koto-fw-deny-out %s \" drop comment \"koto-fw-metadata\"", p.GuestIP, p.VMName)
 	if p.IsolateLocalhost {
-		rule("ip saddr %s fib daddr type local drop comment \"koto-fw-host-local\"", p.GuestIP)
+		rule("ip saddr %s fib daddr type local limit rate 30/minute log prefix \"koto-fw-deny-out %s \" drop comment \"koto-fw-host-local\"", p.GuestIP, p.VMName)
 	}
 	// DNS only to the host-side filter on the gateway, always (not
 	// only domain allowlists): IP-only/deny VMs get REFUSED + an
@@ -196,7 +196,7 @@ func BuildVMFirewallScript(p VMFirewallPolicy) (string, error) {
 	}
 	// LAN/RFC1918 denied unless an allow rule above already accepted.
 	for _, lan := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"} {
-		rule("ip saddr %s ip daddr %s drop comment \"koto-fw-lan-deny\"", p.GuestIP, lan)
+		rule("ip saddr %s ip daddr %s limit rate 30/minute log prefix \"koto-fw-deny-out %s \" drop comment \"koto-fw-lan-deny\"", p.GuestIP, lan, p.VMName)
 	}
 	if outbound == "nat" {
 		rule("ip saddr %s accept comment \"koto-fw-egress-nat-explicit\"", p.GuestIP)

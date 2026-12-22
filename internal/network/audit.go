@@ -129,8 +129,15 @@ func readKernelDenyEntries() []AuditEntry {
 		}
 		return out
 	}
-	if out, err := util.RunToolOut("journalctl", "-k", "--no-pager", "-n", "1000",
-		"-o", "short-iso", "--grep", "koto-fw-deny"); err == nil {
+	// No --grep: it exits non-zero on no match and can filter after
+	// -n on some systemd versions, hiding denies. Parse ourselves.
+	if out, err := util.RunToolOut("journalctl", "-k", "--no-pager", "-n", "5000",
+		"-o", "short-iso"); err == nil {
+		if entries := parse(out); len(entries) > 0 {
+			return entries
+		}
+	}
+	if out, err := util.RunToolOut("dmesg", "--time-format", "iso"); err == nil {
 		if entries := parse(out); len(entries) > 0 {
 			return entries
 		}

@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SD="$(cd "$(dirname "$0")" && pwd)"; if [ -f "$SD/docs/COMMANDS.md" ]; then ROOT="$SD"; else ROOT="$(cd "$SD/.." && pwd)"; fi
 cd "$ROOT" || exit 2
 KOTO="${KOTO_BIN:-}"
 if [ -z "$KOTO" ]; then
@@ -190,7 +190,11 @@ if want examples; then
   log "ai-agents profiles listed in log (build in --full firewall section)"
   if real_gate examples-build; then
     for ex in ai-agent scratch-static distroless-static simple-python-sandbox; do
-      run "example-$ex-build" ok "$KOTO" build -f "examples/$ex/firecracker-build.yml" -t "$PREFIX-$ex:latest" "examples/$ex"
+      rm -rf "$WORK/ex-$ex"; cp -r "examples/$ex" "$WORK/ex-$ex"
+      if [ -d "$WORK/ex-$ex/app-src" ] && [ ! -f "$WORK/ex-$ex/app" ]; then
+        (cd "$WORK/ex-$ex" && CGO_ENABLED=0 go build -o app ./app-src) >>"$LOG" 2>&1 || log "WARN compile app-src $ex failed (see log)"
+      fi
+      run "example-$ex-build" ok "$KOTO" build -f "$WORK/ex-$ex/firecracker-build.yml" -t "$PREFIX-$ex:latest" "$WORK/ex-$ex"
     done
   fi
 fi
@@ -218,7 +222,9 @@ if want crud; then
     run volume-inspect ok "$KOTO" volume inspect "$PREFIX-vol"
     run network-create ok "$KOTO" network create "$PREFIX-net" --subnet 10.99.0.0/24
     run network-inspect ok "$KOTO" network inspect "$PREFIX-net"
-    run image-build-scratch ok "$KOTO" build -f examples/scratch-static/firecracker-build.yml -t "$PREFIX-img:latest" examples/scratch-static
+    rm -rf "$WORK/ex-img"; cp -r examples/scratch-static "$WORK/ex-img"
+    [ -f "$WORK/ex-img/app" ] || (cd "$WORK/ex-img" && CGO_ENABLED=0 go build -o app ./app-src) >>"$LOG" 2>&1
+    run image-build-scratch ok "$KOTO" build -f "$WORK/ex-img/firecracker-build.yml" -t "$PREFIX-img:latest" "$WORK/ex-img"
     run image-inspect ok "$KOTO" image inspect "$PREFIX-img:latest"
     run image-tag ok "$KOTO" image tag "$PREFIX-img:latest" "$PREFIX-img2:latest"
     run image-history any "$KOTO" image history "$PREFIX-img:latest"
@@ -230,7 +236,7 @@ if want crud; then
 fi
 
 # ------------------------------------------------------------------ vm
-VM=""
+VM=""; SNAP_OK=0
 if want vm; then
   section "VM run/exec/logs/ps/inspect/stats/stop/rm"
   if real_gate vm; then
@@ -250,7 +256,8 @@ if want vm; then
     run vm-stats any "$KOTO" stats "$VM"
     run vm-top any "$KOTO" top "$VM"
     run vm-port-ls any "$KOTO" port ls "$VM"
-    run vm-published-http ok curl -fsS --max-time 5 http://127.0.0.1:18099/
+    pub_ok=0; for i in $(seq 1 20); do curl -fsS --max-time 3 http://127.0.0.1:18099/ >"$WORK/pub.out" 2>>"$LOG" && { pub_ok=1; break; }; sleep 1; done
+    if [ $pub_ok = 1 ]; then PASS=$((PASS+1)); log "PASS vm-published-http (retry $i)"; else FAIL=$((FAIL+1)); FAILED+=("vm-published-http"); log "FAIL vm-published-http after 20s"; { ss -ltnp 2>/dev/null | grep 18099; "$KOTO" port ls "$VM"; } >>"$LOG" 2>&1; fi
   fi
 fi
 
@@ -260,12 +267,12 @@ if want snapshot; then
   if real_gate snapshot; then
     [ -n "$VM" ] || VM="$("$KOTO" ps --json 2>/dev/null | grep -o 'py-sandbox-[a-z0-9]*' | head -1)"
     if [ -n "$VM" ]; then
-      run snapshot-create any "$KOTO" snapshot create "$VM" "$PREFIX-snap"
-      run snapshot-ls2 any "$KOTO" snapshot ls
-      run snapshot-inspect any "$KOTO" snapshot inspect "$PREFIX-snap"
-      run checkpoint-create any "$KOTO" checkpoint create "$VM" "$PREFIX-ckpt"
-      run checkpoint-ls2 any "$KOTO" checkpoint ls
-      skip snapshot-restore-live "restore replaces running VM; run manually: koto snapshot restore $PREFIX-snap (verified in release checklist)"
+      run snapshot-create ok "$KOTO" snapshot create "$VM" --label "$PREFIX-snap" && SNAP_OK=1
+      run snapshot-ls2 ok "$KOTO" snapshot ls "$VM"
+      run snapshot-inspect ok "$KOTO" snapshot inspect "$VM/$PREFIX-snap"
+      run checkpoint-create ok "$KOTO" checkpoint create "$VM" --label "$PREFIX-ckpt"
+      run checkpoint-ls2 ok "$KOTO" checkpoint ls "$VM"
+      log "snapshot restore/recover runs in misc section (needs stopped VM, after firewall)"
     else
       skip snapshot "no running test VM (run --only vm first / --full)"
     fi
@@ -279,11 +286,11 @@ if want firewall; then
   if real_gate firewall; then
     [ -n "$VM" ] || VM="$("$KOTO" ps --json 2>/dev/null | grep -o 'py-sandbox-[a-z0-9]*' | head -1)"
     if [ -n "$VM" ]; then
-      run fw-allowed-1.1.1.1 ok "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('https://1.1.1.1',timeout=8).status)"
+      run fw-allowed-1.1.1.1 ok "$KOTO" exec "$VM" python3 -c "import urllib.request;op=urllib.request.build_opener(type('N',(urllib.request.HTTPRedirectHandler,),{'redirect_request':lambda s,*a,**k:None}));print(op.open('https://1.1.1.1',timeout=8).status)"
       run fw-blocked-example fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('https://example.com',timeout=5).status)"
       run fw-blocked-metadata fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('http://169.254.169.254/latest/meta-data/',timeout=5).status)"
       run fw-blocked-dns fail "$KOTO" exec "$VM" python3 -c "import socket;print(socket.gethostbyname('evil.com'))"
-      run fw-audit-after ok "$KOTO" network audit --json
+      sleep 2; run fw-audit-after ok "$KOTO" network audit --json
       check_grep fw-audit-has-deny "deny|DENY"
       run fw-allow-list any "$KOTO" network firewall allow list "$VM" --json
       run fw-doctor-forward any "$KOTO" doctor
@@ -313,6 +320,14 @@ if want misc; then
   run events any "$KOTO" events --help
   run security-check any "$KOTO" security check
   run config-show any "$KOTO" config show
+  if [ -n "$VM" ] && [ $REAL = 1 ] && [ "${SNAP_OK:-0}" = 1 ]; then
+    run snapshot-stop ok "$KOTO" stop "$VM"; sleep 2
+    run snapshot-restore ok "$KOTO" snapshot restore "$VM" --label "$PREFIX-snap"; sleep 3
+    run snapshot-recover-exec ok "$KOTO" exec "$VM" python3 -c "print('recover-ok')"
+    check_grep snapshot-recover-output "recover-ok"
+    run snapshot-rm ok "$KOTO" snapshot rm "$VM" --label "$PREFIX-snap" -f
+    run checkpoint-rm ok "$KOTO" snapshot rm "$VM" --label "$PREFIX-ckpt" -f
+  fi
   if [ -n "$VM" ] && [ $REAL = 1 ]; then
     run vm-stop any "$KOTO" stop "$VM"
     run vm-rm ok "$KOTO" rm -f "$VM"

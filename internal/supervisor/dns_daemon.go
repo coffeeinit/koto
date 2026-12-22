@@ -1,11 +1,13 @@
 package supervisor
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
@@ -20,7 +22,10 @@ func ensureDNSFilterDaemon() {
 	pidPath := state.StatePath("firewall", "dns.pid")
 	if data, err := os.ReadFile(pidPath); err == nil {
 		if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
-			if proc, ferr := os.FindProcess(pid); ferr == nil && proc.Signal(syscall.Signal(0)) == nil {
+			// Verify it is really our daemon, not a reused/dead pid
+			// (stale pid file silently killed DNS audit before).
+			if cmd, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); rerr == nil &&
+				strings.Contains(string(cmd), "__firewall-dns") {
 				return
 			}
 		}
@@ -40,4 +45,12 @@ func ensureDNSFilterDaemon() {
 	}
 	_ = os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
 	go func() { _ = cmd.Wait() }()
+	// Bind failure (:53 taken) must not leave a stale pid claiming
+	// DNS audit is running: check alive shortly after spawn.
+	time.Sleep(300 * time.Millisecond)
+	if cmd.Process.Signal(syscall.Signal(0)) != nil {
+		_ = os.Remove(pidPath)
+		fmt.Fprintf(os.Stderr, "koto: DNS filter daemon failed to start (see %s); blocked DNS will timeout, audit may be empty\n",
+			state.StatePath("firewall", "dns.log"))
+	}
 }
