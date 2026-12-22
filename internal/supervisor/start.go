@@ -67,6 +67,9 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "vm %s is already running", v.Name)
 	}
+	if v.State == "starting" {
+		return errs.Fail(errs.ExitFailed, "vm %s is already starting (koto ps; koto logs %s)", v.Name, v.Name)
+	}
 	// Effective-config + backing-path preflight, before any host
 	// network/process side effect: a record Firecracker would 400
 	// (or whose drive/pmem file is gone) fails here, synchronously.
@@ -104,7 +107,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			continue
 		}
 		for _, other := range vm.VolumeAttachments(m.Volume) {
-			if other.Name == v.Name || (other.State != "running" && other.State != "paused") {
+			if other.Name == v.Name || (other.State != "starting" && other.State != "running" && other.State != "paused") {
 				continue
 			}
 			// Read-only + read-only sharing is safe (uploads:ro on
@@ -173,9 +176,16 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		v.Ports = ports
 	}
-	v.State = "created"
+	// "starting" is saved BEFORE the supervisor spawns, so ps
+	// shows the VM immediately; the supervisor flips it to
+	// running once Firecracker boots, or exited on failure.
+	// (Saving "created" here hid booting VMs from ps entirely.)
+	v.State = "starting"
 	v.StopRequested = false
 	v.ExitCode = nil
+	v.ExitReason = ""
+	v.PID = 0
+	v.FCPID = 0
 
 	if err := vm.Save(v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -193,9 +203,23 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
+		v.State = "exited"
+		c := 1
+		v.ExitCode = &c
+		v.ExitReason = "cannot start supervisor: " + err.Error()
+		v.FinishedAt = util.NowStamp()
+		_ = vm.Save(v)
 		return errs.Fail(errs.ExitHost, "cannot start supervisor: %v", err)
 	}
 	go func() { _ = cmd.Wait() }()
+	// Record the supervisor pid so ps/Refresh can tell a live
+	// start from a dead one — but only if the record is still in
+	// starting (a fast supervisor may already have saved running
+	// with its own pid; never overwrite that).
+	if cur, err := vm.ReadRecord(v.Name); err == nil && cur.State == "starting" && cur.PID == 0 {
+		cur.PID = cmd.Process.Pid
+		_ = vm.Save(cur)
+	}
 	return nil
 }
 
@@ -894,7 +918,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			// policy with backoff.
 			if !attemptedRestore && restartDecision(v.Restart, c, stopRequested) {
 				consecutiveFailures++
-				v.State = "created"
+				v.State = "starting" // restart backoff: stays visible in ps
 				_ = vm.Save(v)
 				state.EmitEvent("vm", name, "restart", fmt.Sprintf("boot failed: %v", bootErr))
 				util.Logf("warn  vm %s boot failed (%v); restarting in %s (attempt %d)", name, bootErr, restartBackoff(consecutiveFailures), consecutiveFailures)
@@ -961,7 +985,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			} else {
 				consecutiveFailures = 0
 			}
-			v.State = "created"
+			v.State = "starting" // restart backoff: stays visible in ps
 			_ = vm.Save(v)
 			state.EmitEvent("vm", name, "restart", fmt.Sprintf("exit %d", code))
 			time.Sleep(restartBackoff(consecutiveFailures))

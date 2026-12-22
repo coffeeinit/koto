@@ -149,12 +149,10 @@ func ValidateRecordForBoot(v *KotoVM) error {
 		where := fmt.Sprintf("drive[%d]", i)
 		if m.DriveID != "" {
 			where = "drive " + m.DriveID
-			if !fc.ValidID(m.DriveID) {
-				return fail("%s: drive_id %q must match [A-Za-z0-9_]+ (Firecracker rejects other characters; rename it, e.g. %q)",
-					where, m.DriveID, fc.SanitizeID(m.DriveID))
-			}
-			if reservedDriveIDs[m.DriveID] && !isRootDrive {
-				return fail("%s: drive_id %q is reserved for koto's own %s drive; pick another id", where, m.DriveID, m.DriveID)
+			// Hyphenated ids (api-data) are sanitized to the
+			// Firecracker id (api_data), never rejected.
+			if reservedDriveIDs[fc.SanitizeID(m.DriveID)] && !isRootDrive {
+				return fail("%s: drive_id %q is reserved for koto's own %s drive; pick another id", where, m.DriveID, fc.SanitizeID(m.DriveID))
 			}
 		}
 		effID := effectiveDriveID(m, i)
@@ -226,9 +224,6 @@ func ValidateRecordForBoot(v *KotoVM) error {
 			return fail("%s: id is required", where)
 		}
 		where = "pmem " + p.ID
-		if !fc.ValidID(p.ID) {
-			return fail("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, p.ID, fc.SanitizeID(p.ID))
-		}
 		if pmemIDs[fc.SanitizeID(p.ID)] {
 			return fail("%s: id %q is duplicated", where, p.ID)
 		}
@@ -252,9 +247,6 @@ func ValidateRecordForBoot(v *KotoVM) error {
 			return fail("%s: id is required", where)
 		}
 		where = "device-passthrough " + d.ID
-		if !fc.ValidID(d.ID) {
-			return fail("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, d.ID, fc.SanitizeID(d.ID))
-		}
 		if ptIDs[fc.SanitizeID(d.ID)] {
 			return fail("%s: id %q is duplicated", where, d.ID)
 		}
@@ -288,10 +280,7 @@ func ValidateRecordForBoot(v *KotoVM) error {
 			return fail("%s: iface_id is required", where)
 		}
 		where = "network-interface " + e.ID
-		if !fc.ValidID(e.ID) {
-			return fail("%s: iface_id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, e.ID, fc.SanitizeID(e.ID))
-		}
-		if e.ID == "eth0" {
+		if fc.SanitizeID(e.ID) == "eth0" {
 			return fail("%s: iface_id eth0 is reserved for the primary interface; extra interfaces need another id", where)
 		}
 		if ifaceIDs[fc.SanitizeID(e.ID)] {
@@ -323,9 +312,8 @@ func ValidateRecordForBoot(v *KotoVM) error {
 
 	// Vsock (only when it will be configured).
 	if !v.VsockDisabled {
-		if v.VsockID != "" && !fc.ValidID(v.VsockID) {
-			return fail("vsock_id %q must match [A-Za-z0-9_]+ (e.g. %q)", v.VsockID, fc.SanitizeID(v.VsockID))
-		}
+		// vsock_id is sanitized like every device id (api-vsock
+		// -> api_vsock); see CanonicalizeIDs.
 		if v.VsockCID != 0 && (v.VsockCID < 3 || int64(v.VsockCID) > 4294967295) {
 			return fail("vsock guest_cid %d must be 3..4294967295 (or 0 for the default 3)", v.VsockCID)
 		}
@@ -357,13 +345,14 @@ func ValidateRecordForBoot(v *KotoVM) error {
 		// shape (data seeded, no guest interface). Explicit refs
 		// below must still exist.
 		seen := map[string]bool{}
-		for _, id := range ifaces {
+		for _, rawID := range ifaces {
+			id := fc.SanitizeID(rawID)
 			if seen[id] {
-				return fail("mmds network_interfaces lists %q twice", id)
+				return fail("mmds network_interfaces lists %q twice", rawID)
 			}
 			seen[id] = true
 			if !ifaceIDs[id] {
-				return fail("mmds network_interfaces %q does not exist on this vm (have %s)", id, ifaceList(ifaceIDs))
+				return fail("mmds network_interfaces %q does not exist on this vm (have %s)", rawID, ifaceList(ifaceIDs))
 			}
 		}
 		if len(m.Data) > 0 {

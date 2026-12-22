@@ -2897,11 +2897,12 @@ func validateYMLDevices(where string, s YMLService) []string {
 		sec := fmt.Sprintf("%s drive %s", where, d.ID)
 		if d.ID == "" {
 			sec = fmt.Sprintf("%s drives[%d]", where, i)
-		} else if !fc.ValidID(d.ID) {
-			issues = append(issues, fmt.Sprintf("%s: drive_id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, d.ID, fc.SanitizeID(d.ID)))
 		}
-		if d.ID == "rootfs" || d.ID == "config" || d.ID == "overlay" {
-			issues = append(issues, fmt.Sprintf("%s: drive_id %q is reserved for koto's own %s drive; pick another id", sec, d.ID, d.ID))
+		// Device ids are sanitized (api-data -> api_data), never
+		// rejected for hyphens; reserved/duplicate checks run on
+		// the sanitized Firecracker id.
+		if sid := fc.SanitizeID(d.ID); d.ID != "" && (sid == "rootfs" || sid == "config" || sid == "overlay") {
+			issues = append(issues, fmt.Sprintf("%s: drive_id %q is reserved for koto's own %s drive; pick another id", sec, d.ID, sid))
 		}
 		effID := d.ID
 		if effID == "" {
@@ -2971,9 +2972,6 @@ func validateYMLDevices(where string, s YMLService) []string {
 			issues = append(issues, fmt.Sprintf("%s pmem[%d]: id is required", where, i))
 			continue
 		}
-		if !fc.ValidID(pm.ID) {
-			issues = append(issues, fmt.Sprintf("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, pm.ID, fc.SanitizeID(pm.ID)))
-		}
 		if pmemIDs[fc.SanitizeID(pm.ID)] {
 			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pm.ID))
 		}
@@ -2994,9 +2992,6 @@ func validateYMLDevices(where string, s YMLService) []string {
 		if pt.ID == "" {
 			issues = append(issues, fmt.Sprintf("%s device-passthrough[%d]: id is required", where, i))
 			continue
-		}
-		if !fc.ValidID(pt.ID) {
-			issues = append(issues, fmt.Sprintf("%s: id %q must match [A-Za-z0-9_]+ (e.g. %q)", sec, pt.ID, fc.SanitizeID(pt.ID)))
 		}
 		if ptIDs[fc.SanitizeID(pt.ID)] {
 			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pt.ID))
@@ -3130,16 +3125,17 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		}
 		declared := map[string]bool{"eth0": true}
 		for _, ni := range f.NetworkInterfaces {
-			declared[ni.IfaceID] = true
+			declared[fc.SanitizeID(ni.IfaceID)] = true
 		}
 		seenRef := map[string]bool{}
-		for _, id := range f.MMDS.NetworkInterfaces {
+		for _, rawID := range f.MMDS.NetworkInterfaces {
+			id := fc.SanitizeID(rawID)
 			if seenRef[id] {
-				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces lists %q twice", where, id))
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces lists %q twice", where, rawID))
 			}
 			seenRef[id] = true
 			if !declared[id] {
-				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces %q is not a declared interface (eth0 or a firecracker.network-interfaces[] iface_id)", where, id))
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces %q is not a declared interface (eth0 or a firecracker.network-interfaces[] iface_id)", where, rawID))
 			}
 		}
 	}
@@ -3147,9 +3143,8 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		if f.Vsock.GuestCID != 0 && (f.Vsock.GuestCID < 3 || int64(f.Vsock.GuestCID) > 4294967295) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be 3..4294967295", where, f.Vsock.GuestCID))
 		}
-		if f.Vsock.VsockID != "" && !fc.ValidID(f.Vsock.VsockID) {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.vsock_id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, f.Vsock.VsockID, fc.SanitizeID(f.Vsock.VsockID)))
-		}
+		// vsock_id sanitized like every device id (api-vsock ->
+		// api_vsock) when the record is saved.
 		if !validDmbSizeMiB(f.Vsock.DmbSizeMiB) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.dmb_size_mib %d must be 0 or an even number 2..256", where, f.Vsock.DmbSizeMiB))
 		}
@@ -3169,9 +3164,7 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		} else if ni.GuestMAC != "" && !unicastMAC(ni.GuestMAC) {
 			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is a multicast/broadcast/zero MAC; guest_mac must be unicast", where, sec, ni.GuestMAC))
 		}
-		if ni.IfaceID != "" && !fc.ValidID(ni.IfaceID) {
-			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q must match [A-Za-z0-9_]+ (e.g. %q)", where, sec, ni.IfaceID, fc.SanitizeID(ni.IfaceID)))
-		}
+		// iface_id sanitized like every device id (net-1 -> net_1).
 		if ni.HostDevName != "" && !validHostDevName(ni.HostDevName) {
 			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name %q must be a host interface name (1..15 chars, no / or whitespace)", where, sec, ni.HostDevName))
 		}
@@ -3195,7 +3188,7 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q is duplicated", where, sec, ni.IfaceID))
 		}
 		seenIface[fc.SanitizeID(ni.IfaceID)] = true
-		if ni.IfaceID != "eth0" && ni.HostDevName == "" {
+		if fc.SanitizeID(ni.IfaceID) != "eth0" && ni.HostDevName == "" {
 			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name is required for extra interface %q (koto owns only the eth0 TAP; extra interfaces attach to a user-managed host TAP)", where, sec, ni.IfaceID))
 		}
 	}

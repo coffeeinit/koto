@@ -191,7 +191,7 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			}
 			attachedRunning := false
 			for _, ev := range vm.List() {
-				if ev.State != "running" && ev.State != "paused" {
+				if ev.State != "starting" && ev.State != "running" && ev.State != "paused" {
 					continue
 				}
 				for _, m := range ev.Mounts {
@@ -388,6 +388,10 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if existing, err := vm.Load(vmName); err == nil {
 			if existing.State == "running" || existing.State == "paused" {
 				util.Outf("vm/%s  running", vmName)
+				return nil
+			}
+			if existing.State == "starting" {
+				util.Outf("vm/%s  starting", vmName)
 				return nil
 			}
 			// restart: "no" + exited 0 is a completed one-shot job
@@ -660,7 +664,7 @@ func scaleDownReplicas(proj string, s image.YMLService, c vm.Cmds) error {
 	_, remove := vm.ReplicaDelta(base, desired, existing)
 	for _, name := range remove {
 		v := byName[name]
-		if (v.State == "running" || v.State == "paused") && c.ForceKill != nil {
+		if (v.State == "starting" || v.State == "running" || v.State == "paused") && c.ForceKill != nil {
 			c.ForceKill(v)
 		}
 		vm.CleanupVM(v)

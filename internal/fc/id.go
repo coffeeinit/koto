@@ -4,7 +4,8 @@ import "strings"
 
 // ValidID reports whether id is a legal Firecracker device id:
 // alphanumeric + underscore only. Hyphens (api-data) are rejected
-// by Firecracker with a 400 at boot.
+// by Firecracker with a 400 at boot, so koto sanitizes every user
+// device id (api-data -> api_data) instead of rejecting it.
 func ValidID(id string) bool {
 	if id == "" {
 		return false

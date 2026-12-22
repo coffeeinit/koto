@@ -53,7 +53,7 @@ func PSCmd(rest []string) error {
 		if selector != "" && !matchSelector(v.Labels, selector) {
 			continue
 		}
-		if !all && v.State != "running" && v.State != "paused" && v.State != "hibernated" && v.State != "exited" {
+		if !all && v.State != "starting" && v.State != "running" && v.State != "paused" && v.State != "hibernated" && v.State != "exited" {
 			continue
 		}
 		rows = append(rows, map[string]any{
@@ -129,7 +129,7 @@ func rmOne(name string, force bool, c Cmds) error {
 	if v.Protected {
 		return errs.Fail(errs.ExitFailed, "vm %s is protected; run koto vm unprotect %s first", name, name)
 	}
-	running := v.State == "running" || v.State == "paused"
+	running := v.State == "starting" || v.State == "running" || v.State == "paused"
 	if running && !force {
 		return errs.Fail(errs.ExitFailed, "vm %s is running; stop it first or use -f", name)
 	}
@@ -157,7 +157,7 @@ func rmOne(name string, force bool, c Cmds) error {
 				return err
 			}
 			v = cur
-			if v.State != "running" && v.State != "paused" {
+			if v.State != "starting" && v.State != "running" && v.State != "paused" {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -218,7 +218,7 @@ func RenameCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
-	if v.State == "running" || v.State == "paused" {
+	if v.State == "starting" || v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before renaming (its sockets and drives live under its name)", old)
 	}
 	if util.FileExists(Dir(newName)) {

@@ -310,7 +310,7 @@ func VMSyncBody(full bool) map[string]any {
 	for _, v := range vm.List() {
 		status := map[string]string{
 			"running": "Running", "paused": "Paused",
-			"created": "Stopped", "exited": "Stopped",
+			"created": "Stopped", "exited": "Stopped", "starting": "Starting",
 		}[v.State]
 		if status == "" {
 			status = v.State

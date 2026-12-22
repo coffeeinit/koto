@@ -330,9 +330,8 @@ func validateConfigInput(in ConfigInput) error {
 		if m.IsRoot {
 			return errs.Fail(errs.ExitUsage, "drive %d: is_root_device would be a second root device (the rootfs drive is always the root); remove is_root_device", i)
 		}
-		if m.DriveID != "" && !fc.ValidID(m.DriveID) {
-			return errs.Fail(errs.ExitUsage, "drive %d: drive_id %q must match [A-Za-z0-9_]+ (e.g. %q)", i, m.DriveID, fc.SanitizeID(m.DriveID))
-		}
+		// drive_id is sanitized to the Firecracker id below
+		// (api-data -> api_data), never rejected for hyphens.
 		id := m.DriveID
 		if id == "" {
 			id = fmt.Sprintf("vol%d", i)

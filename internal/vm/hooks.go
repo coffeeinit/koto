@@ -111,7 +111,7 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	if err != nil {
 		return err
 	}
-	if v.State == "running" || v.State == "paused" {
+	if v.State == "starting" || v.State == "running" || v.State == "paused" {
 		return errs.Fail(
 			errs.ExitFailed,
 			"stop vm %s before attaching volume %s",
@@ -131,7 +131,7 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	ro := readOnly || vol.ReadOnly || fsType == "squashfs"
 	if !ro {
 		for _, other := range VolumeAttachments(volName) {
-			if other.Name != v.Name && (other.State == "running" || other.State == "paused") {
+			if other.Name != v.Name && (other.State == "starting" || other.State == "running" || other.State == "paused") {
 				return errs.Fail(errs.ExitFailed, "volume %s is attached to running vm %s (ext4 is single-writer; use --read-only to share)", volName, other.Name)
 			}
 		}

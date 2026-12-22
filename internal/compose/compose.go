@@ -311,7 +311,7 @@ func Group(rest []string, c vm.Cmds) error {
 		var rows []map[string]any
 		for _, v := range projectVMs() {
 			// Docker: ps shows running only; -a/--all shows exited too.
-			if !psAll && v.State != "running" && v.State != "paused" {
+			if !psAll && v.State != "starting" && v.State != "running" && v.State != "paused" {
 				continue
 			}
 			rows = append(rows, map[string]any{

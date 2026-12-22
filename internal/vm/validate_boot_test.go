@@ -66,7 +66,6 @@ func TestValidateRecordForBootRejects(t *testing.T) {
 		{"hotplug requested over total", func(v *KotoVM) { v.MemoryHotplug.RequestedSizeMiB = 2048 }, "requested_size_mib"},
 		{"hotplug requested alignment", func(v *KotoVM) { v.MemoryHotplug.RequestedSizeMiB = 511 }, "multiple of block_size_mib"},
 		{"hotplug negative", func(v *KotoVM) { v.MemoryHotplug.TotalSizeMiB = -1024 }, "total_size_mib"},
-		{"drive id charset", func(v *KotoVM) { v.Mounts[0].DriveID = "api-data" }, "must match [A-Za-z0-9_]+"},
 		{"drive id reserved", func(v *KotoVM) { v.Mounts[0].DriveID = "rootfs" }, "reserved"},
 		{"drive id post-sanitize dup", func(v *KotoVM) { v.Mounts[0].DriveID = "api_data" }, "duplicates"},
 		{"second root drive", func(v *KotoVM) { v.Mounts[0].IsRoot = true }, "second root"},
@@ -80,19 +79,23 @@ func TestValidateRecordForBootRejects(t *testing.T) {
 		{"discard async", func(v *KotoVM) { v.Mounts[0].Discard, v.Mounts[0].IOEngine = true, "Async" }, "discard requires the Sync"},
 		{"drive dmb odd", func(v *KotoVM) { v.Mounts[0].DmbSizeMiB = 3 }, "dmb_size_mib"},
 		{"pmem id empty", func(v *KotoVM) { v.Pmem[0].ID = "" }, "id is required"},
-		{"pmem id charset", func(v *KotoVM) { v.Pmem[0].ID = "pmem-0" }, "must match"},
 		{"pmem dup", func(v *KotoVM) { v.Pmem = append(v.Pmem, v.Pmem[0]) }, "duplicated"},
-		{"passthrough id charset", func(v *KotoVM) { v.Passthrough[0].ID = "gpu-0" }, "must match"},
+		{"pmem post-sanitize dup", func(v *KotoVM) {
+			v.Pmem[0].ID = "pmem_0"
+			v.Pmem = append(v.Pmem, VMPmemConfig{ID: "pmem-0", PathOnHost: "/srv/q.img"})
+		}, "duplicated"},
+		{"iface post-sanitize dup", func(v *KotoVM) {
+			v.ExtraInterfaces[0].ID = "eth_1"
+			v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{ID: "eth-1", HostDev: "tap2"})
+		}, "duplicated"},
 		{"passthrough sbdf", func(v *KotoVM) { v.Passthrough[0].PCIAddress = "gpu" }, "sbdf"},
 		{"iface id empty", func(v *KotoVM) { v.ExtraInterfaces[0].ID = "" }, "iface_id is required"},
 		{"iface id eth0 reserved", func(v *KotoVM) { v.ExtraInterfaces[0].ID = "eth0" }, "reserved"},
-		{"iface id charset", func(v *KotoVM) { v.ExtraInterfaces[0].ID = "eth-1" }, "must match"},
 		{"iface dup", func(v *KotoVM) { v.ExtraInterfaces = append(v.ExtraInterfaces, v.ExtraInterfaces[0]) }, "duplicated"},
 		{"mac multicast", func(v *KotoVM) { v.MAC = "01:00:5E:00:00:01" }, "multicast"},
 		{"mac broadcast", func(v *KotoVM) { v.ExtraInterfaces[0].MAC = "FF:FF:FF:FF:FF:FF" }, "multicast"},
 		{"mac format", func(v *KotoVM) { v.MAC = "AA-FC-00-00-00-01" }, "not a MAC"},
 		{"mtu negative", func(v *KotoVM) { v.Eth0MTU = -1 }, "mtu"},
-		{"vsock id charset", func(v *KotoVM) { v.VsockID = "vsock-0" }, "vsock_id"},
 		{"vsock cid small", func(v *KotoVM) { v.VsockCID = 2 }, "guest_cid"},
 		{"vsock cid negative", func(v *KotoVM) { v.VsockCID = -3 }, "guest_cid"},
 		{"vsock cid over u32", func(v *KotoVM) { v.VsockCID = 4294967296 }, "guest_cid"},

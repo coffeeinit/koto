@@ -25,6 +25,33 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 	if v.State == "created" || v.State == "exited" {
 		return nil
 	}
+	if v.State == "starting" {
+		// No guest to signal yet: mark stop-requested (supervisor
+		// honours it between restarts) and kill the supervisor /
+		// Firecracker if they have recorded pids.
+		v.StopRequested = true
+		if err := vm.Save(v); err != nil {
+			return err
+		}
+		KillProcess(v)
+		for i := 0; i < 15; i++ {
+			cur, err := vm.Load(v.Name)
+			if err != nil {
+				return err
+			}
+			if cur.State == "exited" {
+				return nil
+			}
+			if cur.PID > 0 && !util.PidAlive(cur.PID) {
+				cur.State = "exited"
+				cur.ExitReason = "stopped"
+				cur.FinishedAt = util.NowStamp()
+				return vm.Save(cur)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return errs.Fail(errs.ExitFailed, "vm %s is still starting after stop; retry koto stop %s", v.Name, v.Name)
+	}
 	img, err := image.ResolveImage(v.Image)
 	if err != nil {
 		return err
@@ -129,6 +156,9 @@ func startOne(name string) error {
 		}
 		if v.State == "running" || v.State == "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is already running", name)
+		}
+		if v.State == "starting" {
+			return errs.Fail(errs.ExitFailed, "vm %s is already starting (koto ps; koto logs %s)", name, name)
 		}
 		if err := StartVM(v, false); err != nil {
 			return err

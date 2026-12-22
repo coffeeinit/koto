@@ -146,7 +146,7 @@ type KotoVM struct {
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
-	State            string                `json:"State"` // created|running|paused|hibernated|exited
+	State            string                `json:"State"` // created|starting|running|paused|hibernated|exited
 	CPUs             int                   `json:"CPUs"`
 	MemoryMiB        int                   `json:"MemoryMiB"`
 	SMT              bool                  `json:"SMT,omitempty"`
@@ -272,12 +272,52 @@ type VMInterface struct {
 	TxRateLimiter *fc.RateLimiter `json:"TxRateLimiter,omitempty"`
 }
 
-// VsockIDOf returns the vsock device id (default vsock0).
+// VsockIDOf returns the vsock device id (default vsock0), sanitized
+// to the Firecracker id (api-vsock -> api_vsock).
 func VsockIDOf(v *KotoVM) string {
 	if v.VsockID != "" {
-		return v.VsockID
+		return fc.SanitizeID(v.VsockID)
 	}
 	return "vsock0"
+}
+
+// CanonicalizeIDs rewrites every Firecracker device id on the record
+// to its sanitized form (api-data -> api_data, api-vsock ->
+// api_vsock, net-1 -> net_1): drives, pmem, device-passthrough,
+// extra interfaces, vsock and MMDS interface refs. User YAML and
+// pre-sanitize records may carry hyphenated ids; Firecracker only
+// accepts [A-Za-z0-9_]+, so koto canonicalizes instead of
+// rejecting. Called on read (existing records heal in memory, next
+// Save persists) and on Save (new records store canonical ids).
+func (v *KotoVM) CanonicalizeIDs() {
+	if v.VsockID != "" {
+		v.VsockID = fc.SanitizeID(v.VsockID)
+	}
+	for i := range v.Mounts {
+		if v.Mounts[i].DriveID != "" {
+			v.Mounts[i].DriveID = fc.SanitizeID(v.Mounts[i].DriveID)
+		}
+	}
+	for i := range v.Pmem {
+		if v.Pmem[i].ID != "" {
+			v.Pmem[i].ID = fc.SanitizeID(v.Pmem[i].ID)
+		}
+	}
+	for i := range v.Passthrough {
+		if v.Passthrough[i].ID != "" {
+			v.Passthrough[i].ID = fc.SanitizeID(v.Passthrough[i].ID)
+		}
+	}
+	for i := range v.ExtraInterfaces {
+		if v.ExtraInterfaces[i].ID != "" {
+			v.ExtraInterfaces[i].ID = fc.SanitizeID(v.ExtraInterfaces[i].ID)
+		}
+	}
+	if v.MMDS != nil {
+		for i, id := range v.MMDS.Interfaces {
+			v.MMDS.Interfaces[i] = fc.SanitizeID(id)
+		}
+	}
 }
 
 // VsockCIDOf returns the guest vsock CID (default 3).
@@ -376,6 +416,7 @@ func ReadRecord(name string) (*KotoVM, error) {
 	if v.SchemaVersion > RecordSchemaVersion {
 		return nil, errs.Fail(errs.ExitFailed, "vm %q record schema_version %d is newer than this koto understands (%d); upgrade koto", name, v.SchemaVersion, RecordSchemaVersion)
 	}
+	v.CanonicalizeIDs() // heal hyphenated device ids from older records
 	return &v, nil
 }
 
@@ -416,6 +457,25 @@ func Load(name string) (*KotoVM, error) {
 
 // Refresh sets the state to exited when the supervisor process is gone.
 func (v *KotoVM) Refresh() {
+	if v.State == "starting" && v.PID > 0 && !util.PidAlive(v.PID) {
+		// Supervisor died during boot: never leave a VM stuck in
+		// starting (invisible-or-lying ps). PID 0 is the spawn
+		// window before the supervisor records itself; leave it.
+		v.State = "exited"
+		v.FCPID = 0
+		if v.ExitCode == nil {
+			c := 137
+			v.ExitCode = &c
+		}
+		if v.ExitReason == "" {
+			v.ExitReason = "supervisor died during start (koto logs " + v.Name + ")"
+		}
+		if v.FinishedAt == "" {
+			v.FinishedAt = util.NowStamp()
+		}
+		_ = Save(v)
+		return
+	}
 	if (v.State == "running" || v.State == "paused") && !util.PidMatches(v.PID, "supervisor", v.Name) {
 		v.State = "exited"
 		v.FCPID = 0
@@ -437,6 +497,7 @@ func (v *KotoVM) Refresh() {
 // the original. Egress/EgressAllow/InboundAllow are never mutated
 // by an override, so capture can never absorb override state.
 func Save(v *KotoVM) error {
+	v.CanonicalizeIDs()
 	if v.ID == "" {
 		v.ID = util.NewID() // backfill existing records on first save
 	}
@@ -473,6 +534,7 @@ func List() []*KotoVM {
 		// folder: acting on them would touch another VM's folder. Load(name)
 		// surfaces the corruption for a named VM.
 		if util.ReadJSON(JSONPath(e.Name()), &v) == nil && v.Name == e.Name() {
+			v.CanonicalizeIDs()
 			if v.ID == "" {
 				_ = Save(&v) // backfill ID for pre-ID records
 			}
@@ -545,7 +607,7 @@ func RestartableNames() []string {
 	var names []string
 	for _, v := range List() {
 		if v.Restart != "" && v.Restart != "no" && !v.StopRequested &&
-			v.State != "running" && v.State != "paused" {
+			v.State != "starting" && v.State != "running" && v.State != "paused" {
 			names = append(names, v.Name)
 		}
 	}

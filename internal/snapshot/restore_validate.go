@@ -255,12 +255,9 @@ func parsePathOverrides(flag string, specs []string) ([]pathOverride, error) {
 		if !ok || id == "" || p == "" {
 			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q (want ID=PATH)", flag, spec)
 		}
-		// The override id must be the canonical Firecracker device
-		// id ([A-Za-z0-9_]+): a hyphenated spelling never matches
-		// the device in the snapshot and Firecracker rejects it.
-		if !fc.ValidID(id) {
-			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q: id %q must match [A-Za-z0-9_]+ (the canonical Firecracker id, e.g. %q)", flag, spec, id, fc.SanitizeID(id))
-		}
+		// Sanitize like every device id: api-data names the
+		// api_data device in the snapshot.
+		id = fc.SanitizeID(id)
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q: path %q must be a canonical absolute path", flag, spec, p)
 		}
@@ -291,9 +288,7 @@ func parseNetOverrides(specs []string) ([]fc.NetworkOverride, error) {
 		if !ok || id == "" || !validHostDev(dev) {
 			return nil, errs.Fail(errs.ExitUsage, "invalid --network-override %q (want ID=HOSTDEV)", spec)
 		}
-		if !fc.ValidID(id) {
-			return nil, errs.Fail(errs.ExitUsage, "invalid --network-override %q: iface_id %q must match [A-Za-z0-9_]+ (the canonical Firecracker id, e.g. %q)", spec, id, fc.SanitizeID(id))
-		}
+		id = fc.SanitizeID(id)
 		if seen[id] {
 			return nil, errs.Fail(errs.ExitUsage, "duplicate --network-override for id %q", id)
 		}

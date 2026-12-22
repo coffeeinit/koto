@@ -15,7 +15,6 @@ func TestValidateConfigInputFCValidation(t *testing.T) {
 		want   string
 	}{
 		{"second root", []MountInput{{DriveID: "data", VolumePath: "/d.img", IsRoot: true}}, "second root"},
-		{"id charset", []MountInput{{DriveID: "api-data", VolumePath: "/d.img"}}, "must match"},
 		{"id reserved", []MountInput{{DriveID: "config", VolumePath: "/d.img"}}, "duplicate drive_id"},
 		{"post-sanitize dup", []MountInput{
 			{DriveID: "vol0", VolumePath: "/a.img"},

@@ -21,12 +21,9 @@ func TestValidateRestoreFCValidation(t *testing.T) {
 	}{
 		{"diff without track dirty", restoreOptions{enableDiff: true}, "requires --track-dirty-pages"},
 		{"2M with File backend", restoreOptions{hugePages: "2M"}, "requires --mem-backend Uffd or SharedMemfd"},
-		{"drive override id not canonical", restoreOptions{driveSpecs: []string{"api-data=" + drive}}, "canonical Firecracker id"},
 		{"drive override path not clean", restoreOptions{driveSpecs: []string{"rootfs=" + dir + "/./rootfs.ext4"}}, "canonical absolute path"},
 		{"drive override path relative", restoreOptions{driveSpecs: []string{"rootfs=rootfs.ext4"}}, "canonical absolute path"},
 		{"drive override missing file", restoreOptions{driveSpecs: []string{"rootfs=" + filepath.Join(dir, "nope.ext4")}}, "no such file"},
-		{"pmem override id not canonical", restoreOptions{pmemSpecs: []string{"pmem-0=" + drive}}, "canonical Firecracker id"},
-		{"network override id not canonical", restoreOptions{netSpecs: []string{"eth-1=kt-abc123"}}, "canonical Firecracker id"},
 		{"vsock override not clean", restoreOptions{vsockOverride: dir + "/./vsock.sock"}, "--vsock-override"},
 	}
 	for _, tc := range cases {
@@ -41,5 +38,20 @@ func TestValidateRestoreFCValidation(t *testing.T) {
 	}
 	if _, err := validateRestore(v, "snap-1", restoreOptions{hugePages: "2M", memBackend: "SharedMemfd"}); err != nil {
 		t.Errorf("2M+SharedMemfd rejected: %v", err)
+	}
+	// Hyphenated override ids sanitize to the Firecracker id
+	// (api-data -> api_data), never rejected.
+	plan, err := validateRestore(v, "snap-1", restoreOptions{
+		driveSpecs: []string{"api-data=" + drive},
+		pmemSpecs:  []string{"pmem-0=" + drive},
+		netSpecs:   []string{"eth-1=kt-abc123"},
+	})
+	if err != nil {
+		t.Fatalf("hyphen override ids rejected: %v", err)
+	}
+	if len(plan.DriveOverrides) != 1 || plan.DriveOverrides[0].DriveID != "api_data" ||
+		len(plan.PmemOverrides) != 1 || plan.PmemOverrides[0].ID != "pmem_0" ||
+		len(plan.NetworkOverrides) != 1 || plan.NetworkOverrides[0].IfaceID != "eth_1" {
+		t.Fatalf("override ids not sanitized: %+v", plan)
 	}
 }

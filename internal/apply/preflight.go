@@ -418,7 +418,7 @@ func preflightConflicts(y *image.KotoYML, file string) (warnings []string, err e
 		if _, extra := extras[v.Name]; extra {
 			continue
 		}
-		if v.State != "running" && v.State != "paused" {
+		if v.State != "starting" && v.State != "running" && v.State != "paused" {
 			continue
 		}
 		for _, m := range v.Mounts {

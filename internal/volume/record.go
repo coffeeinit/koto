@@ -235,8 +235,10 @@ func AttachedTo(h Hooks, name string) []VMStatus {
 	return out
 }
 
-// running reports whether a VM is running or paused.
-func running(v VMStatus) bool { return v.State == "running" || v.State == "paused" }
+// running reports whether a VM is starting, running or paused (holds its volumes).
+func running(v VMStatus) bool {
+	return v.State == "starting" || v.State == "running" || v.State == "paused"
+}
 
 func vmsOf(h Hooks) []VMStatus {
 	if h.VMs == nil {

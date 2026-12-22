@@ -28,10 +28,8 @@ func TestLoadKotoYMLFCValidationRejects(t *testing.T) {
 		{"hotplug alignment", svc("    firecracker:\n      memory-hotplug: {total_size_mib: 1000}\n"), "multiple of slot_size_mib"},
 		{"cid negative", svc("    firecracker:\n      vsock: {guest_cid: -3}\n"), "guest_cid"},
 		{"cid over u32", svc("    firecracker:\n      vsock: {guest_cid: 4294967296}\n"), "guest_cid"},
-		{"vsock id charset", svc("    firecracker:\n      vsock: {guest_cid: 3, vsock_id: vsock-0}\n"), "vsock_id"},
 		{"mtu negative", svc("    firecracker:\n      network_interface: {mtu: -1}\n"), "mtu"},
 		{"mac multicast", svc("    firecracker:\n      network_interface: {guest_mac: \"01:00:5E:00:00:01\"}\n"), "multicast"},
-		{"iface id charset", svc("    firecracker:\n      network-interfaces:\n        - {iface_id: eth-1, host_dev_name: tap1}\n"), "iface_id"},
 		{"mmds not link local", svc("    firecracker:\n      mmds-config: {version: V2, ipv4_address: 10.0.0.1, network_interfaces: [eth0]}\n"), "link-local"},
 		{"mmds version", svc("    firecracker:\n      mmds-config: {version: V3, network_interfaces: [eth0]}\n"), "mmds.version"},
 		{"mmds iface undeclared", svc("    firecracker:\n      mmds-config: {version: V2, network_interfaces: [eth9]}\n"), "not a declared interface"},
@@ -42,7 +40,6 @@ func TestLoadKotoYMLFCValidationRejects(t *testing.T) {
 		{"rate limiter negative refill", svc("    firecracker:\n      entropy:\n        rate_limiter: {bandwidth: {size: 1024, refill_time: -1000}}\n"), "refill_time"},
 		{"rate limiter negative burst", svc("    firecracker:\n      entropy:\n        rate_limiter: {bandwidth: {size: 1024, refill_time: 1000, one_time_burst: -1}}\n"), "one_time_burst"},
 		{"serial ops", svc("    firecracker:\n      serial:\n        rate_limiter: {ops: {size: 10, refill_time: 1000}}\n"), "serial.rate_limiter.ops is not supported"},
-		{"drive id charset", svc("    drives:\n      - drive_id: api-data\n        path_on_host: /srv/x.img\n"), "drive_id"},
 		{"drive id reserved", svc("    drives:\n      - drive_id: rootfs\n        path_on_host: /srv/x.img\n"), "reserved"},
 		{"drive second root", svc("    drives:\n      - drive_id: data\n        path_on_host: /srv/x.img\n        is_root_device: true\n"), "second root"},
 		{"drive two sources", svc("    drives:\n      - drive_id: data\n        volume: data\n        path_on_host: /srv/x.img\n"), "exactly one drive source"},
@@ -52,7 +49,6 @@ func TestLoadKotoYMLFCValidationRejects(t *testing.T) {
 		{"drive num queues negative", svc("    drives:\n      - drive_id: data\n        path_on_host: /srv/x.img\n        num_queues: -1\n"), "num_queues"},
 		{"pmem id empty", svc("    pmem:\n      - path_on_host: /srv/p.img\n"), "id is required"},
 		{"pmem second root", svc("    pmem:\n      - id: pmem0\n        path_on_host: /srv/p.img\n        root_device: true\n"), "second root"},
-		{"passthrough id charset", svc("    devices:\n      passthrough:\n        - id: gpu-0\n          sbdf: \"0000:01:00.0\"\n"), "must match"},
 	}
 	for _, tc := range cases {
 		if _, err := loadStrictYML(t, tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
