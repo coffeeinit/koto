@@ -12,6 +12,7 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -94,20 +95,55 @@ func create(args []string, h Hooks) error {
 	if diff {
 		snapType = "Diff"
 	}
+	// Jailed Firecracker cannot see host paths: it writes the
+	// snapshot inside its chroot, so give it a chroot-relative dir
+	// (created + owned by the jailer uid/gid) and collect the files
+	// into the host snapshot dir afterwards. Restore already stages
+	// the same way in reverse.
+	statePath, memPath := filepath.Join(snap, "vmstate"), filepath.Join(snap, "mem")
+	var jailDir string
+	if spec, serr := jailer.LoadSpec(v.Name); serr != nil {
+		_ = os.RemoveAll(snap)
+		return serr
+	} else if spec.Enabled {
+		uid, gid := spec.UID, spec.GID
+		if uid <= 0 {
+			uid = 1000
+		}
+		if gid <= 0 {
+			gid = 1000
+		}
+		fcDir, hostDir, perr := prepareJailedSnapDir(jailer.ChrootRoot(spec, v.Name), label, uid, gid)
+		if perr != nil {
+			_ = os.RemoveAll(snap)
+			return perr
+		}
+		jailDir = hostDir
+		statePath, memPath = fcDir+"/vmstate", fcDir+"/mem"
+	}
 	client := fc.NewClient(apiSock(v.Name))
 	if err := client.SetState("Paused"); err != nil {
+		_ = os.RemoveAll(snap)
+		_ = os.RemoveAll(jailDir)
 		return err
 	}
 	err = client.CreateSnapshot(fc.SnapshotCreateParams{
 		SnapshotType:      snapType,
-		SnapshotPath:      filepath.Join(snap, "vmstate"),
-		MemFilePath:       filepath.Join(snap, "mem"),
+		SnapshotPath:      statePath,
+		MemFilePath:       memPath,
 		SyncSnapshotFiles: &syncFiles,
 	})
 	resumeErr := client.SetState("Resumed")
 	if err != nil {
 		_ = os.RemoveAll(snap)
+		_ = os.RemoveAll(jailDir)
 		return err
+	}
+	if jailDir != "" {
+		if cerr := collectJailedSnap(jailDir, snap); cerr != nil {
+			return errs.Fail(errs.ExitFailed, "snapshot written in jailer chroot %s but collecting it failed: %v (files kept there)", jailDir, cerr)
+		}
+		_ = os.RemoveAll(jailDir)
 	}
 	if resumeErr != nil {
 		return resumeErr
@@ -435,4 +471,43 @@ func loadVM(h Hooks, name string) (*VMInfo, error) {
 		return nil, errs.Fail(errs.ExitHost, "snapshot commands need the VM package hooks")
 	}
 	return h.Load(name)
+}
+
+// prepareJailedSnapDir creates <chroot>/snapshots/<label> owned by the
+// jailer uid/gid and returns its chroot-relative path (what
+// Firecracker sees) plus the host path (where koto collects from).
+func prepareJailedSnapDir(chrootRoot, label string, uid, gid int) (string, string, error) {
+	parent := filepath.Join(chrootRoot, "snapshots")
+	hostDir := filepath.Join(parent, label)
+	_ = os.RemoveAll(hostDir) // stale dir from a failed attempt
+	if err := os.MkdirAll(hostDir, 0o700); err != nil {
+		return "", "", errs.Fail(errs.ExitHost, "create snapshot dir in jailer chroot: %v", err)
+	}
+	for _, d := range []string{parent, hostDir} {
+		if err := os.Chown(d, uid, gid); err != nil {
+			// Non-root koto cannot chown; fall back to group/other
+			// write so the jailer uid can still create the files.
+			if cerr := os.Chmod(d, 0o777); cerr != nil {
+				return "", "", errs.Fail(errs.ExitHost, "make snapshot dir %s writable by jailer uid %d: %v", d, uid, err)
+			}
+		} else {
+			_ = os.Chmod(d, 0o700)
+		}
+	}
+	return "/snapshots/" + label, hostDir, nil
+}
+
+// collectJailedSnap moves vmstate+mem from the chroot dir into the
+// host snapshot dir (rename, copy across filesystems).
+func collectJailedSnap(jailDir, snap string) error {
+	for _, name := range []string{"vmstate", "mem"} {
+		src, dst := filepath.Join(jailDir, name), filepath.Join(snap, name)
+		if err := os.Rename(src, dst); err != nil {
+			if cerr := util.CopyFile(src, dst, 0o600); cerr != nil {
+				return cerr
+			}
+			_ = os.Remove(src)
+		}
+	}
+	return nil
 }

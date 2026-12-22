@@ -286,7 +286,12 @@ if want firewall; then
   if real_gate firewall; then
     [ -n "$VM" ] || VM="$("$KOTO" ps --json 2>/dev/null | grep -o 'py-sandbox-[a-z0-9]*' | head -1)"
     if [ -n "$VM" ]; then
-      run fw-allowed-1.1.1.1 ok "$KOTO" exec "$VM" python3 -c "import urllib.request;op=urllib.request.build_opener(type('N',(urllib.request.HTTPRedirectHandler,),{'redirect_request':lambda s,*a,**k:None}));print(op.open('https://1.1.1.1',timeout=8).status)"
+      run fw-allowed-1.1.1.1 ok "$KOTO" exec "$VM" python3 -c "import urllib.request,urllib.error;op=urllib.request.build_opener(type('N',(urllib.request.HTTPRedirectHandler,),{'redirect_request':lambda s,*a,**k:None}));code=0
+try:
+ code=op.open('https://1.1.1.1',timeout=8).status
+except urllib.error.HTTPError as e:
+ code=e.code
+print(code);raise SystemExit(0 if code in (200,301,302) else 1)"
       run fw-blocked-example fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('https://example.com',timeout=5).status)"
       run fw-blocked-metadata fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('http://169.254.169.254/latest/meta-data/',timeout=5).status)"
       run fw-blocked-dns fail "$KOTO" exec "$VM" python3 -c "import socket;print(socket.gethostbyname('evil.com'))"
