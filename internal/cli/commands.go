@@ -9,7 +9,7 @@ type V1Command struct {
 	Status string
 }
 
-// V1Commands is the full v1 inventory (373 commands; pull from public registries, no koto registry).
+// V1Commands is the full v1 inventory (376 commands; pull from public registries, no koto registry).
 var V1Commands = []V1Command{
 	{"agent install", "blocked-no-kvm"},
 	{"agent logs", "implemented+tested"},
@@ -50,6 +50,7 @@ var V1Commands = []V1Command{
 	{"debug", "blocked-no-kvm"},
 	{"delete", "implemented+tested"},
 	{"diff", "implemented+tested"},
+	{"diagnose", "implemented+tested"},
 	{"doctor", "implemented+tested"},
 	{"exec", "blocked-no-kvm"},
 	{"firecracker describe-snapshot", "implemented-untested"},
@@ -316,6 +317,7 @@ var V1Commands = []V1Command{
 	{"vm network-interface rate-limit rm", "implemented+tested"},
 	{"vm network-interface rate-limit set", "implemented+tested"},
 	{"vm network-interface rm", "implemented+tested"},
+	{"vm hibernate", "blocked-no-kvm"},
 	{"vm pause", "blocked-no-kvm"},
 	{"vm pmem add", "blocked-no-kvm"},
 	{"vm pmem inspect", "implemented+tested"},
@@ -363,6 +365,7 @@ var V1Commands = []V1Command{
 	{"vm vsock set", "implemented+tested"},
 	{"vm vsock show", "implemented+tested"},
 	{"vm wait", "blocked-no-kvm"},
+	{"vm wake", "blocked-no-kvm"},
 	{"vm wait-healthy", "blocked-no-kvm"},
 	{"volume attach", "implemented+tested"},
 	{"volume backup", "implemented-untested"},

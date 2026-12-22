@@ -15,7 +15,7 @@ const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0 microVM
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
 Host & Declarative
-  init, install, uninstall, upgrade, version, doctor, node
+  init, install, uninstall, upgrade, version, doctor, diagnose, node
   info [--json], status [--json] (alias of system status/info), events
   apply, diff, delete, get
   completion bash|zsh|fish
@@ -412,9 +412,10 @@ Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
   prune [-f]             Clean exited VMs, unused images and temporary data
   df [--json]            Show disk usage by type
 `,
-	"info":   "usage: koto info [--json]\n",
-	"status": "usage: koto status [--json]\n\nAlias of koto system status (same report as koto info), for UI/backend callers.\n",
-	"doctor": "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
+	"info":     "usage: koto info [--json]\n",
+	"status":   "usage: koto status [--json]\n\nAlias of koto system status (same report as koto info), for UI/backend callers.\n",
+	"diagnose": "usage: koto diagnose [--json|-o json] [--bucket s3://bucket[/prefix]]\n\nDoctor host checks (KVM, Firecracker, jailer, nft, seccomp, cgroup v2,\nkernel, disk) plus, with --bucket, an S3 conditional-write probe:\ncreate-if-absent and compare-and-swap must both reject stale writes\n(412), or the store is unsafe for fleet ownership. Probe key is cleaned\nup. Credentials/endpoint from AWS_* env (KOTO_S3_ENDPOINT for\nS3-compatible stores). Exit 4 on any FAIL.\n",
+	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
 	"node": `usage: koto node [detail|ls|metrics|logs] [--json] [-o json] [--tail N]
 
 Local node detail (v1 single host), expanded: hostname, role, OS/kernel,
@@ -728,6 +729,8 @@ to clear it.
 	UsageVm4Bc2                         = "usage: koto vm %s NAME [KEY=VALUE]"
 	UsageVmAction                       = "usage: koto vm action VM <FlushMetrics|InstanceStart|SendCtrlAltDel>"
 	UsageVmApiRaw                       = "usage: koto vm api raw VM METHOD PATH [--allow-write] [-f FILE]"
+	UsageVmHibernate                    = "usage: koto vm hibernate NAME..."
+	UsageVmWake                         = "usage: koto vm wake NAME..."
 	UsageVmBalloon                      = "usage: koto vm balloon <show|set|resize|statistics|hinting|reporting> VM"
 	UsageVmBalloonResize                = "usage: koto vm balloon resize VM <MiB|--target MiB>"
 	UsageVmBalloonHinting               = "usage: koto vm balloon hinting <status|start|stop> VM [--acknowledge-on-stop]"

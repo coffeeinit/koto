@@ -81,6 +81,8 @@ func dispatch(argv []string) error {
 		return host.InfoCmd(rest)
 	case "doctor":
 		return host.DoctorCmd(rest)
+	case "diagnose":
+		return host.DiagnoseCmd(rest)
 	case "node":
 		return host.NodeCmd(rest)
 	case "host":

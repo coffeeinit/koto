@@ -29,10 +29,11 @@ type Usage struct {
 	Name      string
 	CPUs      int
 	MemoryMiB int
-	State     string // created|running|paused|exited
+	State     string // created|running|paused|hibernated|exited
 }
 
-// Allocated sums the allocation of every non-exited VM.
+// Allocated sums the allocation of every resident VM. Hibernated
+// VMs hold disk only (snapshot on disk, RAM released), like exited.
 type Allocated struct {
 	VMs       int   `json:"vms"` // non-exited VM count
 	Running   int   `json:"running"`
@@ -46,7 +47,7 @@ type Allocated struct {
 func SumAllocated(usages []Usage) Allocated {
 	var a Allocated
 	for _, u := range usages {
-		if u.State == "exited" {
+		if u.State == "exited" || u.State == "hibernated" {
 			continue
 		}
 		a.VMs++

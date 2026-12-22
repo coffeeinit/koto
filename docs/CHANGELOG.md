@@ -126,3 +126,18 @@
 
 ## v0.1.0 — Initial Prototype
 - Core VM lifecycle, initial squashfs packing, guest vsock agent, bridge + nftables NAT, and ext4 volumes.
+
+## Unreleased — diagnose, hibernation, logic core (celld lessons, CLI-sized)
+
+- `koto diagnose [--json] [--bucket s3://bucket/prefix]`: doctor host
+  checks (now incl. cgroup v2 + seccomp) plus an S3 conditional-write
+  probe — create-if-absent and CAS must reject stale writes (412) or
+  the store is flagged UNSAFE for fleet ownership. Probe key cleaned up.
+- `koto vm hibernate NAME` / `koto vm wake NAME`: snapshot (label
+  `hibernate`, replaced each time) + stop releases guest RAM; wake
+  restores and resumes. State `hibernated` in `ps`/`inspect`, excluded
+  from capacity accounting. Manual only — no idle daemon, no
+  wake-on-request proxy (koto-central scope).
+- `internal/logic`: pure admission/placement/shedding decisions with a
+  seeded simulation test (crash/partition/clock-drift) proving capacity,
+  one-owner and never-shed-active invariants without KVM.

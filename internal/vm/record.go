@@ -145,7 +145,7 @@ type KotoVM struct {
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
-	State            string                `json:"State"` // created|running|paused|exited
+	State            string                `json:"State"` // created|running|paused|hibernated|exited
 	CPUs             int                   `json:"CPUs"`
 	MemoryMiB        int                   `json:"MemoryMiB"`
 	SMT              bool                  `json:"SMT,omitempty"`

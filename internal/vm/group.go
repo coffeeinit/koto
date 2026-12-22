@@ -45,6 +45,10 @@ func VMGroup(rest []string, c Cmds) error {
 		return c.Restart(args)
 	case "pause":
 		return c.Pause(args)
+	case "hibernate":
+		return HibernateCmd(args, c)
+	case "wake":
+		return WakeCmd(args, c)
 	case "unpause":
 		return c.Unpause(args)
 	case "kill":

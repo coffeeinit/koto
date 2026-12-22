@@ -22,7 +22,7 @@ It manages:
 
 Kubernetes-style resources and multi-node scheduling are reserved for v2.
 
-Command inventory: **373 commands** (pull from public registries
+Command inventory: **376 commands** (pull from public registries
 such as docker.io/ghcr.io; koto has no registry of its own —
 no push/login/logout/search).
 
@@ -61,6 +61,7 @@ koto uninstall
 koto upgrade
 koto version
 koto doctor
+koto diagnose
 koto help
 
 koto completion bash
@@ -195,6 +196,8 @@ koto vm stop <name>
 koto vm restart <name>
 koto vm pause <name>
 koto vm unpause <name>
+koto vm hibernate <name>
+koto vm wake <name>
 koto vm kill <name>
 
 koto vm rm <name>

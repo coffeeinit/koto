@@ -20,6 +20,13 @@ import (
 
 func homeDir() string { return state.Home() }
 
+// doctorCheck is one host check line, shared by doctor + diagnose.
+type doctorCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok|warn|fail
+	Detail string `json:"detail,omitempty"`
+}
+
 // DoctorCmd implements koto doctor. It checks the host and exits with code 4 when a required item is missing.
 func DoctorCmd(rest []string) error {
 	var asJSON bool
@@ -39,25 +46,51 @@ func DoctorCmd(rest []string) error {
 	} else if output != "" && output != "table" {
 		return errs.Fail(errs.ExitUsage, "invalid -o/--output %q (want table or json)", output)
 	}
-	type doctorCheck struct {
-		Name   string `json:"name"`
-		Status string `json:"status"` // ok|warn|fail
-		Detail string `json:"detail,omitempty"`
+	checks, failed := collectDoctorChecks()
+	return renderChecks(checks, failed, asJSON)
+}
+
+// renderChecks prints checks (table or JSON) and returns the host
+// exit error when any check failed. Shared by doctor + diagnose.
+func renderChecks(checks []doctorCheck, failed, asJSON bool) error {
+	if asJSON {
+		b, _ := json.MarshalIndent(map[string]any{"ok": !failed, "checks": checks}, "", "  ")
+		fmt.Println(string(b))
+	} else {
+		for _, c := range checks {
+			if c.Detail != "" && !strings.HasPrefix(c.Detail, " ") && !strings.HasPrefix(c.Detail, "—") {
+				c.Detail = " " + c.Detail
+			} else if strings.HasPrefix(c.Detail, "—") {
+				c.Detail = " " + c.Detail
+			}
+			switch c.Status {
+			case "ok":
+				util.Outf("ok    %s%s", c.Name, c.Detail)
+			case "warn":
+				util.Logf("warn  %s%s", c.Name, c.Detail)
+			default:
+				util.Logf("FAIL  %s%s", c.Name, c.Detail)
+			}
+		}
+		if !failed {
+			fmt.Println("all checks passed")
+		}
 	}
+	if failed {
+		return errs.Fail(errs.ExitHost, "host check failed")
+	}
+	return nil
+}
+
+// collectDoctorChecks runs every host check and returns the lines
+// plus whether any required item failed. No printing.
+func collectDoctorChecks() ([]doctorCheck, bool) {
 	var checks []doctorCheck
 	failed := false
 	record := func(status, label, detail string) {
 		checks = append(checks, doctorCheck{label, status, strings.TrimSpace(detail)})
-		if asJSON {
-			return
-		}
-		switch status {
-		case "ok":
-			util.Outf("ok    %s%s", label, detail)
-		case "warn":
-			util.Logf("warn  %s%s", label, detail)
-		default:
-			util.Logf("FAIL  %s%s", label, detail)
+		if status == "fail" {
+			failed = true
 		}
 	}
 	check := func(ok bool, label, detail string) {
@@ -65,7 +98,6 @@ func DoctorCmd(rest []string) error {
 			record("ok", label, detail)
 		} else {
 			record("fail", label, detail)
-			failed = true
 		}
 	}
 	warn := func(ok bool, label, detail string) {
@@ -170,16 +202,18 @@ func DoctorCmd(rest []string) error {
 		free := int64(st.Bavail) * st.Bsize
 		warn(free > 1<<30, "disk space", " "+util.HumanSize(free)+" free in "+homeDir())
 	}
-	if asJSON {
-		b, _ := json.MarshalIndent(map[string]any{"ok": !failed, "checks": checks}, "", "  ")
-		fmt.Println(string(b))
-	} else if !failed {
-		fmt.Println("all checks passed")
+	// cgroup v2 unified hierarchy (jailer resource limits need it).
+	_, cgErr := os.Stat("/sys/fs/cgroup/cgroup.controllers")
+	warn(cgErr == nil, "cgroup v2", " — /sys/fs/cgroup/cgroup.controllers missing; jailer cgroup limits unavailable")
+	// seccomp: kernel support + seccompiler-bin for custom filters.
+	seccompOK := false
+	if data, err := os.ReadFile("/proc/self/status"); err == nil {
+		seccompOK = strings.Contains(string(data), "Seccomp:")
 	}
-	if failed {
-		return errs.Fail(errs.ExitHost, "host check failed")
-	}
-	return nil
+	warn(seccompOK, "seccomp (kernel)", "")
+	_, scErr := exec.LookPath("seccompiler-bin")
+	warn(scErr == nil, "tool seccompiler-bin (custom seccomp filters)", "")
+	return checks, failed
 }
 
 // jailerDoctorCheck maps a jailer probe to a doctor check. Unavailable

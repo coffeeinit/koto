@@ -35,7 +35,7 @@ func PSCmd(rest []string) error {
 		if selector != "" && !matchSelector(v.Labels, selector) {
 			continue
 		}
-		if !all && v.State != "running" && v.State != "paused" {
+		if !all && v.State != "running" && v.State != "paused" && v.State != "hibernated" {
 			continue
 		}
 		rows = append(rows, map[string]any{
