@@ -185,10 +185,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	// hijack e.g. `koto run nginx:alpine` with its cmd/workdir
 	// (nginx entrypoint + /bin/sh exited 0, nothing listening).
 	var loadedYML *image.KotoYML
+	// No cwd discovery: YAML is used only when explicitly passed -f.
 	resolvedYMLPath := ymlFile
-	if resolvedYMLPath == "" && len(args) == 0 {
-		resolvedYMLPath = image.FindConfigFile("")
-	}
 	if resolvedYMLPath != "" {
 		if y, yerr := image.LoadKotoYML(resolvedYMLPath); yerr == nil {
 			loadedYML = y

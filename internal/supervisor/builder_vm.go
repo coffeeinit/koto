@@ -188,29 +188,9 @@ func ExecutePackerPlanInBuilderVM(plan *packer.Plan, _ string, builderRootfs str
 
 	log(fmt.Sprintf("starting throwaway builder VM %s (%d vCPU, %dMiB, NAT egress, localhost isolated)", name, cpus, memMiB))
 	if err := bootBuilderVM(v); err != nil {
-		if v.Jailer == nil {
-			return err
-		}
-		// Jailed builder boot failed (staging/permissions on some
-		// hosts): retry once unjailed. The builder is throwaway and
-		// KVM + seccomp + NAT isolation still apply; this is never a
-		// fallback to host-kernel chroot execution.
-		log("warn  jailed builder VM boot failed (" + err.Error() + "); retrying builder VM unjailed (KVM + seccomp still apply)")
-		stopBuilderVM(name)
-		if cur, lerr := vm.Load(name); lerr == nil {
-			KillProcess(cur)
-		}
-		_ = WaitVMState(name, "exited", 10*time.Second)
-		v.Jailer = nil
-		_ = jailer.RemoveSpec(name)
-		v.State = "created"
-		v.PID, v.FCPID = 0, 0
-		if serr := vm.Save(v); serr != nil {
-			return serr
-		}
-		if err := bootBuilderVM(v); err != nil {
-			return err
-		}
+		// No unjailed retry: a jailed builder that cannot boot is a
+		// plain error, never a silent isolation downgrade.
+		return err
 	}
 	log("builder VM " + name + " ready; running plan steps via guest agent")
 

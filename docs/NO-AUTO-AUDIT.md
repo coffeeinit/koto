@@ -64,3 +64,20 @@ Missing image, missing drive/pmem path, undeclared drive/pmem volume,
 firewall mismatch, missing kernel/env_file/seed/copy paths (preflight
 lists all), volume/network/kernel drift warnings. Each names the
 explicit command or YAML fix.
+
+## Slice 2 (vm/network/supervisor/jailer/snapshot/volume/kernel)
+Removed: cwd firecracker.yml auto-load on bare `run` (-f only);
+fabricated exit 137 on supervisor death (ExitCode nil, reason kept);
+corrupt restore-opts silent File+resume fallback (plain error);
+builder VM unjailed retry after jailed boot failure (plain error).
+Kept with reason (plumbing / locked rules, not invented actions):
+deny firewall + jailer-on + seccomp-advanced defaults (locked security
+rules); default network record/bridge when no network named (deny,
+no egress; named-but-missing network errors); IP/MAC/CID/TAP/UID
+allocation; per-VM overlay ext4 + tmpfs for squashfs root (writable
+root plumbing, --writable-overlay VOLUME for persistence); sizing
+1vCPU/256MiB + ai-agent profile when explicitly selected; ID
+backfill + FC ID sanitize (stable IDs everywhere rule); DNS filter
+daemon spawn for declared domain allowlist; restart/TTL/--rm as
+declared; snapshot pause/resume + managed UFFD handler for declared
+backend; volume/kernel explicit-command defaults.

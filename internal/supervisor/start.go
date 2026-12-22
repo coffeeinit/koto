@@ -1031,10 +1031,11 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 	optsPath := filepath.Join(vm.Dir(name), "restore-opts.json")
 	if util.FileExists(optsPath) {
 		var saved fc.SnapshotLoadParams
-		if err := util.ReadJSON(optsPath, &saved); err == nil {
-			if saved.SnapshotPath != "" {
-				params = saved
-			}
+		if err := util.ReadJSON(optsPath, &saved); err != nil {
+			return nil, errs.Fail(errs.ExitFailed, "restore opts %s corrupt: %v (refusing silent fallback to File+resume)", optsPath, err)
+		}
+		if saved.SnapshotPath != "" {
+			params = saved
 		}
 		_ = os.Remove(optsPath)
 	}

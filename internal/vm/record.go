@@ -464,10 +464,8 @@ func (v *KotoVM) Refresh() {
 		// window before the supervisor records itself; leave it.
 		v.State = "exited"
 		v.FCPID = 0
-		if v.ExitCode == nil {
-			c := 137
-			v.ExitCode = &c
-		}
+		// ExitCode stays nil: supervisor death has no guest code;
+		// never fabricate one.
 		if v.ExitReason == "" {
 			v.ExitReason = "supervisor died during start (koto logs " + v.Name + ")"
 		}
@@ -480,10 +478,8 @@ func (v *KotoVM) Refresh() {
 	if (v.State == "running" || v.State == "paused") && !util.PidMatches(v.PID, "supervisor", v.Name) {
 		v.State = "exited"
 		v.FCPID = 0
-		if v.ExitCode == nil {
-			c := 137
-			v.ExitCode = &c
-		}
+		// ExitCode stays nil: supervisor death has no guest code;
+		// never fabricate one.
 		if v.FinishedAt == "" {
 			v.FinishedAt = util.NowStamp()
 		}
