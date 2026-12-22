@@ -1,11 +1,10 @@
 package image
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,84 +73,46 @@ type testError struct{ s string }
 
 func (e *testError) Error() string { return e.s }
 
-// kotoNativeRegistry serves a one-layer koto-native image (image.json +
-// rootfs.squashfs in the layer), so pull succeeds without mksquashfs.
-func kotoNativeRegistry(t *testing.T) string {
-	t.Helper()
-	layer := makeGzipTar(t, map[string]string{
-		"bin/sh":          "#!/bin/sh\n",
-		"image.json":      `{"Name":"base","Tag":"latest","GuestInitDigest":"` + guestInitDigest() + `"}`,
-		"rootfs.squashfs": "fake-squashfs-bytes",
-	})
-	layerDigest := shaHex(layer)
-	cfg := []byte(`{"architecture":"amd64","os":"linux","config":{}}`)
-	cfgDigest := shaHex(cfg)
-	manifest, _ := json.Marshal(map[string]any{
-		"schemaVersion": 2,
-		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
-		"config":        map[string]any{"digest": cfgDigest, "size": len(cfg)},
-		"layers":        []map[string]any{{"digest": layerDigest, "size": len(layer)}},
-	})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/sandbox/base/manifests/latest":
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			_, _ = w.Write(manifest)
-		case "/v2/sandbox/base/blobs/" + cfgDigest:
-			_, _ = w.Write(cfg)
-		case "/v2/sandbox/base/blobs/" + layerDigest:
-			_, _ = w.Write(layer)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return strings.TrimPrefix(srv.URL, "http://") + "/sandbox/base:latest"
-}
-
-func TestPullJSONProgress(t *testing.T) {
+// Local import path (no registry): docker save tarball -> koto convert.
+func TestConvertDockerSaveTarballLocal(t *testing.T) {
+	installMockPackTools(t, "")
 	t.Setenv("KOTO_HOME", t.TempDir())
-	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
-	ref := kotoNativeRegistry(t)
-
-	out, err := captureStdout(t, func() error { return PullCmd([]string{"--json", ref}) })
-	if err != nil {
-		t.Fatalf("pull --json: %v\n%s", err, out)
-	}
-	events := parseNDJSON(t, out)
-	var stages []string
-	for _, ev := range events {
-		if ev.Event != "pull" {
-			t.Fatalf("event = %q, want pull: %+v", ev.Event, events)
+	layer := makeGzipTar(t, map[string]string{"bin/sh": "#!/bin/sh\n", "etc/os-release": "ID=alpine\n"})
+	cfg := []byte(`{"architecture":"amd64","os":"linux","config":{"Cmd":["/bin/sh"]}}`)
+	manifest := []byte(`[{"Config":"config.json","RepoTags":["myapp:latest"],"Layers":["layer.tar"]}]`)
+	// docker save tar: manifest.json + config.json + layer.tar (raw tar entries)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, body := range map[string][]byte{"manifest.json": manifest, "config.json": cfg, "layer.tar": layer} {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
 		}
-		stages = append(stages, ev.Stage+"/"+ev.Status)
-	}
-	want := "pull/started,fetch/progress,layer/progress,layer/progress,layer/progress,unpack/progress,prepare/progress,verify/progress,pull/completed"
-	if strings.Join(stages, ",") != want {
-		t.Fatalf("stages = %s, want %s", strings.Join(stages, ","), want)
-	}
-	last := events[len(events)-1]
-	if last.Digest == "" || last.Size == 0 || last.Image == "" {
-		t.Fatalf("completed event: %+v", last)
-	}
-
-	// Human output is BuildKit-style (--force: a plain re-pull now skips
-	// as already up to date, covered by TestPullAlreadyUpToDateCached).
-	out, err = captureStdout(t, func() error { return PullCmd([]string{"--force", ref}) })
-	if err != nil {
-		t.Fatalf("pull: %v\n%s", err, out)
-	}
-	for _, line := range []string{
-		"=> resolve ", "=> [internal] load metadata for ",
-		"=> CACHED ", "=> extracting ", // --force re-pull: blob cache hit, truthfully CACHED "=> unpacked OCI rootfs",
-		"=> [stage-0 1/1] INSTALL /koto-init", "=> verifying rootfs sha256",
-	} {
-		if !strings.Contains(out, line) {
-			t.Fatalf("human pull output %q missing %q", out, line)
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if strings.Contains(out, `"stage"`) {
-		t.Fatalf("human pull output must not be JSON:\n%s", out)
+	_ = tw.Close()
+	archive := filepath.Join(t.TempDir(), "myapp.tar")
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConvertCmd([]string{archive}); err != nil {
+		t.Fatalf("convert docker save tarball: %v", err)
+	}
+	img, err := ResolveImage("myapp:latest")
+	if err != nil {
+		t.Fatalf("converted image not in local store: %v", err)
+	}
+	if img.Digest == "" || img.Size == 0 {
+		t.Fatalf("converted image incomplete: %+v", img)
+	}
+	// Registry refs are plain errors now.
+	if err := ConvertCmd([]string{"oci://docker.io/library/alpine:3.20"}); err == nil ||
+		!strings.Contains(err.Error(), "no registry") {
+		t.Fatalf("oci:// convert err = %v, want no-registry error", err)
+	}
+	if err := RegistryRemoved("pull"); err == nil || !strings.Contains(err.Error(), "koto import") {
+		t.Fatalf("RegistryRemoved err = %v", err)
 	}
 }
 

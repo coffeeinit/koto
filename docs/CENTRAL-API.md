@@ -25,7 +25,7 @@ duplicates. Exit codes: 0 ok, 1 failed, 2 usage, 3 not found,
 | Image detail | `koto image inspect NAME` | Size (int bytes), RootfsFormat, Config |
 | Build from GitHub | `koto build --json github.com/owner/repo[@ref][#subdir]` | NDJSON progress events (same fields) |
 | Build local | `koto build --json -f ./firecracker.yml` | NDJSON progress events |
-| Pull/build progress | `koto pull --json REF` / `build --json` | NDJSON events: stage, status, digest, size, format, read_only, writable_paths, warning, deduped_bytes, cached_layers |
+| Import/build progress | `koto import --json FILE` / `build --json` | NDJSON events: stage, status, digest, size, format, read_only, writable_paths, warning, deduped_bytes, cached_layers |
 | Networks | `koto network ls --json` | name, subnet, gateway |
 | Volumes | `koto volume ls --json` | name, format, size fields |
 | Snapshots | `koto snapshot ls NAME` | label, created, size |

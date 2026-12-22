@@ -191,7 +191,7 @@ elif [ -x "$SCRIPT_DIR/bin/koto" ]; then src="$SCRIPT_DIR/bin/koto"
 elif [ -x "$SCRIPT_DIR/koto" ]; then src="$SCRIPT_DIR/koto"
 elif command -v go >/dev/null && [ -f "$SCRIPT_DIR/go.mod" ]; then
   say "building koto from source (go build)…"
-  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" . \
+  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" ./cmd/koto \
     && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto-init" ./guest)
   src="$TMP/koto"
 else echo "no koto binary found: set KOTO_BINARY, put ./bin/koto here, or install Go to build" >&2; exit 4; fi

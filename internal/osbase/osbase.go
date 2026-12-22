@@ -1,101 +1,53 @@
-// Package osbase builds minimal guest base images from a public registry (koto os pull).
+// Package osbase lists/imports minimal guest base images (koto os ls|import).
+// Local only: koto has no registry, bases come from local archives.
 package osbase
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
-	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// Group implements koto os pull|ls.
+// Group implements koto os import|ls.
 func Group(rest []string) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageOs)
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
+	case "import":
+		if len(args) < 1 || len(args) > 2 {
+			return errs.Fail(errs.ExitUsage, cli.UsageOsImport)
+		}
+		return importBase(args)
 	case "pull":
-		args, err := cli.NewFlags().Parse(args, cli.UsageOsPull)
-		if err != nil {
-			return err
-		}
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageOsPull6488)
-		}
-		return pull(args[0])
+		return image.RegistryRemoved("os pull")
 	case "ls", "list":
 		return ls(args)
 	case "-h", "--help", "help":
 		return nil
 	}
-	return errs.Fail(errs.ExitUsage, "unknown os command %q. usage: koto os <pull|ls>", verb)
+	return errs.Fail(errs.ExitUsage, "unknown os command %q. usage: koto os <import|ls>", verb)
 }
 
-func pull(name string) error {
-	ref, err := image.ParseImageRef(name)
-	if err != nil {
-		return err
+// importBase converts a local docker-save/OCI archive into os/<name>.
+func importBase(args []string) error {
+	archive := args[0]
+	name := ""
+	if len(args) == 2 {
+		name = args[1]
+	} else {
+		base := filepath.Base(archive)
+		name = strings.TrimSuffix(strings.TrimSuffix(base, ".tar"), ".tgz")
 	}
-	if _, err := util.LookTool("mksquashfs"); err != nil {
-		return err
+	if !strings.Contains(name, ":") {
+		name += ":latest"
 	}
-	pullRef := ref
-	if pullRef.Registry == "" {
-		pullRef.Registry = "docker.io"
-	}
-	src := pullRef.String()
-	if err := state.EnsureHome(); err != nil {
-		return err
-	}
-	tmp := state.StatePath("tmp", "os-"+util.RandSuffix(8))
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	defer os.RemoveAll(tmp)
-	util.Outf("pulling %s (pure-Go OCI v2)", src)
-	bundle := filepath.Join(tmp, "bundle")
-	if err := image.PullOCINative(pullRef, bundle); err != nil {
-		return err
-	}
-	rootDir := filepath.Join(bundle, "rootfs")
-	util.Outf("stripping /usr/share/man /usr/share/doc package caches")
-	image.RemoveInRootfs(rootDir, []string{"/usr/share/man", "/usr/share/doc", "/usr/share/info", "/var/cache/apk", "/var/lib/apt/lists", "/var/cache/apt"}, nil)
-	image.EnsureGuestDirs(rootDir)
-	util.Outf("installing /koto-init")
-	util.Outf("packing squashfs (zstd)")
-	squash := filepath.Join(tmp, "rootfs.squashfs")
-	digest, size, err := image.PackRootfs(rootDir, squash)
-	if err != nil {
-		return err
-	}
-	base := ref.Repo
-	if i := strings.LastIndex(base, "/"); i >= 0 {
-		base = base[i+1:]
-	}
-	img := &image.Image{
-		Name: "os/" + base, Tag: ref.Tag,
-		ID: util.ShortDigest(digest), Digest: digest, Size: size, Created: util.NowStamp(),
-		Config: image.ImageConfig{Cmd: []string{"/bin/sh"}, Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}},
-	}
-	_ = os.RemoveAll(img.Dir())
-	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := image.StoreRootfs(squash, img); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := image.SaveImage(img); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	state.EmitEvent("image", img.Ref().String(), "os-pull", src)
-	util.Outf("%s  %s…  %s", img.Ref().String(), util.ShortDigest(digest), util.HumanSize(size))
-	return nil
+	return image.ConvertCmd([]string{"-t", "os/" + name, archive})
 }
 
 func ls(args []string) error {

@@ -51,8 +51,8 @@ func dispatch(argv []string) error {
 	// groups, so workload args (run/exec IMAGE --help) are untouched.
 	switch cmd {
 	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
-		"volume", "image", "registry", "compose", "jailer", "system", "build",
-		"kernel", "agent", "port", "cpu-template", "manifest", "node",
+		"volume", "image", "compose", "jailer", "system", "build",
+		"kernel", "agent", "port", "cpu-template", "node",
 		"preset", "profile", "security", "os":
 		for _, a := range rest {
 			if a == "--" {
@@ -177,16 +177,10 @@ func dispatch(argv []string) error {
 		return image.SaveCmd(rest)
 	case "load":
 		return image.LoadCmd(rest)
-	case "push":
-		return image.PushCmd(rest)
-	case "pull":
-		return image.PullCmd(rest)
+	case "push", "pull", "search", "registry", "login", "logout", "manifest":
+		return image.RegistryRemoved(cmd)
 	case "convert":
 		return image.ConvertCmd(rest)
-	case "manifest":
-		return image.ManifestCmd(rest)
-	case "search":
-		return image.RegistryGroup(append([]string{"search"}, rest...))
 	case "history":
 		return image.ImageGroup(append([]string{"history"}, rest...), imageDeps())
 	case "commit":
@@ -195,12 +189,6 @@ func dispatch(argv []string) error {
 		return image.ImageGroup(append([]string{"export"}, rest...), imageDeps())
 	case "import":
 		return image.LoadCmd(rest)
-	case "registry":
-		return image.RegistryGroup(rest)
-	case "login":
-		return misc.LoginCmd(rest)
-	case "logout":
-		return misc.LogoutCmd(rest)
 	case "os":
 		return osbase.Group(rest)
 	case "kernel":

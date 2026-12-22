@@ -1,4 +1,4 @@
-// Package config holds the host settings in config.json and the kernel and registry lookups.
+// Package config holds the host settings in config.json and the kernel lookup.
 package config
 
 import (
@@ -12,7 +12,6 @@ import (
 // HostConfig is the content of config.json under the state folder.
 type HostConfig struct {
 	Kernel   string `json:"Kernel,omitempty"`
-	Registry string `json:"Registry,omitempty"`
 	Profile  string `json:"Profile,omitempty"`
 	LogLevel string `json:"LogLevel,omitempty"`
 }
@@ -24,7 +23,7 @@ func LoadHostConfig() HostConfig {
 }
 
 // LoadHostConfigE is LoadHostConfig with the error surfaced: a
-// corrupt config.json must not silently drop Kernel/Registry/
+// corrupt config.json must not silently drop Kernel/
 // Profile/LogLevel. A missing file is not an error.
 func LoadHostConfigE() (HostConfig, error) {
 	var c HostConfig
@@ -89,12 +88,4 @@ func KernelPath() string {
 	}
 
 	return state.StatePath("vmlinux")
-}
-
-// DefaultRegistry returns the registry host. KOTO_REGISTRY wins over config.json.
-func DefaultRegistry() string {
-	if r := os.Getenv("KOTO_REGISTRY"); r != "" {
-		return r
-	}
-	return LoadHostConfig().Registry
 }

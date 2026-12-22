@@ -451,19 +451,6 @@ func check(h Hooks, strict, jsonOut bool) error {
 			emit("ok", "%s permissions", state.Home())
 		}
 	}
-	tp := state.StatePath("tokens.json")
-	if st, err := os.Stat(tp); err == nil {
-		if st.Mode().Perm()&0o077 != 0 {
-			emit("fail", "%s is group/other readable; it holds registry tokens", tp)
-			bad = true
-		} else {
-			emit("ok", "registry token file permissions")
-		}
-	}
-	if os.Getenv("KOTO_TOKEN") != "" {
-		warned = true
-		emit("warn", "KOTO_TOKEN is set in the environment (visible to child processes)")
-	}
 	if a := ProbeSeccompiler(); a.Usable {
 		emit("ok", "seccompiler-bin present at %s (JSON seccomp profiles can compile)", a.Path)
 	} else {

@@ -38,10 +38,11 @@ echo "Memory: ${MEM}MiB"
 echo "Timeout: ${TIMEOUT}s"
 echo
 
-# Pull the image before measuring VM startup.
+# Image must be local before measuring VM startup (no registry).
 if ! koto image inspect "$IMAGE" >/dev/null 2>&1; then
-    echo "Pulling image: $IMAGE"
-    koto pull "$IMAGE"
+    echo "image $IMAGE not in local store; build/import it first:" >&2
+    echo "  koto build -f firecracker-build.yml -t $IMAGE .  # or: docker save $IMAGE -o image.tar && koto import image.tar" >&2
+    exit 1
 fi
 
 total_ms=0

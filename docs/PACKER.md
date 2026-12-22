@@ -40,9 +40,9 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
 - Dockerfile builds are unsupported (error suggests firecracker.yml/packer).
 - Exec steps run in a builder rootfs: provider base image
   (`node:22-alpine` / `php:8.3-cli-alpine` / `python:3.12-alpine`)
-  auto-pulled with progress on first use and cached in koto's own
-  store (no manual `koto pull` needed), or `KOTO_BUILDER_ROOTFS`.
-  The build only fails if the auto-pull fails.
+  must already be in koto's local store (koto has no registry;
+  import it once with `docker save` + `koto import`), or use
+  `KOTO_BUILDER_ROOTFS`. A missing base fails with those instructions.
 - **Builder isolation** (`internal/image/builder_isolation.go` +
   `internal/supervisor/builder_vm.go`): on a KVM host (`/dev/kvm`
   accessible) exec steps run in a **throwaway builder microVM** booted
@@ -90,7 +90,7 @@ run/packages steps still execute in a root chroot (trusted recipes).
 ## Reusable package API (future extraction)
 
 `internal/packer` is designed as a clean standalone Go package
-(zero deps, no koto imports) usable by koto-registry or anyone:
+(zero deps, no koto imports) usable by anyone:
 
 ```go
 plan := packer.Detect(dir)              // nil = unsupported stack

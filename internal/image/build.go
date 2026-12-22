@@ -187,7 +187,7 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 		ymlFile = filepath.Join(contextDir, detail)
 	}
 	if !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no firecracker-build.yml image recipe found in %s (add firecracker-build.yml or a packer-supported JS/PHP/Python app; or use koto pull/convert for OCI images)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no firecracker-build.yml image recipe found in %s (add firecracker-build.yml or a packer-supported JS/PHP/Python app; or import a local OCI/docker archive with koto import)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
@@ -360,9 +360,12 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 	return nil
 }
 
-// EnsureImageForRun checks whether imageArg is available in the local Koto image store.
-// If not cached locally, it builds the image from ymlPath (or ./firecracker.yml if matching images.<name> exists)
-// or otherwise pulls it from an OCI registry using Koto's pure-Go OCI v2 client.
+// EnsureImageForRun checks whether imageArg is in the local store.
+// If missing, it builds from ymlPath (or the build config) when a
+// matching images.<name> recipe exists. Local only: koto has no
+// registry, so a missing image with no recipe is an error pointing
+// at koto build / koto import. pullPolicy: missing|always|never —
+// always forces a local rebuild, never requires the local image.
 func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 	if pullPolicy == "" {
 		pullPolicy = "missing"
@@ -375,7 +378,7 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		if img, err := ResolveImage(imageArg); err == nil {
 			return img, true
 		}
-		if pullRef, err := ResolvePullRef(imageArg); err == nil {
+		if pullRef, err := ResolveLocalRef(imageArg); err == nil {
 			if img, err := LoadImage(pullRef); err == nil {
 				return img, true
 			}
@@ -392,7 +395,7 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		}
 	}
 
-	// Missing locally (or --pull always): check firecracker.yml first so local image recipes build cleanly.
+	// Missing locally (or --pull always = force local rebuild): check build config first.
 	resolvedYML := ymlPath
 	if resolvedYML == "" {
 		resolvedYML = FindBuildConfigFile("")
@@ -411,13 +414,5 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		}
 	}
 
-	// Otherwise pull from OCI registry via Koto's pure-Go HTTP v2 client.
-	util.Outf("image %s not present locally; pulling from OCI registry...", imageArg)
-	if perr := PullCmd([]string{imageArg}); perr != nil {
-		return nil, perr
-	}
-	if img, ok := lookupLocal(); ok {
-		return img, nil
-	}
-	return nil, errs.NotFound("image", imageArg)
+	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store (koto has no registry); build it: koto build -f firecracker-build.yml -t %s . or import it: docker save %s -o image.tar && koto import image.tar", imageArg, imageArg, imageArg)
 }

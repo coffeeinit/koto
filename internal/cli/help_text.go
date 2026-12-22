@@ -15,23 +15,21 @@ const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0 microVM
 usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
 
 Host & Declarative
-  init, install, uninstall, upgrade, version, doctor, node, login, logout
+  init, install, uninstall, upgrade, version, doctor, node
   info [--json], status [--json] (alias of system status/info), events
   apply, diff, delete, get
   completion bash|zsh|fish
   system info|status|start|stop|restart|logs|prune|df
   host top|capacity
-  os pull|ls
+  os import|ls
   profile create|ls|use|inspect
   preset ls|create|inspect|rm
 
 Images and builds
   build, build cache ls|prune, convert
   image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
-        prune|mount|unmount|pull|push|convert
-  registry ls|add|inspect|login|logout|rm|search
-  save|load|push|pull|tag|rmi|search|history|commit|export|import
-  manifest inspect|create
+        prune|mount|unmount|convert
+  save|load|tag|rmi|history|commit|export|import
   kernel ls|add|inspect|rm
 
 Virtual machines
@@ -60,10 +58,10 @@ Snapshots, access and observability
          start|stop
   security check | security profile list|show|validate|export|compile
   cpu-template list|show|init|validate|helper
-  compose up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top
+  compose up|down|ps|logs|config|build|restart|stop|start|exec|rm|top
 
 Environment: KOTO_HOME (state folder, default /var/lib/koto), KOTO_KERNEL (vmlinux),
-KOTO_TOKEN (registry token), KOTO_REGISTRY (default registry host).
+No registry: images are built/imported locally (koto build, koto import).
 Exit codes: 0 ok, 1 failed, 2 usage/not implemented, 3 not found,
 4 host problem, 5 build failed.
 
@@ -75,7 +73,7 @@ var UsageByCmd = map[string]string{
 	"run": `usage: koto run [-d] [flags] IMAGE [COMMAND...]
 
 Checks if IMAGE exists locally; if missing, automatically builds it from firecracker-build.yml
-(if declared) or pulls it via Koto's pure-Go OCI v2 client, then boots a Firecracker
+(if declared; local only, no registry), then boots a Firecracker
 v1.19.0 microVM. When -f firecracker.yml (or cwd firecracker.yml) is referenced, unset VM/
 network/security parameters are inherited from firecracker.yml; CLI flags always override.
 
@@ -84,7 +82,7 @@ network/security parameters are inherited from firecracker.yml; CLI flags always
   --hostname HOST             Guest hostname
   -f, --file PATH             Optional firecracker.yml recipe/config path
                               (koto.yml legacy alias, deprecated)
-  --pull missing|always|never Image resolution policy (default missing)
+  --pull missing|always|never Local image policy: always=force local rebuild (default missing)
   --label K=V                 Labels (repeatable)
   --cpus N                    vCPU count (default 1, or the current profile)
   --memory MiB                Memory (default 256, or the current profile)
@@ -147,7 +145,7 @@ network/security parameters are inherited from firecracker.yml; CLI flags always
   --log-max-size SIZE / --log-keep N  Console log rotation at start
 Planned (exit 2, v2): --spread --require
 `,
-	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from firecracker-build.yml or pulls), without starting the VM.\nNew VMs use the jailer by default when a usable jailer binary is present\n(warned fallback to unjailed Firecracker when it is not); --no-jailer opts out.\nExisting VMs keep the jailer setting stored on their record.\n",
+	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from firecracker-build.yml), without starting the VM.\nNew VMs use the jailer by default when a usable jailer binary is present\n(warned fallback to unjailed Firecracker when it is not); --no-jailer opts out.\nExisting VMs keep the jailer setting stored on their record.\n",
 	"ps": `usage: koto ps [-a] [-q] [--filter K=V] [--format TEMPLATE] [--json]
 
   -a, --all     Include created and exited VMs
@@ -215,7 +213,7 @@ Subcommands:
 	"convert": `usage: koto convert [SRC | -f firecracker-build.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]
 
 Converts exclusive OCI images (oci-layout dir, oci-archive:, oci://) or Docker images
-(docker save tar, docker-archive:, docker://, registry refs) into native Koto microVM
+(docker save tar, docker-archive:, oci-archive:, oci-dir:) into native Koto microVM
 squashfs or ext4 images with /koto-init. When -f firecracker-build.yml (or cwd firecracker-build.yml / GITHUB_URL)
 is used, reads image recipes, format, size, kernel, strip paths, and metadata from YAML.
 
@@ -239,7 +237,7 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   cat IMAGE PATH, ls-files IMAGE         Read/list files in the rootfs
   verify IMAGE                           Check kernel, rootfs (squashfs/ext4) and digest
   tag SRC DST, rm IMAGE..., prune [-f]   Name/remove unused images
-  pull REF, push REF                     OCI registry transfer
+  import ARCHIVE, convert ARCHIVE        local image import (no registry)
   history IMAGE                          Steps and size per step
   diff IMAGE-A IMAGE-B                   Compare image sizes
   export IMAGE -o FILE [--format koto|oci], export-rootfs IMAGE -o FILE
@@ -252,10 +250,8 @@ is used, reads image recipes, format, size, kernel, strip paths, and metadata fr
   rebuild IMAGE                          Rebuild from its recorded recipe
   cache clear IMAGE                      Drop cached build layers for IMAGE
 `,
-	"tag":  "usage: koto tag SRC DST\n",
-	"rmi":  "usage: koto rmi [-f] IMAGE...\n",
-	"push": "usage: koto push [--oci] [REGISTRY/]REPO:TAG\n\nPushes a local microVM image via Koto's pure-Go OCI Distribution v2 client.\nDefault is koto-native (exact rootfs round-trip); --oci pushes a standard\nOCI image Docker/GHCR can pull and run.\n",
-	"pull": "usage: koto pull [--force] [--format ext4|squashfs | --ext4 | --squashfs] [REGISTRY/]REPO[:TAG]\n\nPulls an OCI image step-by-step ([1/4]..[4/4]) via Koto's pure-Go OCI v2 client.\nAlready-current images are skipped after a manifest-digest check\n(\"already up to date (cached)\"); --force re-pulls/repacks anyway.\nUnqualified refs (e.g. alpine:3.20) default to docker.io/library.\nDefault format squashfs (read-only; writable /tmp /run /var/log /var/tmp).\nUse --format ext4 for a writable root filesystem.\n",
+	"tag": "usage: koto tag SRC DST\n",
+	"rmi": "usage: koto rmi [-f] IMAGE...\n",
 	"vm": `usage: koto vm <verb> [args]
 
 Lifecycle:
@@ -390,7 +386,7 @@ per VM. Existing VMs keep the jailer setting stored on their record.
   validate FILE                  Validate a custom /cpu-config JSON file
   helper [ARGS...]               Run cpu-template-helper from the Firecracker release
 `,
-	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|pull|restart|stop|start|exec|rm|top> [flags] [SERVICE...]
+	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|restart|stop|start|exec|rm|top> [flags] [SERVICE...]
 
 Multi-service file (block-style YAML). Default file: compose.yaml,
 compose.yml, koto-compose.yml or firecracker.yml in the current
@@ -437,9 +433,8 @@ registration is v1.1; role is standalone.
   metrics [--json]   Same full report as metrics (see also: koto metrics host|node)
   logs [--tail N]    Last N console-log lines per VM, prefixed [vm] (default 50, capped at 1000 per VM)
 `,
-	"version":  "usage: koto version [--json]\n",
-	"agent":    "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM\n\nNode agent dials Central outbound; no inbound port. join --central <url> --token <join-token> [--name N] [--region R] [--label k=v]. The guest agent is /koto-init (PID 1) over vsock.\n",
-	"registry": "usage: koto registry <ls|add|inspect|login|logout|rm|search>\n",
+	"version": "usage: koto version [--json]\n",
+	"agent":   "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM\n\nNode agent dials Central outbound; no inbound port. join --central <url> --token <join-token> [--name N] [--region R] [--label k=v]. The guest agent is /koto-init (PID 1) over vsock.\n",
 	"port": `usage: koto port <verb> [args]
 
 No host ports are published unless you ask.
@@ -491,17 +486,13 @@ Firecracker 1.19.0 binary/process operations.
 `,
 	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
 	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
-	"os":              "usage: koto os <pull|ls>\n\nGuest OS base image helpers.\n",
+	"os":              "usage: koto os <import|ls>\n\nGuest OS base images from local archives (no registry).\n",
 	"save":            "usage: koto save IMAGE [-o FILE] [--format koto|oci]\n\nSave a local image to a tar archive (docker save equivalent).\n--format oci writes a standard OCI layout tar.\n",
-	"manifest":        "usage: koto manifest <inspect REF|create REF MANIFEST...>\n\nInspect a registry manifest/index, or push an OCI index (multi-arch list).\n",
-	"search":          "usage: koto search TERM [--json]\n\nSearch the default registry (alias of koto registry search).\n",
 	"history":         "usage: koto history IMAGE\n\nImage build steps and sizes (alias of koto image history).\n",
 	"commit":          "usage: koto commit VM [IMAGE:TAG]\n\nCommit a VM rootfs as a new image (alias of koto vm commit).\n",
 	"export":          "usage: koto export IMAGE -o FILE [--format koto|oci]\n\nExport an image archive (alias of koto image export).\n",
 	"import":          "usage: koto import FILE\n\nImport an image archive (alias of koto load; auto-detects koto/OCI/Docker tar).\n",
 	"load":            "usage: koto load FILE\n\nLoad an image archive (docker load equivalent). Auto-detects koto save,\nstandard OCI layout and Docker save tars.\n",
-	"login":           "usage: koto login [REGISTRY]\n\nLog in to an OCI registry. Token via stdin or KOTO_TOKEN.\n",
-	"logout":          "usage: koto logout [REGISTRY]\n",
 	"completion":      "usage: koto completion bash|zsh|fish\n\nPrint shell completion script.\n",
 	"host":            "usage: koto host [top|capacity [--json]]\n\nHost overview (koto info), host process top, or capacity/headroom.\n",
 	"host capacity":   "usage: koto host capacity [--json]\n",
@@ -625,8 +616,6 @@ to clear it.
 	UsageKernelVerify                   = "usage: koto kernel verify NAME"
 	UsageKill                           = "usage: koto kill [-s SIGNAL] NAME..."
 	UsageLoad                           = "usage: koto load FILE"
-	UsageManifest                       = "usage: koto manifest <inspect REF|create REF MANIFEST...>"
-	UsageLogin                          = "usage: koto login [REGISTRY]"
 	UsageLogs                           = "usage: koto logs [-f] [-t] [--tail N] NAME"
 	UsageMetrics                        = "usage: koto metrics <host|node|firecracker|prometheus> [NAME|VM] [--json] [--flush]"
 	UsageMetricsHost                    = "usage: koto metrics host [--json] [-o json]"
@@ -677,10 +666,9 @@ to clear it.
 	UsageNetworkRouteC3Fc               = "usage: koto network route <ls|add|rm> [CIDR] [via GATEWAY] [dev DEVICE]"
 	UsageNetworkRouteCa10               = "usage: koto network route <ls|add|rm>"
 	UsageNetworkUpdate                  = "usage: koto network update NAME [--subnet CIDR]"
-	UsageOs                             = "usage: koto os <pull|ls>"
+	UsageOs                             = "usage: koto os <import|ls>"
+	UsageOsImport                       = "usage: koto os import ARCHIVE.tar [NAME[:TAG]]\n"
 	UsageOsLs                           = "usage: koto os ls\n"
-	UsageOsPull                         = "usage: koto os pull IMAGE (e.g. alpine:3.20)\n"
-	UsageOsPull6488                     = "usage: koto os pull IMAGE"
 	UsagePortLs                         = "usage: koto port [ls] [VM]"
 	UsagePortForward                    = "usage: koto port-forward VM HOST:GUEST"
 	UsagePortInspect                    = "usage: koto port inspect ID (HOST or HOST/PROTO)"
@@ -695,17 +683,6 @@ to clear it.
 	UsageProfileInspect                 = "usage: koto profile inspect NAME..."
 	UsageProfileLs                      = "usage: koto profile ls\n"
 	UsageProfileUse                     = "usage: koto profile use NAME"
-	UsagePull                           = "usage: koto pull [REGISTRY/]REPO[:TAG]"
-	UsagePullD412                       = "usage: koto pull [--force] [REGISTRY/]REPO[:TAG]\n\nFetches OCI layers, verifies SHA256 digests, installs /koto-init, and packs microVM rootfs. Already-current images skip after a manifest check; --force re-pulls.\n"
-	UsagePush                           = "usage: koto push REGISTRY/REPO:TAG"
-	UsagePush774A                       = "usage: koto push [--oci] REGISTRY/REPO:TAG\n\nPushes a local Koto microVM image via OCI Distribution v2 HTTP API.\nDefault koto-native (image.json + rootfs); --oci standard OCI image.\n"
-	UsageRegistry                       = "usage: koto registry %s NAME"
-	UsageRegistry3905                   = "usage: koto registry <ls|add|inspect|login|logout|rm|search>"
-	UsageRegistryAdd                    = "usage: koto registry add NAME URL"
-	UsageRegistryInspect                = "usage: koto registry inspect NAME"
-	UsageRegistryLogin                  = "usage: koto registry login NAME [--username USER]"
-	UsageRegistryLoginB197              = "usage: koto registry login NAME"
-	UsageRegistrySearch                 = "usage: koto registry search TERM"
 	UsageRename                         = "usage: koto rename OLD NEW"
 	UsageRestart                        = "usage: koto restart NAME..."
 	UsageRm                             = "usage: koto rm [-f] NAME..."

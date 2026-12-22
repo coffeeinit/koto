@@ -128,8 +128,9 @@ func saveRootfsBundle(tag, bundle, fsFormat string, labels, stripPaths []string,
 	return nil
 }
 
-// builderBaseImage is the default toolchain rootfs per provider, pulled
-// with koto's own OCI pull (koto pull <ref>) — no external builder.
+// builderBaseImage is the default toolchain rootfs per provider. It
+// must already be in the local store: koto has no registry, so the
+// user imports it once (docker save + koto import).
 func builderBaseImage(provider string) string {
 	switch provider {
 	case "js", "react":
@@ -142,21 +143,9 @@ func builderBaseImage(provider string) string {
 	return ""
 }
 
-// pullBuilderBaseImage pulls a missing packer builder base with koto's
-// own OCI pull, streaming the usual pull progress (NDJSON when the
-// build runs with --json). A var so tests can stub the registry.
-var pullBuilderBaseImage = func(base string, rep *progressReporter) error {
-	args := []string{base}
-	if rep != nil && rep.json {
-		args = []string{"--json", base}
-	}
-	return PullCmd(args)
-}
-
 // resolveBuilderRootfs returns a writable builder rootfs dir: explicit
 // KOTO_BUILDER_ROOTFS, else extracted provider base image from store.
-// A missing base image is auto-pulled (node/php/python) with progress;
-// the build only fails if that pull fails.
+// A missing base image fails with local-import instructions.
 func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, error) {
 	if dir := os.Getenv("KOTO_BUILDER_ROOTFS"); dir != "" {
 		if !util.FileExists(filepath.Join(dir, "bin")) && !util.FileExists(filepath.Join(dir, "usr")) {
@@ -174,25 +163,7 @@ func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, 
 	}
 	img, err := ResolveImage(base)
 	if err != nil {
-		// Zero-config means zero manual pulls: fetch the builder base
-		// ourselves, same as `koto pull <base>`, with progress.
-		if rep == nil {
-			rep = humanReporter("build")
-		}
-		rep.stage("builder-base", "progress", "packer builder base "+base+" not in local store; pulling it now (one-time, cached for next builds)...")
-		if perr := pullBuilderBaseImage(base, rep); perr != nil {
-			return "", errs.Fail(errs.ExitBuild, "packer builder base %s auto-pull failed: %v (check network/registry, or pre-pull with `koto pull %s`, or set KOTO_BUILDER_ROOTFS to a toolchain rootfs); install/build steps run inside a builder rootfs/microVM, never on the host", base, perr, base)
-		}
-		img, err = ResolveImage(base)
-		if err != nil {
-			if pullRef, rerr := ResolvePullRef(base); rerr == nil {
-				img, err = LoadImage(pullRef)
-			}
-		}
-		if err != nil {
-			return "", errs.Fail(errs.ExitBuild, "packer builder base %s pulled but not found in local store: %v", base, err)
-		}
-		rep.stage("builder-base", "completed", "packer builder base "+base+" ready")
+		return "", errs.Fail(errs.ExitBuild, "packer builder base %s not in local store (koto has no registry); import it once: docker pull %s && docker save %s -o base.tar && koto import base.tar — or set KOTO_BUILDER_ROOTFS to a toolchain rootfs", base, base, base)
 	}
 	dst := filepath.Join(tmp, "builder-rootfs")
 	if err := extractRootfsToDir(img, dst); err != nil {

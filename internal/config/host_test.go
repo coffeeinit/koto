@@ -12,25 +12,20 @@ func TestHostConfigAndLookups(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "koto")
 	t.Setenv("KOTO_HOME", home)
 	t.Setenv("KOTO_KERNEL", "")
-	t.Setenv("KOTO_REGISTRY", "")
 	if err := state.EnsureHome(); err != nil {
 		t.Fatalf("EnsureHome: %v", err)
 	}
 
-	cfg := HostConfig{Kernel: "/opt/vmlinux-6.1", Registry: "127.0.0.1:5000", Profile: "small"}
+	cfg := HostConfig{Kernel: "/opt/vmlinux-6.1", Profile: "small"}
 	if err := SaveHostConfig(cfg); err != nil {
 		t.Fatalf("SaveHostConfig: %v", err)
 	}
 	if got := KernelPath(); got != "/opt/vmlinux-6.1" {
 		t.Fatalf("KernelPath = %q", got)
 	}
-	if got := DefaultRegistry(); got != "127.0.0.1:5000" {
-		t.Fatalf("DefaultRegistry = %q", got)
-	}
 
 	t.Setenv("KOTO_KERNEL", "/env/vmlinux")
-	t.Setenv("KOTO_REGISTRY", "ghcr.io")
-	if KernelPath() != "/env/vmlinux" || DefaultRegistry() != "ghcr.io" {
+	if KernelPath() != "/env/vmlinux" {
 		t.Fatalf("env overrides failed")
 	}
 }
@@ -70,7 +65,7 @@ func TestLoadHostConfigECorrupt(t *testing.T) {
 	if _, err := LoadHostConfigE(); err != nil {
 		t.Fatalf("missing config must not error: %v", err)
 	}
-	if err := SaveHostConfig(HostConfig{Registry: "ghcr.io"}); err != nil {
+	if err := SaveHostConfig(HostConfig{Profile: "small"}); err != nil {
 		t.Fatal(err)
 	}
 	// Corrupt it: must surface, not silently drop every field.

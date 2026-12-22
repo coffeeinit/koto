@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — registry removed, cmd/koto restructure
+
+- **No registry.** Removed push/pull/login/logout/search, registry
+  ls|add|inspect|login|logout|rm|search, manifest inspect|create,
+  image pull/push, compose pull, os pull (now `os import ARCHIVE`).
+  Removed commands error plainly pointing to local import. Users
+  build their own image: `koto build -f firecracker-build.yml`, or
+  `docker build` + `docker save` + `koto import`, or OCI layout
+  `koto convert oci-dir:/oci-archive:/docker-archive:`. Base images
+  local store / local archive only. Commands 385 -> 371.
+- Entry point moved to `cmd/koto/main.go`: build with
+  `go build -o koto ./cmd/koto`.
+- Full shop example restored at `examples/full/` on top of the
+  organised tree (bd0eee3); branch order feat/agent-join-run ->
+  main -> scale-security already ancestral, no merge needed.
+
 ## v1.0.0-beta.2 — proposed, not tagged (deny-default + scale)
 
 ### CLI-complete: two files, full FC schema, mutable firewall allowlist

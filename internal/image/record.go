@@ -133,7 +133,7 @@ func ResolveImagesByID(s string) (imgs []*Image, ok bool, err error) {
 }
 
 // ResolveImage accepts name or name:tag (default tag latest), checking local images first
-// and falling back to images pulled under the configured default registry.
+// and falling back to docker.io-normalized local records.
 // It also accepts an image ID (short/full digest, as printed by
 // `koto images -q`), like Docker.
 func ResolveImage(s string) (*Image, error) {
@@ -155,15 +155,14 @@ func ResolveImage(s string) (*Image, error) {
 		return img, nil
 	}
 	if ref.Registry == "" {
-		if pullRef, perr := ResolvePullRef(s); perr == nil && pullRef != ref {
+		if pullRef, perr := ResolveLocalRef(s); perr == nil && pullRef != ref {
 			if img, lerr := LoadImage(pullRef); lerr == nil {
 				return img, nil
 			}
 		}
 		// Fall back to any local image with same repo:tag (e.g.
-		// pulled as docker.io/alpine while a default registry is
-		// configured): local lookup must never depend on registry
-		// config. Prefer docker.io, then local, then first match.
+		// imported as docker.io/alpine): local lookup only.
+		// Prefer docker.io, then local, then first match.
 		var fallback *Image
 		for _, img := range ListImages() {
 			if img.Name == ref.Repo && img.Tag == ref.Tag {

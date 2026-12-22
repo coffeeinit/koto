@@ -10,7 +10,7 @@ PREFIX     ?= /usr/local/bin
 # Host CLI + single-binary fallback /koto-init (CGO_ENABLED=0 for fully static binary).
 koto:
 	@mkdir -p bin
-	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BIN) .
+	CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/koto
 
 # Standalone minimal guest PID 1 init binary (kept slim for rootfs images).
 koto-init:
@@ -25,7 +25,7 @@ build-all:
 	@mkdir -p dist
 	@for arch in amd64 arm64; do \
 		echo "building linux/$$arch..."; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o dist/koto-linux-$$arch .; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "$(LDFLAGS)" -o dist/koto-linux-$$arch ./cmd/koto; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-s -w" -o dist/koto-init-linux-$$arch ./guest; \
 	done
 	cd dist && sha256sum koto-* > SHA256SUMS
@@ -44,7 +44,7 @@ test:
 
 # V1 command-loop drift guard: doc vs registry vs dispatch/help.
 commands-check:
-	go test -run TestV1CommandInventory -count=1 .
+	go test -run TestV1CommandInventory -count=1 ./cmd/koto/
 
 test-race:
 	go test -race -v ./...

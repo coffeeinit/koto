@@ -208,11 +208,17 @@ func TestShippedSplitExamplesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("firecracker.yml: %v", err)
 	}
-	if y.DefaultRun.Image != "my-sandbox:latest" {
-		t.Fatalf("run image %q", y.DefaultRun.Image)
+	// Root pair is the full shop example (same as examples/full).
+	if len(y.Services) == 0 {
+		t.Fatalf("root firecracker.yml: no services")
 	}
 	bf := siblingBuildFile(run)
-	if bf == "" || !buildFileDefinesImage(bf, y.DefaultRun.Image) {
-		t.Fatalf("sibling firecracker-build.yml must define %s (bf=%q)", y.DefaultRun.Image, bf)
+	if bf == "" {
+		t.Fatalf("sibling firecracker-build.yml missing")
+	}
+	for _, svc := range y.Services {
+		if svc.Image != "" && !buildFileDefinesImage(bf, svc.Image) {
+			t.Fatalf("service image %s not defined in sibling build file", svc.Image)
+		}
 	}
 }

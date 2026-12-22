@@ -44,7 +44,7 @@ func Group(rest []string, c vm.Cmds) error {
 	}
 	verb := rest[0]
 	switch verb {
-	case "up", "down", "ps", "logs", "config", "build", "pull", "restart", "stop", "start", "exec", "rm", "top":
+	case "up", "down", "ps", "logs", "config", "build", "restart", "stop", "start", "exec", "rm", "top":
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
@@ -115,7 +115,7 @@ func Group(rest []string, c vm.Cmds) error {
 			}
 		}
 	}
-	needsFile := verb == "up" || verb == "config" || verb == "build" || verb == "pull"
+	needsFile := verb == "up" || verb == "config" || verb == "build"
 	if file == "" && (needsFile || project == "") {
 		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml, koto-compose.yml or firecracker.yml; koto.yml legacy alias); use -f FILE")
 	}
@@ -209,25 +209,12 @@ func Group(rest []string, c vm.Cmds) error {
 			objs = append(objs, s)
 		}
 		return cli.InspectObjects(objs, "")
-	case "build", "pull":
+	case "build":
 		for _, s := range services() {
-			if verb == "build" {
-				if s.BuildContext == "" {
-					continue
-				}
-				if _, err := buildService(s, file, project, lf.JSON || lf.Output == "json" || lf.Format == "json"); err != nil {
-					return err
-				}
+			if s.BuildContext == "" {
 				continue
 			}
-			if s.Image == "" {
-				continue
-			}
-			pullArgs := []string{s.Image}
-			if lf.JSON || lf.Output == "json" || lf.Format == "json" {
-				pullArgs = []string{"--json", s.Image}
-			}
-			if err := image.PullCmd(pullArgs); err != nil {
+			if _, err := buildService(s, file, project, lf.JSON || lf.Output == "json" || lf.Format == "json"); err != nil {
 				return err
 			}
 		}

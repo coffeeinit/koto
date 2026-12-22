@@ -17,7 +17,7 @@ check() { # name expected_exit -- args...
 }
 check version 0 -- version
 check help 0 -- --help
-for g in vm image network volume snapshot jailer agent system registry kernel port compose; do
+for g in vm image network volume snapshot jailer agent system kernel port compose; do
   check "help-$g" 0 -- help "$g"
 done
 "$KOTO" doctor >/tmp/koto-smoke.out 2>&1; d=$?; if [ "$d" -eq 0 ] || [ "$d" -eq 4 ]; then echo "ok   doctor (exit $d)"; else echo "FAIL doctor exit $d"; fail=1; fi

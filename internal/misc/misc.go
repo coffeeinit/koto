@@ -1,4 +1,4 @@
-// Package misc holds the small top-level commands: init, completion, login, logout,
+// Package misc holds the small top-level commands: init, completion,
 // and the commands that are specified but not built yet.
 package misc
 
@@ -7,10 +7,8 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"os"
 
-	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
-	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
@@ -177,7 +175,7 @@ func CompletionCmd(rest []string) error {
 	} else if len(rest) > 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
-	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi push pull registry kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
+	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
 	case "bash":
 		fmt.Printf(`# koto v1.0.0-beta bash completion
@@ -197,7 +195,6 @@ _koto_completions() {
     security) COMPREPLY=( $(compgen -W "check profile" -- "${cur}") ) ;;
     cpu-template) COMPREPLY=( $(compgen -W "list show init validate helper" -- "${cur}") ) ;;
     snapshot) COMPREPLY=( $(compgen -W "create ls inspect restore export import prune rm" -- "${cur}") ) ;;
-    registry) COMPREPLY=( $(compgen -W "ls add inspect login logout rm search" -- "${cur}") ) ;;
     kernel) COMPREPLY=( $(compgen -W "ls install inspect verify use remove" -- "${cur}") ) ;;
     build) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --strip --label --no-cache" -- "${cur}") ) ;;
     convert) COMPREPLY=( $(compgen -W "-f --file -t --tag --fs --format --size --comp --source-format --kernel --strip --label" -- "${cur}") ) ;;
@@ -222,56 +219,11 @@ compdef _koto koto
 `, cmds)
 	case "fish":
 		fmt.Printf("# koto v1.0.0-beta fish completion\ncomplete -c koto -f\n")
-		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "pull", "push", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "registry", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
+		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
 			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
 		}
 	default:
 		return errs.Fail(errs.ExitUsage, cli.UsageCompletion)
 	}
-	return nil
-}
-
-// LoginCmd implements koto login [REGISTRY]. With no name it uses the configured registry.
-func LoginCmd(rest []string) error {
-	registry := ""
-	switch len(rest) {
-	case 0:
-		registry = config.LoadHostConfig().Registry
-	case 1:
-		registry = rest[0]
-	default:
-		return errs.Fail(errs.ExitUsage, cli.UsageLogin)
-	}
-	if registry == "" {
-		return errs.Fail(errs.ExitUsage, "configure a registry with koto registry add, or run koto login REGISTRY")
-	}
-	return image.RegistryGroup([]string{"login", registry})
-}
-
-// LogoutCmd implements koto logout [REGISTRY]. With no name it clears every saved token.
-func LogoutCmd(rest []string) error {
-	if len(rest) > 1 || (len(rest) == 1 && len(rest[0]) > 0 && rest[0][0] == '-') {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["logout"])
-	}
-	tokens := state.LoadTokens()
-	if len(rest) == 0 {
-		if len(tokens) == 0 {
-			util.Outf("no registry tokens")
-			return nil
-		}
-		for registry := range tokens {
-			delete(tokens, registry)
-		}
-		if err := state.SaveTokens(tokens); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		util.Outf("logged out")
-		return nil
-	}
-	delete(tokens, rest[0])
-	if err := state.SaveTokens(tokens); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	util.Outf("%s", rest[0])
 	return nil
 }

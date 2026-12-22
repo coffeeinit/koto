@@ -45,10 +45,8 @@ func ImageGroup(rest []string, deps Deps) error {
 		return TagCmd(args)
 	case "rm":
 		return RmiCmd(args, deps)
-	case "pull":
-		return PullCmd(args)
-	case "push":
-		return PushCmd(args)
+	case "pull", "push":
+		return RegistryRemoved("image " + verb)
 	case "history":
 		return historyCmd(args)
 	case "diff":
@@ -167,11 +165,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		if err != nil {
 			return err
 		}
-		if img.SourceDigest == "" {
-			return errs.Fail(errs.ExitUsage, "image %s was built locally (no registry source); rebuild with: koto build -f firecracker.yml -t %s .", args[0], img.Ref())
-		}
-		util.Outf("rebuilding %s from %s (force re-pull, layers deduped)", img.Ref(), img.Ref().Registry)
-		return PullCmd([]string{"--force", img.Ref().String()})
+		return errs.Fail(errs.ExitUsage, "image %s is local only (no registry); rebuild with: koto build -f firecracker-build.yml -t %s . or re-import: koto import <archive.tar>", args[0], img.Ref())
 	case "cache":
 		if len(args) >= 1 && args[0] == "clear" {
 			if len(args) == 2 {
@@ -197,7 +191,7 @@ func ImageGroup(rest []string, deps Deps) error {
 					}
 				}
 			}
-			util.Outf("cleared %d cached blob/packer files (%s); images untouched, next pull/build re-downloads layers", files, util.HumanSize(freed))
+			util.Outf("cleared %d cached blob/packer files (%s); images untouched, images untouched", files, util.HumanSize(freed))
 			return nil
 		}
 		return errs.Fail(errs.ExitUsage, cli.UsageImageCacheClear)

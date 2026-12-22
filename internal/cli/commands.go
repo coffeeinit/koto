@@ -9,7 +9,7 @@ type V1Command struct {
 	Status string
 }
 
-// V1Commands is the full v1 inventory (385 commands).
+// V1Commands is the full v1 inventory (371 commands; registry commands removed — local import only).
 var V1Commands = []V1Command{
 	{"agent install", "blocked-no-kvm"},
 	{"agent logs", "implemented+tested"},
@@ -32,7 +32,6 @@ var V1Commands = []V1Command{
 	{"compose exec", "blocked-no-kvm"},
 	{"compose logs", "implemented+tested"},
 	{"compose ps", "implemented+tested"},
-	{"compose pull", "implemented+tested"},
 	{"compose restart", "blocked-no-kvm"},
 	{"compose rm", "implemented+tested"},
 	{"compose start", "blocked-no-kvm"},
@@ -84,8 +83,6 @@ var V1Commands = []V1Command{
 	{"image mount", "implemented-untested"},
 	{"image promote", "implemented-untested"},
 	{"image prune", "implemented-untested"},
-	{"image pull", "implemented+tested"},
-	{"image push", "implemented+tested"},
 	{"image rebuild", "implemented-untested"},
 	{"image ref", "implemented-untested"},
 	{"image rm", "implemented+tested"},
@@ -116,8 +113,6 @@ var V1Commands = []V1Command{
 	{"kernel rm", "implemented+tested"},
 	{"kill", "blocked-no-kvm"},
 	{"load", "implemented+tested"},
-	{"login", "implemented+tested"},
-	{"logout", "implemented+tested"},
 	{"logs", "implemented+tested"},
 	{"metrics firecracker", "implemented+tested"},
 	{"metrics host", "implemented+tested"},
@@ -177,15 +172,6 @@ var V1Commands = []V1Command{
 	{"preset ls", "implemented+tested"},
 	{"preset rm", "implemented+tested"},
 	{"ps", "implemented+tested"},
-	{"pull", "implemented+tested"},
-	{"push", "implemented+tested"},
-	{"registry add", "implemented+tested"},
-	{"registry inspect", "implemented+tested"},
-	{"registry login", "implemented+tested"},
-	{"registry logout", "implemented+tested"},
-	{"registry ls", "implemented+tested"},
-	{"registry rm", "implemented+tested"},
-	{"registry search", "implemented+tested"},
 	{"rename", "implemented+tested"},
 	{"rm", "implemented+tested"},
 	{"rmi", "implemented+tested"},

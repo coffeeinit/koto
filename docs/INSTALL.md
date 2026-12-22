@@ -16,7 +16,7 @@ how it is actually built, installed and run, from the code in this repo
   `mkfs.ext4` (e2fsprogs), `mksquashfs`/`unsquashfs` (squashfs-tools).
 - Root/sudo for TAP/bridge/NAT/firewall and jailer operations
   (koto re-runs itself under sudo where needed, preserving
-  `KOTO_HOME,KOTO_KERNEL,KOTO_TOKEN,KOTO_REGISTRY`).
+  `KOTO_HOME,KOTO_KERNEL`).
 - To build from source: Go as declared in `go.mod` (currently 1.25).
 
 Run `koto doctor` after installing; it exits 4 and lists what is missing.
@@ -115,9 +115,9 @@ koto stop py-test && koto rm py-test
 | Guest | `/koto-init` as PID 1 inside the microVM rootfs |
 
 Environment: `KOTO_HOME` (state root), `KOTO_KERNEL` (default vmlinux,
-wins over config/installed default), `KOTO_REGISTRY` (default registry
-host), `KOTO_TOKEN` (registry token), `KOTO_INSECURE_REGISTRY=1`
-(plain-HTTP registries; localhost registries are allowed without it).
+wins over config/installed default). koto has no registry: images are
+built (`koto build -f firecracker-build.yml`) or imported locally
+(`docker save` + `koto import`, `koto convert oci-dir:`/`oci-archive:`).
 
 ## How it runs (no daemon)
 
@@ -143,9 +143,9 @@ ports are published unless you pass `-p HOST:GUEST`**.
 
 | Docker | koto | Notes |
 |---|---|---|
-| `docker pull/run/ps/exec/logs/cp/stats/top/inspect` | `koto pull/run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml` or pulls via pure-Go OCI v2 client |
+| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml`. No `koto pull` — koto has no registry; import a local archive instead (`docker save` + `koto import`) |
 | `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
-| `docker images/tag/rmi/save/load/push` | `koto images/tag/rmi/save/load/push` | OCI Distribution v2, no daemon |
+| `docker images/tag/rmi/save/load` | `koto images/tag/rmi/save/load/import` | Local store/archives only, no registry, no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |
 | `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `firecracker.yml` (`koto: 1` multi-service) |
 | `docker start/stop/kill/pause/rm/rename/wait/update` | same names in koto | stop = graceful signal, kill = stop Firecracker process, rm never deletes persistent volumes by default |
@@ -154,7 +154,7 @@ ports are published unless you pass `-p HOST:GUEST`**.
 | `docker system prune/df`, `docker info/version` | `koto system prune/df`, `koto info/version/doctor` | `doctor` is koto-specific host checking |
 
 Canonical grammar is `koto <noun> <verb>` (`koto vm ls`,
-`koto image pull`); Docker-style shortcuts (`koto ps`, `koto pull`)
+`koto image import`); Docker-style shortcuts (`koto ps`)
 are aliases to the canonical commands, never a second implementation.
 
 ### Missing vs Docker / v1 spec

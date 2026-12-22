@@ -22,6 +22,9 @@ It manages:
 
 Kubernetes-style resources and multi-node scheduling are reserved for v2.
 
+Command inventory: **371 commands** (registry commands removed —
+koto has no registry; images are built/imported locally).
+
 ---
 
 # 1. CLI design rules
@@ -58,9 +61,6 @@ koto upgrade
 koto version
 koto doctor
 koto help
-
-koto login
-koto logout
 
 koto completion bash
 koto completion zsh
@@ -131,27 +131,18 @@ koto image prune
 koto image mount <image>
 koto image unmount <image>
 
-koto image pull <image>
-koto image push <image>
 koto image convert <image>
-
-koto registry ls
-koto registry add <name> <url>
-koto registry inspect <name>
-koto registry login <name>
-koto registry logout <name>
-koto registry rm <name>
-koto registry search <term>
 ```
 
 ### Image responsibilities
 
 Koto must manage:
 
-- OCI image references.
-- Registry authentication.
-- Manifest inspection.
-- Layer downloads.
+- Local OCI layouts/archives (`oci-dir:`, `oci-archive:`,
+  `docker-archive:`) and Docker-save tarballs — koto has no
+  registry; push/pull/login/logout/search/registry/manifest
+  commands are removed and error pointing to local import.
+- Manifest inspection (local layouts).
 - Layer extraction.
 - Image configuration.
 - Root filesystem generation.
@@ -900,7 +891,6 @@ koto compose ps       -> koto get vm
 koto compose logs     -> koto logs
 koto compose config   -> koto diff -f
 koto compose build    -> koto build -f
-koto compose pull     -> koto image pull
 koto compose restart  -> koto vm restart
 koto compose stop     -> koto vm stop
 koto compose start    -> koto vm start
@@ -932,8 +922,6 @@ koto create    -> koto vm create
 koto ps        -> koto vm ls
 
 koto images    -> koto image ls
-koto pull      -> koto image pull
-koto push      -> koto image push
 koto tag       -> koto image tag
 koto save      -> koto image save
 koto load      -> koto image load
@@ -1277,9 +1265,8 @@ Mark uncertain operations `[verify]` until the exact binary and schema pass test
 
 ## P2 — Images
 
-- OCI registry client.
+- Local OCI layout/archive import (no registry).
 - Image manifest parsing.
-- Layer download.
 - Layer extraction.
 - Root filesystem conversion.
 - Image metadata.
@@ -1464,7 +1451,7 @@ Koto v1 is a single-host microVM runtime with a Docker-style CLI.
 Its primary workflow is:
 
 ```text
-koto pull <image>
+koto build -f firecracker-build.yml -t <image> .
 
 koto run <image>
 
@@ -1579,8 +1566,6 @@ internal/
         recovery.go
 
     image/
-        registry.go
-        manifest.go
         layers.go
         convert.go
         store.go

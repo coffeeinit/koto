@@ -34,8 +34,8 @@ func TestGroupHelpPrintsUsage(t *testing.T) {
 	for _, g := range []string{
 		"vm", "image", "network", "volume", "kernel", "metrics", "build",
 		"firecracker", "system", "jailer", "os", "security", "snapshot",
-		"checkpoint", "registry", "compose", "agent", "port",
-		"cpu-template", "manifest", "node", "preset", "profile", "console",
+		"checkpoint", "compose", "agent", "port",
+		"cpu-template", "node", "preset", "profile", "console",
 		"supervisor", "status",
 	} {
 		for _, argv := range [][]string{{g, "help"}, {g, "--help"}, {g, "-h"}} {

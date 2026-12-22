@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # koto-test-all.sh v2 — strict full-system test for your Linux/KVM host.
 # Usage:  ./scripts/koto-test-all.sh [path-to-koto-binary]
-# Env:    KOTO_TEST_PULL=1 (default) pull alpine + nginx
-#         KOTO_TEST_BUILDER_PULL=1 (default) pull node/php/python packer bases
+# Env:    KOTO_TEST_IMPORT=1 (default) docker save + koto import alpine + nginx (no registry)
+#         KOTO_TEST_BUILDER_IMPORT=1 (default) import node/php/python packer bases
 #         KOTO_TEST_KEEP=1 keep test VMs/images; KOTO_TEST_TIMEOUT=180 per test
 #         KOTO_TEST_GITHUB=1 (default) build github.com/coffeeinit/tensemi
 #         KOTO_TEST_DB=1 (default) PostgreSQL/MariaDB/SQLite persistence matrix
@@ -110,11 +110,12 @@ run bad-command fail "$KOTO" no-such-command-xyz
 run bad-flag fail "$KOTO" build --no-such-flag
 run builder-removed fail "$KOTO" build --builder railpack "$WORK"
 
-section "Images: pull / list / inspect / df"
-if [ "${KOTO_TEST_PULL:-1}" = "1" ]; then
-  run pull-alpine ok --timeout 300 "$KOTO" pull alpine:3.20
-  run pull-nginx ok --timeout 300 "$KOTO" pull nginx:alpine
-else skip pull "KOTO_TEST_PULL=0"; fi
+section "Images: local import / list / inspect / df"
+import_image() { docker pull "$1" && docker save "$1" -o "$WORK/import.tar" && "$KOTO" import "$WORK/import.tar"; }
+if [ "${KOTO_TEST_IMPORT:-1}" = "1" ]; then
+  run import-alpine ok --timeout 300 import_image alpine:3.20
+  run import-nginx ok --timeout 300 import_image nginx:alpine
+else skip import "KOTO_TEST_IMPORT=0"; fi
 run images ok "$KOTO" images
 run images-json ok "$KOTO" images --json
 run system-df ok "$KOTO" system df
@@ -132,12 +133,12 @@ EOF
 echo '<?php echo "php ok";' >"$WORK/php/public/index.php"
 echo '' >"$WORK/py/requirements.txt"
 echo 'print("py ok")' >"$WORK/py/main.py"
-if [ "${KOTO_TEST_BUILDER_PULL:-1}" = "1" ]; then
-  run pull-node-base ok --timeout 600 "$KOTO" pull node:22-alpine
-  run pull-php-base ok --timeout 600 "$KOTO" pull php:8.3-cli-alpine
-  run pull-python-base ok --timeout 600 "$KOTO" pull python:3.12-alpine
+if [ "${KOTO_TEST_BUILDER_IMPORT:-1}" = "1" ]; then
+  run import-node-base ok --timeout 600 import_image node:22-alpine
+  run import-php-base ok --timeout 600 import_image php:8.3-cli-alpine
+  run import-python-base ok --timeout 600 import_image python:3.12-alpine
   PACKER_EXPECT=ok
-else PACKER_EXPECT=fail; log "packer bases not pulled: packer builds expected to fail actionably"; fi
+else PACKER_EXPECT=fail; log "packer bases not imported: packer builds expected to fail actionably"; fi
 run packer-js $PACKER_EXPECT --timeout 600 "$KOTO" build --builder packer -t "koto-test-js-$SUFFIX:latest" "$WORK/js"
 run packer-php $PACKER_EXPECT --timeout 600 "$KOTO" build --builder packer -t "koto-test-php-$SUFFIX:latest" "$WORK/php"
 run packer-python $PACKER_EXPECT --timeout 600 "$KOTO" build --builder packer -t "koto-test-py-$SUFFIX:latest" "$WORK/py"
@@ -413,12 +414,11 @@ done
 section "CLI coverage: every command actually running (safe subset)"
 # Unsafe/interactive/credential commands are SKIPped with reason, never
 # faked: uninstall (removes binary), supervisor (internal), attach/
-# console (interactive serial), login/logout/push (registry creds),
+# console (interactive serial),
 # system/image prune (deletes user data), profile use (changes default).
 skip cli-uninstall "destructive: removes installed binary"
 skip cli-supervisor "internal supervisor process entrypoint"
 skip cli-attach-console "interactive serial console"
-skip cli-login-logout-push "needs registry credentials (push covered when registry runs)"
 skip cli-prune "destructive: would delete user images/VMs"
 COV="koto-test-cov-$SUFFIX"; COV2="koto-test-cov2-$SUFFIX"
 run cli-completion ok sh -c "'$KOTO' completion bash | head -5"
@@ -447,9 +447,6 @@ run cli-preset-inspect ok "$KOTO" preset inspect "koto-test-preset-$SUFFIX"
 run cli-profile-create ok "$KOTO" profile create "koto-test-profile-$SUFFIX" --cpus 1 --memory 256
 run cli-profile-ls ok "$KOTO" profile ls
 run cli-profile-inspect ok "$KOTO" profile inspect "koto-test-profile-$SUFFIX"
-run cli-registry-add ok "$KOTO" registry add "koto-test-reg-$SUFFIX" localhost:5999
-run cli-registry-inspect ok "$KOTO" registry inspect "koto-test-reg-$SUFFIX"
-run cli-registry-rm ok "$KOTO" registry rm "koto-test-reg-$SUFFIX"
 run cli-get-image ok "$KOTO" get image
 run cli-get-volume ok "$KOTO" get volume
 run cli-get-network ok "$KOTO" get network
@@ -550,13 +547,6 @@ else
   skip swagger-live "no /dev/kvm (mock api.sock test still covers 45/45)"
 fi
 
-section "Registry (optional)"
-run registry-ls ok "$KOTO" registry ls
-if curl -fsS -m 3 http://localhost:5000/v2/ >/dev/null 2>&1; then
-  run registry-search ok "$KOTO" registry search alpine
-else
-  skip registry-search "koto-registry not running on localhost:5000"
-fi
 
 section "SUMMARY"
 printf '%s\n' "${RESULTS[@]}" | tee -a "$REPORT"

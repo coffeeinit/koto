@@ -242,8 +242,12 @@ func TestRootFirecrackerYMLParses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if y.DefaultRun.NetworkingMode != "allow-all" {
-		t.Fatalf("root networking mode = %q, want allow-all (migrated egress: nat)", y.DefaultRun.NetworkingMode)
+	// Root pair is the full shop example: deny by default.
+	if y.DefaultRun.NetworkingMode != "deny" {
+		t.Fatalf("root networking mode = %q, want deny", y.DefaultRun.NetworkingMode)
+	}
+	if len(y.Services) == 0 {
+		t.Fatalf("root firecracker.yml: no services")
 	}
 }
 
