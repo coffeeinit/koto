@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/coffeeinit/koto/internal/cli"
@@ -53,4 +54,17 @@ func TestAllCommandsHelp(t *testing.T) {
 		}
 	}
 	_ = os.Stdout
+}
+
+// Every leaf command in the v1 registry answers --help with exit 0
+// (console/completion/snapshot-editor once treated it as a VM name,
+// a shell name, or checked for a companion binary first).
+func TestEveryRegistryCommandHelp(t *testing.T) {
+	t.Setenv("KOTO_HOME", filepath.Join(t.TempDir(), "koto"))
+	for _, c := range cli.V1Commands {
+		argv := append(strings.Fields(c.Name), "--help")
+		if err := dispatch(argv); err != nil {
+			t.Errorf("dispatch %v: %v", argv, err)
+		}
+	}
 }

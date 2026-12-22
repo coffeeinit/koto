@@ -53,7 +53,8 @@ func dispatch(argv []string) error {
 	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
 		"volume", "image", "compose", "jailer", "system", "build",
 		"kernel", "agent", "port", "cpu-template", "node",
-		"preset", "profile", "security", "os":
+		"preset", "profile", "security", "os", "console", "completion",
+		"snapshot-editor", "host", "get":
 		for _, a := range rest {
 			if a == "--" {
 				break

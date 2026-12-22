@@ -28,15 +28,15 @@ you already know (`build`, `import`, `run`, `ps`, `exec`, `logs`,
 **Firecracker `v1.19.0` microVMs**. The one thing koto adds:
 **networking mode allowlist** in `firecracker-build.yml`, baked into the image,
 immutable at runtime, enforced by host networking. Nothing else is
-invented — see [docs/REFERENCES.md](docs/REFERENCES.md) for how
+invented — see docs/REFERENCES.md for how
 firecracker-containerd, Ignite, Flintlock, Kata and the Go SDK call
 Firecracker, and what koto copies vs avoids. Scheduler/central is
 future/optional, not core CLI.
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0-beta` (beta.2 proposed) — single-host beta, KVM verification pending, not GA — [release freeze](docs/RELEASE-v1-beta.md), [security](docs/SECURITY.md), [scale](docs/SCALE.md), [commands](docs/COMMANDS.md), [firecracker.yml run schema](docs/FIRECRACKER-YML.md), [firecracker-build.yml build schema](docs/FIRECRACKER-BUILD-YML.md) |
-| **Firecracker** | `v1.19.0` stable; full Swagger coverage: [28 paths / 45 operations](docs/FIRECRACKER-API-COVERAGE.md), each with a CLI command |
+| **CLI version** | `v1.0.0-beta` (beta.2 proposed) — single-host beta, KVM verification pending, not GA — release freeze, security, scale, [commands](docs/COMMANDS.md), firecracker.yml run schema, firecracker-build.yml build schema |
+| **Firecracker** | `v1.19.0` stable; full Swagger coverage: 28 paths / 45 operations, each with a CLI command |
 | **Footprint** | Slim static Go binaries, zero external dependencies: `koto` ~10 MB on the host + `/koto-init` ~2.5 MB as guest PID 1 |
 | **Control plane** | No daemon. The CLI talks straight to each VM's Firecracker `api.sock` (Unix socket, never exposed remotely) and the guest agent over `vsock.sock` |
 | **Recipes** | YAML only (`firecracker-build.yml` build + `firecracker.yml` run; `koto.yml` deprecated legacy alias), never a `Dockerfile` — or zero-config packer for JS/PHP/Python |
@@ -58,7 +58,7 @@ Firecracker API calls — see the Firecracker API column in
 
 - **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) and the Firecracker jailer on by default for new VMs (when a usable `jailer` binary is present; warned fallback when it is not, `--no-jailer` opts out).
 - **Familiar UX.** If you can use Docker, you can use `koto run`, `koto exec`, `koto logs`, `koto compose -f compose.yml up`.
-- **Secure by default — networking is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open outbound needs explicit `networking: {mode: allow-all}`, your decision and responsibility. See [docs/SECURITY.md](docs/SECURITY.md), per-agent images in `examples/ai-agents/`, scale math in [docs/SCALE.md](docs/SCALE.md). Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
+- **Secure by default — networking is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open outbound needs explicit `networking: {mode: allow-all}`, your decision and responsibility. See docs/SECURITY.md, per-agent images in `examples/ai-agents/`, scale math in docs/SCALE.md. Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
 - **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `firecracker-build.yml` or koto's own packer.
 - **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON import/build progress). Any central/UI layer is future/optional and drives this CLI; it is not core.
 
@@ -127,7 +127,7 @@ koto rm -f web
 
 ## Build: firecracker-build.yml, packer, GitHub
 
-Three build sources, detected in this order. **No Railpack, no BuildKit, no Dockerfile builds** — `--builder railpack|buildkit|dockerfile` is an error, by design. Details: [docs/BUILD.md](docs/BUILD.md), [docs/PACKER.md](docs/PACKER.md).
+Three build sources, detected in this order. **No Railpack, no BuildKit, no Dockerfile builds** — `--builder railpack|buildkit|dockerfile` is an error, by design. Details: docs/BUILD.md, [docs/PACKER.md](docs/PACKER.md).
 
 **1. `firecracker-build.yml`** — native, deterministic image recipe (run config is the separate `firecracker.yml`; CLI flags win):
 
@@ -198,7 +198,7 @@ flowchart LR
     FC --- INIT
 ```
 
-**`api.sock`** at `/var/lib/koto/vms/<name>/api.sock` carries the Firecracker API — config (`/machine-config`, `/cpu-config`, `/boot-source`), devices (`/drives`, `/pmem`, `/network-interfaces`, `/device-passthrough`, `/enclave`, `/hotplug/memory`), runtime (`/balloon`, `/mmds`, `/vsock`), actions and `/snapshot/*`. Every endpoint in the official Firecracker 1.19.0 Swagger (28 paths, 45 operations) has a typed client method, a CLI command, and a mock-`api.sock` test: [docs/FIRECRACKER-API-COVERAGE.md](docs/FIRECRACKER-API-COVERAGE.md).
+**`api.sock`** at `/var/lib/koto/vms/<name>/api.sock` carries the Firecracker API — config (`/machine-config`, `/cpu-config`, `/boot-source`), devices (`/drives`, `/pmem`, `/network-interfaces`, `/device-passthrough`, `/enclave`, `/hotplug/memory`), runtime (`/balloon`, `/mmds`, `/vsock`), actions and `/snapshot/*`. Every endpoint in the official Firecracker 1.19.0 Swagger (28 paths, 45 operations) has a typed client method, a CLI command, and a mock-`api.sock` test: docs/FIRECRACKER-API-COVERAGE.md.
 
 **`vsock.sock`** is the channel to `/koto-init`, the guest PID 1. It powers `koto exec` (incl. `-i`/`-t`), `cp`, `stats`, `top` and `health`, mounts the writable overlay/tmpfs paths, and keeps the VM alive for exec/snapshot even after the workload exits (unless `--rm`).
 
@@ -249,7 +249,7 @@ koto volume create --size 2G --format ext4 myvol
 koto run -d --name db -v myvol:/data postgres:alpine
 ```
 
-Volumes survive VM removal unless explicitly deleted. For databases use the recommended squashfs image + ext4 volume at the data directory — see [docs/DATABASES.md](docs/DATABASES.md) (PostgreSQL/MariaDB/SQLite, all four inside/outside × ext4/squashfs modes). Formats: `ext4` (writable, check/resize/backup/snapshot), `squashfs` (read-only bundles), `raw`. Ephemeral guest-RAM mounts via `--tmpfs /cache:size=64M,mode=0755` or `tmpfs:` in `firecracker.yml`.
+Volumes survive VM removal unless explicitly deleted. For databases use the recommended squashfs image + ext4 volume at the data directory — see docs/DATABASES.md (PostgreSQL/MariaDB/SQLite, all four inside/outside × ext4/squashfs modes). Formats: `ext4` (writable, check/resize/backup/snapshot), `squashfs` (read-only bundles), `raw`. Ephemeral guest-RAM mounts via `--tmpfs /cache:size=64M,mode=0755` or `tmpfs:` in `firecracker.yml`.
 
 ## CLI reference
 
@@ -269,7 +269,7 @@ Use `koto help <command>` for flags. Help text lives in one central file and is 
 
 - `--json` / `-o json` / `--format json` on list/inspect/doctor/node/stats/metrics with numeric types (bytes, counts) — no string scraping.
 - Import/build stream NDJSON progress with `--json`; `KOTO_JSON_ERRORS=1` gives structured errors; exit codes are stable (below).
-- Panel-to-command mapping for the web UI: [docs/CENTRAL-API.md](docs/CENTRAL-API.md), [docs/UI-READINESS.md](docs/UI-READINESS.md).
+- Panel-to-command mapping for the web UI: [docs/CENTRAL-API.md](docs/CENTRAL-API.md), docs/UI-READINESS.md.
 
 **Roadmap:** v1 is single-host CLI (beta now). Next is the **koto-central** web UI (Docker-Desktop-like dashboard; its backend runs on the host and talks to the CLI/`api.sock`, the UI owns auth — the Firecracker API itself is never exposed). **v1.1** adds node/cluster registration, only after v1 is stable in real use. No cluster features are faked in v1: `koto node detail` reports `standalone`.
 
