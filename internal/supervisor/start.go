@@ -783,6 +783,8 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				continue
 			}
 			v.State = "exited"
+			v.ExitReason = "boot failed: " + bootErr.Error()
+			v.FinishedAt = util.NowStamp()
 			_ = vm.Save(v)
 			return bootErr
 		}
@@ -790,6 +792,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		v.StartedAt = util.NowStamp()
 		v.FinishedAt = ""
 		v.ExitCode = nil
+		v.ExitReason = ""
 		_ = vm.Save(v)
 		state.EmitEvent("vm", name, "start", "")
 		var tailDone chan struct{}
@@ -846,6 +849,11 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			continue
 		}
 		v.State = "exited"
+		if stopRequested {
+			v.ExitReason = "stopped"
+		} else {
+			v.ExitReason = fmt.Sprintf("guest exited code %d (koto logs %s)", code, name)
+		}
 		_ = vm.Save(v)
 		state.EmitEvent("vm", name, "exit", fmt.Sprintf("code=%d", code))
 		if v.AutoRemove {

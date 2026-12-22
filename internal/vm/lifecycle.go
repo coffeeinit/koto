@@ -14,6 +14,17 @@ import (
 	"github.com/coffeeinit/koto/internal/volume"
 )
 
+// psState shows exited reason inline so ps explains vanished VMs.
+func psState(v *KotoVM) string {
+	if v.State == "exited" && v.ExitReason != "" {
+		return "exited (" + v.ExitReason + ")"
+	}
+	if v.State == "exited" && v.ExitCode != nil {
+		return fmt.Sprintf("exited (code %d; koto logs %s)", *v.ExitCode, v.Name)
+	}
+	return v.State
+}
+
 // PSCmd implements koto ps.
 func PSCmd(rest []string) error {
 	var all bool
@@ -35,11 +46,11 @@ func PSCmd(rest []string) error {
 		if selector != "" && !matchSelector(v.Labels, selector) {
 			continue
 		}
-		if !all && v.State != "running" && v.State != "paused" && v.State != "hibernated" {
+		if !all && v.State != "running" && v.State != "paused" && v.State != "hibernated" && v.State != "exited" {
 			continue
 		}
 		rows = append(rows, map[string]any{
-			"Name": v.Name, "Image": v.Image, "State": v.State,
+			"Name": v.Name, "Image": v.Image, "State": psState(v), "ExitReason": v.ExitReason, "ExitCode": v.ExitCode,
 			"CPUs": v.CPUs, "Memory": fmt.Sprintf("%dMiB", v.MemoryMiB),
 			"Ports": v.PortsString(), "IP": v.IP, "Labels": v.Labels,
 			"CreatedAt": v.CreatedAt, "networking": v.NetworkingViewOf(),

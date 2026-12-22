@@ -328,214 +328,222 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return err
 	}
 	proj := projectPrefix(y, file)
-	for _, s := range ordered {
-		// replicas: N expands to proj-svc-001..NNN, each inheriting
-		// the service (and image) policy; re-apply is idempotent and
-		// scale-down removes only the numbered delta.
-		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
-			if existing, err := vm.Load(vmName); err == nil {
-				if existing.State == "running" || existing.State == "paused" {
-					util.Outf("vm/%s  running", vmName)
-					continue
-				}
-				if err := c.StartVM(existing, false); err != nil {
-					return err
-				}
-				util.Outf("vm/%s  started", vmName)
-				continue
+	applyOne := func(s image.YMLService, vmName string) error {
+		if existing, err := vm.Load(vmName); err == nil {
+			if existing.State == "running" || existing.State == "paused" {
+				util.Outf("vm/%s  running", vmName)
+				return nil
 			}
-			if s.Image == "" {
-				return errs.Fail(errs.ExitUsage, "service %s needs an image", s.Name)
-			}
-			rargs := []string{"-f", file, "--name", vmName, "--label", "com.koto.project=" + proj, "--label", "com.koto.service=" + s.Name}
-			if s.Replicas > 1 {
-				if idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName); ok {
-					rargs = append(rargs, "--label", "koto.replica.group="+serviceVMName(proj, s.Name),
-						"--label", "koto.replica.index="+strconv.Itoa(idx))
-				}
-			}
-			if s.Profile != "" {
-				rargs = append(rargs, "--profile", s.Profile)
-			}
-			if s.TTL != "" {
-				rargs = append(rargs, "--ttl", s.TTL)
-			}
-			if s.Hostname != "" && s.Replicas <= 1 {
-				rargs = append(rargs, "--hostname", s.Hostname)
-			}
-			if s.CPUs > 0 {
-				rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
-			}
-			if s.Memory != "" {
-				rargs = append(rargs, "--memory", s.Memory)
-			}
-			if s.SMT {
-				rargs = append(rargs, "--smt")
-			}
-			if s.CPUTemplate != "" {
-				rargs = append(rargs, "--cpu-template", s.CPUTemplate)
-			}
-			if s.CPUConfig != "" {
-				rargs = append(rargs, "--cpu-config", s.CPUConfig)
-			}
-			if s.HugePages != "" {
-				rargs = append(rargs, "--huge-pages", s.HugePages)
-			}
-			if s.TrackDirtyPages {
-				rargs = append(rargs, "--track-dirty-pages")
-			}
-			if s.PCIeHotplugPorts > 0 {
-				rargs = append(rargs, "--pcie-hotplug-ports", strconv.Itoa(s.PCIeHotplugPorts))
-			}
-			if s.User != "" {
-				rargs = append(rargs, "--user", s.User)
-			}
-			if s.WorkingDir != "" {
-				rargs = append(rargs, "--workdir", s.WorkingDir)
-			}
-			if len(s.Entrypoint) > 0 {
-				rargs = append(rargs, "--entrypoint", strings.Join(s.Entrypoint, " "))
-			}
-			if s.StopSignal != "" {
-				rargs = append(rargs, "--stop-signal", s.StopSignal)
-			}
-			if s.StopTimeout > 0 {
-				rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
-			}
-			// Boot args, balloon, memory hotplug, entropy, MMDS,
-			// enclave, drives, pmem, passthrough and the whole
-			// firecracker: block are hydrated onto the record by
-			// vm.ApplyYMLService below — the same helper run -f
-			// uses, so apply and run cannot drift.
-			if s.Jailer != nil && !s.Jailer.Enabled {
-				// Explicit opt-out: without this, the new-VM jailer default
-				// would override jailer: false.
-				rargs = append(rargs, "--no-jailer")
-			}
-			if s.Jailer != nil && s.Jailer.Enabled {
-				rargs = append(rargs, "--jailer")
-				if s.Jailer.UID > 0 {
-					rargs = append(rargs, "--jailer-uid", strconv.Itoa(s.Jailer.UID))
-				}
-				if s.Jailer.GID > 0 {
-					rargs = append(rargs, "--jailer-gid", strconv.Itoa(s.Jailer.GID))
-				}
-				if s.Jailer.CgroupMem != "" {
-					rargs = append(rargs, "--cgroup-mem", s.Jailer.CgroupMem)
-				}
-			}
-			if s.Seccomp != "" {
-				rargs = append(rargs, "--seccomp", s.Seccomp)
-			}
-			if s.NetworkingMode != "" {
-				rargs = append(rargs, "--networking", s.NetworkingMode)
-				for _, ea := range s.EgressAllow {
-					rargs = append(rargs, "--allow-out", ea)
-				}
-				for _, ia := range s.InboundAllow {
-					rargs = append(rargs, "--allow-in", ia)
-				}
-			} else if s.Egress != "" {
-				// Legacy egress: spelling; was parsed but dropped.
-				rargs = append(rargs, "--egress", s.Egress)
-				for _, ea := range s.EgressAllow {
-					rargs = append(rargs, "--allow-out", ea)
-				}
-				for _, ia := range s.InboundAllow {
-					rargs = append(rargs, "--allow-in", ia)
-				}
-			}
-			for _, ed := range s.EgressDeny {
-				rargs = append(rargs, "--egress-deny", ed)
-			}
-			if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
-				rargs = append(rargs, "--allow-localhost")
-			}
-			for _, d := range s.DNS {
-				rargs = append(rargs, "--dns", d)
-			}
-			if s.Restart != "" {
-				rargs = append(rargs, "--restart", s.Restart)
-			}
-			if s.AutoRemove {
-				rargs = append(rargs, "--rm")
-			}
-			if len(s.Networks) > 0 {
-				rargs = append(rargs, "--network", s.Networks[0])
-				for _, extra := range s.Networks[1:] {
-					rargs = append(rargs, "--extra-network", extra)
-				}
-			}
-			if s.IP != "" {
-				rargs = append(rargs, "--ip", s.IP)
-			}
-			for _, p := range s.Ports {
-				rargs = append(rargs, "-p", p)
-			}
-			for _, vol := range s.Volumes {
-				rargs = append(rargs, "-v", vol)
-			}
-			for _, tmp := range s.Tmpfs {
-				rargs = append(rargs, "--tmpfs", tmp)
-			}
-			mergedEnv := map[string]string{}
-			// env_file: was parsed but never read in apply.
-			// Precedence: env_file < top env: < service env:.
-			fileEnv, err := readEnvFiles(baseDir, s.EnvFile)
-			if err != nil {
-				return err
-			}
-			for k, val := range fileEnv {
-				mergedEnv[k] = val
-			}
-			for k, val := range y.Env {
-				mergedEnv[k] = val
-			}
-			envKeys := make([]string, 0, len(mergedEnv)+len(s.Env))
-			for k, val := range s.Env {
-				mergedEnv[k] = val
-			}
-			for k := range mergedEnv {
-				envKeys = append(envKeys, k)
-			}
-			sort.Strings(envKeys)
-			for _, k := range envKeys {
-				rargs = append(rargs, "-e", k+"="+mergedEnv[k])
-			}
-			for _, lk := range sortedKeys(s.Labels) {
-				rargs = append(rargs, "--label", lk+"="+s.Labels[lk])
-			}
-			rargs = append(rargs, s.Image)
-			rargs = append(rargs, s.Command...)
-			if err := vm.RunCmd(rargs, false, c); err != nil {
-				return err
-			}
-			vrec, err := vm.Load(vmName)
-			if err != nil {
-				return err
-			}
-			if s.Kernel != "" {
-				if kr, err := kernel.Load(s.Kernel); err == nil {
-					vrec.Kernel = kr.Path
-				} else {
-					vrec.Kernel = s.Kernel
-				}
-			}
-			if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true}); err != nil {
-				return err
-			}
-			if err := vm.Save(vrec); err != nil {
-				return errs.Fail(errs.ExitFailed, "%v", err)
-			}
-			vm.SyncJailerSpec(vrec.Name, vrec.Jailer)
-			if err := c.StartVM(vrec, false); err != nil {
+			if err := c.StartVM(existing, false); err != nil {
 				return err
 			}
 			util.Outf("vm/%s  started", vmName)
+			return nil
 		}
-		if err := scaleDownReplicas(proj, s, c); err != nil {
+		if s.Image == "" {
+			return errs.Fail(errs.ExitUsage, "service %s needs an image", s.Name)
+		}
+		rargs := []string{"-f", file, "--name", vmName, "--label", "com.koto.project=" + proj, "--label", "com.koto.service=" + s.Name}
+		if s.Replicas > 1 {
+			if idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName); ok {
+				rargs = append(rargs, "--label", "koto.replica.group="+serviceVMName(proj, s.Name),
+					"--label", "koto.replica.index="+strconv.Itoa(idx))
+			}
+		}
+		if s.Profile != "" {
+			rargs = append(rargs, "--profile", s.Profile)
+		}
+		if s.TTL != "" {
+			rargs = append(rargs, "--ttl", s.TTL)
+		}
+		if s.Hostname != "" && s.Replicas <= 1 {
+			rargs = append(rargs, "--hostname", s.Hostname)
+		}
+		if s.CPUs > 0 {
+			rargs = append(rargs, "--cpus", strconv.Itoa(s.CPUs))
+		}
+		if s.Memory != "" {
+			rargs = append(rargs, "--memory", s.Memory)
+		}
+		if s.SMT {
+			rargs = append(rargs, "--smt")
+		}
+		if s.CPUTemplate != "" {
+			rargs = append(rargs, "--cpu-template", s.CPUTemplate)
+		}
+		if s.CPUConfig != "" {
+			rargs = append(rargs, "--cpu-config", s.CPUConfig)
+		}
+		if s.HugePages != "" {
+			rargs = append(rargs, "--huge-pages", s.HugePages)
+		}
+		if s.TrackDirtyPages {
+			rargs = append(rargs, "--track-dirty-pages")
+		}
+		if s.PCIeHotplugPorts > 0 {
+			rargs = append(rargs, "--pcie-hotplug-ports", strconv.Itoa(s.PCIeHotplugPorts))
+		}
+		if s.User != "" {
+			rargs = append(rargs, "--user", s.User)
+		}
+		if s.WorkingDir != "" {
+			rargs = append(rargs, "--workdir", s.WorkingDir)
+		}
+		if len(s.Entrypoint) > 0 {
+			rargs = append(rargs, "--entrypoint", strings.Join(s.Entrypoint, " "))
+		}
+		if s.StopSignal != "" {
+			rargs = append(rargs, "--stop-signal", s.StopSignal)
+		}
+		if s.StopTimeout > 0 {
+			rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
+		}
+		// Boot args, balloon, memory hotplug, entropy, MMDS,
+		// enclave, drives, pmem, passthrough and the whole
+		// firecracker: block are hydrated onto the record by
+		// vm.ApplyYMLService below — the same helper run -f
+		// uses, so apply and run cannot drift.
+		if s.Jailer != nil && !s.Jailer.Enabled {
+			// Explicit opt-out: without this, the new-VM jailer default
+			// would override jailer: false.
+			rargs = append(rargs, "--no-jailer")
+		}
+		if s.Jailer != nil && s.Jailer.Enabled {
+			rargs = append(rargs, "--jailer")
+			if s.Jailer.UID > 0 {
+				rargs = append(rargs, "--jailer-uid", strconv.Itoa(s.Jailer.UID))
+			}
+			if s.Jailer.GID > 0 {
+				rargs = append(rargs, "--jailer-gid", strconv.Itoa(s.Jailer.GID))
+			}
+			if s.Jailer.CgroupMem != "" {
+				rargs = append(rargs, "--cgroup-mem", s.Jailer.CgroupMem)
+			}
+		}
+		if s.Seccomp != "" {
+			rargs = append(rargs, "--seccomp", s.Seccomp)
+		}
+		if s.NetworkingMode != "" {
+			rargs = append(rargs, "--networking", s.NetworkingMode)
+			for _, ea := range s.EgressAllow {
+				rargs = append(rargs, "--allow-out", ea)
+			}
+			for _, ia := range s.InboundAllow {
+				rargs = append(rargs, "--allow-in", ia)
+			}
+		} else if s.Egress != "" {
+			// Legacy egress: spelling; was parsed but dropped.
+			rargs = append(rargs, "--egress", s.Egress)
+			for _, ea := range s.EgressAllow {
+				rargs = append(rargs, "--allow-out", ea)
+			}
+			for _, ia := range s.InboundAllow {
+				rargs = append(rargs, "--allow-in", ia)
+			}
+		}
+		for _, ed := range s.EgressDeny {
+			rargs = append(rargs, "--egress-deny", ed)
+		}
+		if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
+			rargs = append(rargs, "--allow-localhost")
+		}
+		for _, d := range s.DNS {
+			rargs = append(rargs, "--dns", d)
+		}
+		if s.Restart != "" {
+			rargs = append(rargs, "--restart", s.Restart)
+		}
+		if s.AutoRemove {
+			rargs = append(rargs, "--rm")
+		}
+		if len(s.Networks) > 0 {
+			rargs = append(rargs, "--network", s.Networks[0])
+			for _, extra := range s.Networks[1:] {
+				rargs = append(rargs, "--extra-network", extra)
+			}
+		}
+		if s.IP != "" {
+			rargs = append(rargs, "--ip", s.IP)
+		}
+		for _, p := range s.Ports {
+			rargs = append(rargs, "-p", p)
+		}
+		for _, vol := range s.Volumes {
+			rargs = append(rargs, "-v", vol)
+		}
+		for _, tmp := range s.Tmpfs {
+			rargs = append(rargs, "--tmpfs", tmp)
+		}
+		mergedEnv := map[string]string{}
+		// env_file: was parsed but never read in apply.
+		// Precedence: env_file < top env: < service env:.
+		fileEnv, err := readEnvFiles(baseDir, s.EnvFile)
+		if err != nil {
 			return err
 		}
+		for k, val := range fileEnv {
+			mergedEnv[k] = val
+		}
+		for k, val := range y.Env {
+			mergedEnv[k] = val
+		}
+		envKeys := make([]string, 0, len(mergedEnv)+len(s.Env))
+		for k, val := range s.Env {
+			mergedEnv[k] = val
+		}
+		for k := range mergedEnv {
+			envKeys = append(envKeys, k)
+		}
+		sort.Strings(envKeys)
+		for _, k := range envKeys {
+			rargs = append(rargs, "-e", k+"="+mergedEnv[k])
+		}
+		for _, lk := range sortedKeys(s.Labels) {
+			rargs = append(rargs, "--label", lk+"="+s.Labels[lk])
+		}
+		rargs = append(rargs, s.Image)
+		rargs = append(rargs, s.Command...)
+		if err := vm.RunCmd(rargs, false, c); err != nil {
+			return err
+		}
+		vrec, err := vm.Load(vmName)
+		if err != nil {
+			return err
+		}
+		if s.Kernel != "" {
+			if kr, err := kernel.Load(s.Kernel); err == nil {
+				vrec.Kernel = kr.Path
+			} else {
+				vrec.Kernel = s.Kernel
+			}
+		}
+		if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true}); err != nil {
+			return err
+		}
+		if err := vm.Save(vrec); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		vm.SyncJailerSpec(vrec.Name, vrec.Jailer)
+		if err := c.StartVM(vrec, false); err != nil {
+			return err
+		}
+		util.Outf("vm/%s  started", vmName)
+		return nil
+	}
+	var failures []string
+	for _, s := range ordered {
+		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
+			if err := applyOne(s, vmName); err != nil {
+				util.Outf("vm/%s  FAILED: %v (continuing other services; koto logs %s)", vmName, err, vmName)
+				failures = append(failures, vmName+": "+err.Error())
+			}
+		}
+		if err := scaleDownReplicas(proj, s, c); err != nil {
+			failures = append(failures, s.Name+" scale-down: "+err.Error())
+		}
+	}
+	if len(failures) > 0 {
+		return errs.Fail(errs.ExitFailed, "apply: %d service(s) failed: %s", len(failures), strings.Join(failures, "; "))
 	}
 	return nil
 }

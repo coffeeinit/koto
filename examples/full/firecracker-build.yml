@@ -22,7 +22,10 @@ images:
     keep: [/usr/share/zoneinfo/UTC]
     labels: {team: data}
     networking:
-      firewall: {mode: deny}
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp"]
+        allow_in: []
   app:
     from: node:20-alpine
     format: squashfs
@@ -48,7 +51,7 @@ images:
     networking:
       firewall:
         mode: allowlist
-        allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp"]
+        allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
         allow_in: ["10.10.0.0/24:8080/tcp"]
   web-static:
     from: nginx:alpine

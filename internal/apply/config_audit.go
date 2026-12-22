@@ -121,7 +121,23 @@ func ensureSplitImages(y *image.KotoYML, manifest string) error {
 		return nil
 	}
 	for _, ref := range wantedImages(y) {
-		if _, err := image.ResolveImage(ref); err == nil {
+		if img, err := image.ResolveImage(ref); err == nil {
+			// Baked firewall vs run-file networking mismatch:
+			// auto-rebuild from sibling build file instead of
+			// failing apply mid-way (Jana live log).
+			mismatch := false
+			for _, s := range y.Services {
+				if imageRefMatches(ref, s.Image) && firewallMismatch(s, img) {
+					mismatch = true
+				}
+			}
+			if !mismatch || !buildFileDefinesImage(bf, ref) {
+				continue
+			}
+			util.Outf("image/%s  rebuilding from %s (baked firewall differs from run networking)", ref, filepath.Base(bf))
+			if err := image.Build([]string{"-f", bf, "-t", ref, baseDir}); err != nil {
+				return err
+			}
 			continue
 		}
 		// Defined in the manifest itself: images: step builds it.
@@ -241,4 +257,53 @@ func downloadKernel(k image.YMLKernel) (string, error) {
 		return "", errs.Fail(errs.ExitHost, "kernel %s: download %s: %v", k.Name, k.URL, err)
 	}
 	return tmp.Name(), nil
+}
+
+// sameStringSet compares allow lists order-insensitively.
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := map[string]int{}
+	for _, v := range a {
+		seen[v]++
+	}
+	for _, v := range b {
+		seen[v]--
+		if seen[v] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// firewallMismatch reports whether a service's run-file networking
+// differs from the image's baked policy (mode or allow lists).
+// Empty service networking inherits baked, never mismatches.
+func firewallMismatch(s image.YMLService, img *image.Image) bool {
+	if s.NetworkingMode == "" && len(s.EgressAllow) == 0 && len(s.InboundAllow) == 0 {
+		return false
+	}
+	pol := img.Config.Policy
+	if pol == nil {
+		return true
+	}
+	if s.NetworkingMode != "" && s.NetworkingMode != pol.Mode() {
+		return true
+	}
+	if len(s.EgressAllow) > 0 && !sameStringSet(s.EgressAllow, pol.AllowOut) {
+		return true
+	}
+	// Run file allow_out: [] with allowlist mode means deny-out;
+	// baked non-empty allow_out then mismatches.
+	if s.NetworkingMode == "allowlist" && len(s.EgressAllow) == 0 && len(pol.AllowOut) > 0 {
+		return true
+	}
+	if len(s.InboundAllow) > 0 && !sameStringSet(s.InboundAllow, pol.AllowIn) {
+		return true
+	}
+	if s.NetworkingMode == "allowlist" && len(s.InboundAllow) == 0 && len(pol.AllowIn) > 0 {
+		return true
+	}
+	return false
 }

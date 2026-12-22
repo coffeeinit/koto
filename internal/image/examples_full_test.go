@@ -66,3 +66,50 @@ func TestPreflightMissingBasesWillPull(t *testing.T) {
 		t.Fatalf("missing archive err = %v", err)
 	}
 }
+
+// Build-file baked firewall must equal run-file service firewall
+// for every service image, else apply fails baked-networking check
+// (Jana live log: api allow_out had queue, build app did not).
+func TestExamplesBuildRunFirewallEquality(t *testing.T) {
+	for _, dir := range []string{"../..", "../../examples/full"} {
+		build, err := LoadKotoYML(dir + "/firecracker-build.yml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := LoadKotoYML(dir + "/firecracker.yml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName := map[string]YMLImage{}
+		for _, img := range build.Images {
+			byName[img.Name] = img
+		}
+		same := func(a, b []string) bool {
+			if len(a) != len(b) {
+				return false
+			}
+			m := map[string]int{}
+			for _, v := range a {
+				m[v]++
+			}
+			for _, v := range b {
+				m[v]--
+				if m[v] < 0 {
+					return false
+				}
+			}
+			return true
+		}
+		for _, s := range run.Services {
+			img, ok := byName[s.Image]
+			if !ok {
+				continue // shared image (app for migrate) checked via api
+			}
+			if img.NetworkingMode != s.NetworkingMode || !same(img.AllowOut, s.EgressAllow) || !same(img.AllowIn, s.InboundAllow) {
+				t.Errorf("%s service %s image %s: build firewall %s out=%v in=%v != run %s out=%v in=%v",
+					dir, s.Name, s.Image, img.NetworkingMode, img.AllowOut, img.AllowIn,
+					s.NetworkingMode, s.EgressAllow, s.InboundAllow)
+			}
+		}
+	}
+}

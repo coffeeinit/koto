@@ -237,6 +237,7 @@ type KotoVM struct {
 	PID                   int                       `json:"PID,omitempty"`   // supervisor pid
 	FCPID                 int                       `json:"FCPID,omitempty"` // firecracker pid
 	ExitCode              *int                      `json:"ExitCode,omitempty"`
+	ExitReason            string                    `json:"ExitReason,omitempty"` // why exited (boot error / guest exit code / stopped)
 	StopRequested         bool                      `json:"StopRequested,omitempty"`
 	CreatedAt             string                    `json:"CreatedAt"`
 	StartedAt             string                    `json:"StartedAt,omitempty"`
