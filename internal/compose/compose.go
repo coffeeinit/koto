@@ -202,7 +202,7 @@ func Group(rest []string, c vm.Cmds) error {
 
 	switch verb {
 	case "up":
-		return up(file, project, services(), c)
+		return up(file, project, services(), cf.Volumes, c)
 	case "config":
 		objs := make([]any, 0, len(cf.Services))
 		for _, s := range cf.Services {
@@ -438,7 +438,7 @@ func expandReplicas(project string, services []service) ([]service, error) {
 	return out, nil
 }
 
-func up(file, project string, services []service, c vm.Cmds) error {
+func up(file, project string, services []service, declaredVolumes map[string]bool, c vm.Cmds) error {
 	expanded, err := expandReplicas(project, services)
 	if err != nil {
 		return err
@@ -511,9 +511,13 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			util.Outf("%s  started", vmName)
 			continue
 		}
-		// Named volumes are created on up, as in Docker Compose.
+		// Only top-level declared volumes are created on up.
+		// An undeclared named volume is a plain error.
 		for _, vol := range s.NamedVolumes {
 			if _, err := volume.Load(vol); err != nil {
+				if !declaredVolumes[vol] {
+					return errs.Fail(errs.ExitUsage, "service %s: volume %q is not declared under top-level volumes: and does not exist (koto never auto-creates undeclared volumes); declare it or create it: koto volume create %s", s.Name, vol, vol)
+				}
 				util.Outf("creating volume %s", vol)
 				if err := volume.Group([]string{"create", vol}, volume.Hooks{}); err != nil {
 					return err
@@ -698,9 +702,8 @@ func applyServiceRecord(v *vm.KotoVM, s service) {
 }
 
 func loadServiceNetwork(name string) (*network.Network, error) {
-	if name == "default" {
-		return network.EnsureDefault()
-	}
+	// No auto-created default network: every named network must
+	// already exist (plain error at the call site otherwise).
 	return network.Load(name)
 }
 

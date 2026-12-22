@@ -1,6 +1,6 @@
 # firecracker-build.yml — BUILD only. Updated from old docs/koto.full.yml (shop).
 # Build:  koto build -f firecracker-build.yml .
-# Run:    koto apply -f firecracker.yml   (auto-builds missing images from this file)
+# Run:    koto apply -f firecracker.yml   (missing images: plain error; explicit: koto apply --build -f firecracker.yml)
 # networking.firewall here is the baseline BAKED into each image (immutable
 # in-guest); firecracker.yml carries the host-operator mutable layer.
 # No Dockerfile: YAML recipe only (from/packages/copy/run).

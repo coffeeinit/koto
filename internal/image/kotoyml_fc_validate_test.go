@@ -72,3 +72,37 @@ func TestLoadKotoYMLFCValidationAcceptsValid(t *testing.T) {
 		t.Fatalf("valid firecracker.yml rejected: %v", err)
 	}
 }
+
+// Pmem may point at a declared volume instead of a host path; a
+// size: key is not invented (koto never creates drive files).
+func TestPmemVolumeAndNoSizeInvention(t *testing.T) {
+	svc := func(body string) string {
+		return "koto: 1\nservices:\n  web:\n    image: alpine\n" + body
+	}
+	y, err := loadStrictYML(t, svc("    pmem:\n      - id: pmem0\n        volume: api-pmem\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(y.Services) != 1 || len(y.Services[0].Pmem) != 1 || y.Services[0].Pmem[0].Volume != "api-pmem" {
+		t.Fatalf("pmem volume not parsed: %+v", y.Services)
+	}
+	if _, err := loadStrictYML(t, svc("    drives:\n      - drive_id: d\n        path_on_host: /x.img\n        size: 1G\n")); err == nil {
+		t.Fatal("drive size: must be rejected, not auto-create")
+	}
+	if _, err := loadStrictYML(t, svc("    pmem:\n      - id: pmem0\n        volume: v\n        path_on_host: /x.img\n")); err == nil {
+		t.Fatal("pmem with two sources must fail")
+	}
+}
+
+// Services sharing one image: exact service name wins, so migrate
+// never resolves to api's profile (drives/pmem/ip).
+func TestResolveRunProfileExactServiceWins(t *testing.T) {
+	y := &KotoYML{Services: []YMLService{
+		{Name: "api", Image: "app", IP: "10.20.0.12"},
+		{Name: "migrate", Image: "app"},
+	}}
+	prof, ok := y.ResolveRunProfile("migrate")
+	if !ok || prof.Name != "migrate" || prof.IP != "" {
+		t.Fatalf("migrate profile = %+v ok=%v", prof, ok)
+	}
+}

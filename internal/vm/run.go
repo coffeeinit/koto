@@ -67,6 +67,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Int("cpus", &cpus)
 	fs.Str("memory", &memoryStr)
 	fs.Str("pull", &pullPolicy)
+	var buildImage bool
+	fs.Bool("build", &buildImage)
 	fs.Str("f,file", &ymlFile)
 	fs.Slice("e,env", &envs)
 	fs.Str("env-file", &envFile)
@@ -226,7 +228,16 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var ymlJailerChoice *bool // nil: firecracker.yml says nothing about the jailer
 	var ymlProf *image.YMLService
 	if loadedYML != nil {
-		prof, ok := loadedYML.ResolveRunProfile(imageArg)
+		// Apply passes --label com.koto.service=<svc>: that exact
+		// service wins over image match, so migrate (image app)
+		// never inherits api's drives/pmem/ip.
+		profKey := imageArg
+		for _, l := range labels {
+			if svc, found := strings.CutPrefix(l, "com.koto.service="); found && svc != "" {
+				profKey = svc
+			}
+		}
+		prof, ok := loadedYML.ResolveRunProfile(profKey)
 		if !ok && len(loadedYML.Images) > 0 {
 			for _, yi := range loadedYML.Images {
 				if yi.Name == imageArg {
@@ -448,7 +459,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			return errs.Fail(errs.ExitUsage, "--writable-overlay %q must be a writable ext4 volume (format=%s readOnly=%v)", writableOverlay, vol.EffectiveFormat(), vol.ReadOnly)
 		}
 	}
-	img, err := image.EnsureImageForRun(imageArg, ymlFile, pullPolicy)
+	img, err := image.EnsureImageForRun(imageArg, ymlFile, pullPolicy, buildImage)
 	if err != nil {
 		return err
 	}
@@ -960,6 +971,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	// block + drives/pmem/passthrough/boot) exactly as apply does;
 	// CLI flags captured in cliOpts win.
 	if ymlProf != nil {
+		if resolvedYMLPath != "" {
+			if abs, aerr := filepath.Abs(resolvedYMLPath); aerr == nil {
+				cliOpts.BaseDir = filepath.Dir(abs)
+			}
+		}
 		if err := ApplyYMLService(v, *ymlProf, cliOpts); err != nil {
 			return err
 		}
@@ -1189,6 +1205,14 @@ type YMLHydrateOpts struct {
 	// leaves it false: its jailer decision (incl. fail-closed probe
 	// and --no-jailer) is already made before hydration.
 	CreateJailerIfEnabled bool
+	// ReplaceDevices makes drives/pmem/passthrough exactly the
+	// service's, even when empty (apply: heals a record created
+	// from another service sharing the same image, e.g. migrate
+	// carrying api's api_data drive). Run leaves it false.
+	ReplaceDevices bool
+	// BaseDir resolves relative drive/pmem path_on_host values
+	// against the manifest directory.
+	BaseDir string
 }
 
 // SyncJailerSpec makes the persisted jailer sidecar match v's record
@@ -1237,7 +1261,7 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 	if s.BootArgs != "" && !opts.KeepBootArgs {
 		v.BootArgs = s.BootArgs
 	}
-	if len(s.Drives) > 0 {
+	if len(s.Drives) > 0 || opts.ReplaceDevices {
 		// Replace drive mounts (a prior hydration may have used a
 		// different service); volume/host mounts stay.
 		kept := v.Mounts[:0]
@@ -1250,8 +1274,12 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		for _, d := range s.Drives {
 			// DriveID stays raw: ValidateRecordForBoot rejects a bad
 			// charset instead of silently sanitizing it.
+			drivePath := d.Path
+			if drivePath != "" && !filepath.IsAbs(drivePath) && opts.BaseDir != "" {
+				drivePath = filepath.Join(opts.BaseDir, drivePath)
+			}
 			v.Mounts = append(v.Mounts, VMMount{
-				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
+				DriveID: d.ID, Volume: d.Volume, PathOnHost: drivePath, Dest: d.Mount,
 				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
 				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
 				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
@@ -1260,16 +1288,22 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 			})
 		}
 	}
-	if len(s.Pmem) > 0 {
+	if len(s.Pmem) > 0 || opts.ReplaceDevices {
 		v.Pmem = nil
 		for _, p := range s.Pmem {
+			pmemPath := p.Path
+			if p.Volume != "" {
+				pmemPath = volume.Path(p.Volume)
+			} else if pmemPath != "" && !filepath.IsAbs(pmemPath) && opts.BaseDir != "" {
+				pmemPath = filepath.Join(opts.BaseDir, pmemPath)
+			}
 			v.Pmem = append(v.Pmem, VMPmemConfig{
-				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly,
+				ID: p.ID, PathOnHost: pmemPath, Volume: p.Volume, ReadOnly: p.ReadOnly,
 				RootDevice: p.RootDev, RateLimiter: p.RateLimiter,
 			})
 		}
 	}
-	if len(s.Passthrough) > 0 {
+	if len(s.Passthrough) > 0 || opts.ReplaceDevices {
 		v.Passthrough = nil
 		for _, pt := range s.Passthrough {
 			v.Passthrough = append(v.Passthrough, VMPassthroughConfig{

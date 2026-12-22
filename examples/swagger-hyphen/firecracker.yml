@@ -1,5 +1,7 @@
 # REFERENCE ONLY: spelling example, not runnable as-is. Image, kernel,
-# /srv/*.img, tap-sw0/tap-sw1 and PCI device must exist on your host.
+# tap-sw0/tap-sw1 and PCI device must exist on your host. Drives/pmem
+# point at declared volumes: (koto never creates drive files;
+# path_on_host: is only for a real existing host file).
 # Run VM only: koto run -f firecracker.yml
 # Canonical swagger spelling: the firecracker: block below uses the
 # FullVmConfiguration hyphen keys same-to-same (machine-config,
@@ -9,6 +11,9 @@
 # do not spell one block both ways.
 name: swagger-hyphen
 image: app:latest
+volumes:
+  data: {size: 1G, format: ext4}
+  pmem0: {size: 256M, format: ext4}
 networking:
   firewall:
     mode: deny
@@ -44,7 +49,7 @@ firecracker:
       mtu: 1500
   drives:
     - drive_id: data
-      path_on_host: /srv/data.img
+      volume: data
       is_root_device: false
       is_read_only: true
       io_engine: Sync       # Sync|Async
@@ -52,7 +57,7 @@ firecracker:
       image_format: Raw     # Raw|Vmdk
   pmem:
     - id: pmem0
-      path_on_host: /srv/pmem.img
+      volume: pmem0
       read_only: true
       root_device: false
   device-passthrough:       # warns: host PCI device handed to the guest

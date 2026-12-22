@@ -73,8 +73,9 @@ Run koto help <command> for details.
 var UsageByCmd = map[string]string{
 	"run": `usage: koto run [-d] [flags] IMAGE [COMMAND...]
 
-Checks if IMAGE exists locally; if missing, automatically builds it from firecracker-build.yml
-(if declared), else pulls it from its public registry, then boots a Firecracker
+IMAGE must exist locally; koto never auto-pulls or auto-builds. A missing
+image is a plain error unless --pull missing|always or --build is passed.
+Then boots a Firecracker
 v1.19.0 microVM. When -f firecracker.yml (or cwd firecracker.yml) is referenced, unset VM/
 network/security parameters are inherited from firecracker.yml; CLI flags always override.
 
@@ -83,7 +84,8 @@ network/security parameters are inherited from firecracker.yml; CLI flags always
   --hostname HOST             Guest hostname
   -f, --file PATH             Optional firecracker.yml recipe/config path
                               (koto.yml legacy alias, deprecated)
-  --pull missing|always|never Image policy: pull from public registry when missing (default), always, or never
+  --pull missing|always|never Image policy: pull from public registry only when explicitly set (default never)
+  --build                     Build missing IMAGE from the recipe in the -f file (explicit only)
   --label K=V                 Labels (repeatable)
   --cpus N                    vCPU count (default 1, or the current profile)
   --memory MiB                Memory (default 256, or the current profile)
@@ -521,7 +523,7 @@ const (
 	UsageAgent                       = "usage: koto agent %s VM"
 	UsageAgent4622                   = "usage: koto agent <install|status|restart|logs> VM"
 	UsageAgentNode                   = "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM (guest agent)\n\n  join    --central <url> --token <join-token> [--name N] [--region R] [--label k=v]...\n  run     outbound loop to Central; no inbound port\n  status  show node agent config (no token value)\n  leave   remove node agent config\n"
-	UsageApply                       = "usage: koto apply [-f FILE] [--dry-run]"
+	UsageApply                       = "usage: koto apply [-f FILE] [--dry-run] [--build]"
 	UsageAttach                      = "usage: koto attach NAME"
 	UsageBuildCache                  = "usage: koto build cache <ls|prune>"
 	UsageCheckpoint                  = "usage: koto checkpoint %s VM|ID"

@@ -1,5 +1,5 @@
 # firecracker.yml — RUN only. Updated from old docs/koto.full.yml (shop).
-# Build first (or apply auto-builds): koto build -f firecracker-build.yml .
+# Build first: koto build -f firecracker-build.yml .  (or explicit: koto apply --build -f firecracker.yml)
 # Apply: koto apply -f firecracker.yml [--dry-run]
 # firecracker: block = official Swagger FullVmConfiguration hyphen keys
 # same-to-same. networking.firewall = sole koto invention (allowlist);
@@ -41,6 +41,8 @@ volumes:
   redis-data: {size: 1G, format: ext4}
   models: {format: squashfs, seed: ./seed/models, read_only: true}
   session-cache: {size: 64M, format: raw}
+  api-data: {size: 1G, format: ext4}
+  api-pmem: {size: 256M, format: ext4}
 services:
   web:
     image: web-static
@@ -143,6 +145,32 @@ services:
           mtu: 1500
           rx_rate_limiter: {bandwidth: {size: 6250000, one_time_burst: 12500000, refill_time: 1000}}
           tx_rate_limiter: {bandwidth: {size: 6250000, one_time_burst: 0, refill_time: 1000}}
+      # Drives/pmem point at declared volumes: — never a fake
+      # host path. Koto is a Firecracker CLI; it does not create
+      # drive files. path_on_host: is accepted only for a real
+      # existing host file.
+      drives:
+        - drive_id: api_data
+          volume: api-data
+          mount: /var/lib/api
+          is_root_device: false
+          is_read_only: false
+          io_engine: Async
+          cache_type: Writeback
+          num_queues: 2
+          blk_size: 512
+          image_format: Raw
+          rate_limiter:
+            bandwidth: {size: 104857600, one_time_burst: 209715200, refill_time: 1000}
+            ops: {size: 5000, one_time_burst: 10000, refill_time: 1000}
+      pmem:
+        - id: pmem0
+          volume: api-pmem
+          root_device: false
+          read_only: false
+          rate_limiter:
+            bandwidth: {size: 52428800, one_time_burst: 0, refill_time: 1000}
+            ops: {size: 2000, one_time_burst: 0, refill_time: 1000}
       jailer:
         enabled: true
         new_pid_ns: true

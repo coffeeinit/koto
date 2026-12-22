@@ -55,6 +55,7 @@ type TmpfsMount struct {
 type VMPmemConfig struct {
 	ID          string          `json:"ID"`
 	PathOnHost  string          `json:"PathOnHost"`
+	Volume      string          `json:"Volume,omitempty"` // koto volume backing PathOnHost
 	RootDevice  bool            `json:"RootDevice,omitempty"`
 	ReadOnly    bool            `json:"ReadOnly,omitempty"`
 	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`

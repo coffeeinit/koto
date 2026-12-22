@@ -87,12 +87,15 @@ func buildFileDefinesImage(buildFile, ref string) bool {
 	return false
 }
 
-// ensureSplitImages builds any wanted image that is missing locally
-// from the sibling firecracker-build.yml (split example) or from a
-// service build: context. Images defined in the manifest itself are
-// handled by the images: step; unknown refs fall through to the
-// normal pull path in run.
-func ensureSplitImages(y *image.KotoYML, manifest string) error {
+// ensureSplitImages checks wanted images against the sibling
+// firecracker-build.yml (split example). Koto never auto-builds or
+// auto-rebuilds: a missing image, or a baked-firewall mismatch with
+// run networking, is a plain error naming the build command, unless
+// the user explicitly passed apply --build. A service build:
+// context is declared in the run YAML itself, so apply builds it
+// when missing (apply creates what the YAML declares). Images
+// defined in the manifest itself are handled by the images: step.
+func ensureSplitImages(y *image.KotoYML, manifest string, allowBuild bool) error {
 	baseDir := filepath.Dir(manifest)
 	// Service build: <context> — build from that context's
 	// firecracker-build.yml when the image is missing.
@@ -118,23 +121,28 @@ func ensureSplitImages(y *image.KotoYML, manifest string) error {
 	}
 	bf := siblingBuildFile(manifest)
 	if bf == "" {
+		// Unknown missing images fail per-service in run (plain
+		// error, other services continue), not whole-apply abort.
 		return nil
 	}
 	for _, ref := range wantedImages(y) {
 		if img, err := image.ResolveImage(ref); err == nil {
-			// Baked firewall vs run-file networking mismatch:
-			// auto-rebuild from sibling build file instead of
-			// failing apply mid-way (Jana live log).
+			// Baked firewall vs run-file networking mismatch: plain
+			// error, never auto-rebuild. The image is the baked
+			// truth; user rebuilds explicitly or fixes the YAML.
 			mismatch := false
 			for _, s := range y.Services {
 				if imageRefMatches(ref, s.Image) && firewallMismatch(s, img) {
 					mismatch = true
 				}
 			}
-			if !mismatch || !buildFileDefinesImage(bf, ref) {
+			if !mismatch {
 				continue
 			}
-			util.Outf("image/%s  rebuilding from %s (baked firewall differs from run networking)", ref, filepath.Base(bf))
+			if !allowBuild || !buildFileDefinesImage(bf, ref) {
+				return errs.Fail(errs.ExitFailed, "image %s baked firewall differs from run networking in %s (koto never auto-rebuilds); rebuild it: koto build -f %s -t %s %s, or pass apply --build, or fix the networking in YAML", ref, filepath.Base(manifest), bf, ref, baseDir)
+			}
+			util.Outf("image/%s  rebuilding from %s (--build; baked firewall differs from run networking)", ref, filepath.Base(bf))
 			if err := image.Build([]string{"-f", bf, "-t", ref, baseDir}); err != nil {
 				return err
 			}
@@ -147,10 +155,16 @@ func ensureSplitImages(y *image.KotoYML, manifest string) error {
 				definedHere = true
 			}
 		}
-		if definedHere || !buildFileDefinesImage(bf, ref) {
+		if definedHere {
 			continue
 		}
-		util.Outf("image/%s  building from %s (missing locally)", ref, filepath.Base(bf))
+		if !buildFileDefinesImage(bf, ref) {
+			continue // unknown ref: per-service plain error in run
+		}
+		if !allowBuild {
+			return errs.Fail(errs.ExitNotFound, "image %s not in local store (koto never auto-builds); build it: koto build -f %s -t %s %s, or pass apply --build", ref, bf, ref, baseDir)
+		}
+		util.Outf("image/%s  building from %s (--build; missing locally)", ref, filepath.Base(bf))
 		if err := image.Build([]string{"-f", bf, "-t", ref, baseDir}); err != nil {
 			return err
 		}
@@ -235,8 +249,11 @@ func verifyFileSHA256(path, want string) error {
 // downloadKernel fetches kernels.<name>.url to a temp file. The
 // caller verifies sha256 (when set) before installing.
 func downloadKernel(k image.YMLKernel) (string, error) {
-	if !strings.HasPrefix(k.URL, "https://") && !strings.HasPrefix(k.URL, "http://") {
-		return "", errs.Fail(errs.ExitUsage, "kernel %s: invalid url %q (want http(s)://...)", k.Name, k.URL)
+	if !strings.HasPrefix(k.URL, "https://") && !strings.HasPrefix(k.URL, "http://127.0.0.1") && !strings.HasPrefix(k.URL, "http://localhost") {
+		return "", errs.Fail(errs.ExitUsage, "kernel %s: invalid url %q (want https://...; http only for loopback)", k.Name, k.URL)
+	}
+	if k.SHA256 == "" {
+		return "", errs.Fail(errs.ExitUsage, "kernel %s: url: requires sha256: (koto never installs an unverified download)", k.Name)
 	}
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Get(k.URL)

@@ -148,25 +148,4 @@ func TestModelsSquashfsDriftAndRecreate(t *testing.T) {
 		t.Fatalf("squashfs size drift warned: %v", warnings)
 	}
 
-	seed := t.TempDir()
-	if err := os.WriteFile(filepath.Join(seed, ".keep"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	existing := &volume.Volume{Name: "models", Format: "squashfs", Size: 4096}
-	if squashfsRecreateNeeded(existing, seed, false) {
-		t.Fatal("empty seed must not recreate")
-	}
-	if err := os.WriteFile(filepath.Join(seed, "model.bin"), []byte("weights"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if !squashfsRecreateNeeded(existing, seed, false) {
-		t.Fatal("seed with content + tiny volume must recreate")
-	}
-	if squashfsRecreateNeeded(existing, seed, true) {
-		t.Fatal("attached running must not recreate")
-	}
-	big := &volume.Volume{Name: "models", Format: "squashfs", Size: 10 << 20}
-	if squashfsRecreateNeeded(big, seed, false) {
-		t.Fatal("non-tiny volume must not recreate")
-	}
 }

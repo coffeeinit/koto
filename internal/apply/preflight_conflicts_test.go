@@ -41,17 +41,17 @@ func TestPreflightConflicts(t *testing.T) {
 			svc("api", func(s *image.YMLService) { s.Replicas = 2 }),
 			svc("api-001", nil),
 		}}, "demo-api-001"},
-		{"per-replica volume collision two services", &image.KotoYML{Koto: 1, Name: "demo",
+		{"replicas shared writable volume two services", &image.KotoYML{Koto: 1, Name: "demo",
 			Volumes: []image.YMLVolume{{Name: "data", Size: "1G"}},
 			Services: []image.YMLService{
 				svc("a", func(s *image.YMLService) { s.Replicas = 2; s.Volumes = []string{"data:/data"} }),
 				svc("b", func(s *image.YMLService) { s.Replicas = 2; s.Volumes = []string{"data:/data"} }),
-			}}, "per-replica volume \"data-001\""},
-		{"per-replica collides declared", &image.KotoYML{Koto: 1, Name: "demo",
+			}}, "writable volume data has 4 writers"},
+		{"replicas shared writable volume declared", &image.KotoYML{Koto: 1, Name: "demo",
 			Volumes: []image.YMLVolume{{Name: "data", Size: "1G"}, {Name: "data-001", Size: "1G"}},
 			Services: []image.YMLService{
 				svc("a", func(s *image.YMLService) { s.Replicas = 2; s.Volumes = []string{"data:/data"} }),
-			}}, "collides with declared volume"},
+			}}, "writable volume data has 2 writers"},
 		{"duplicate static ip", &image.KotoYML{Koto: 1, Name: "demo", Services: []image.YMLService{
 			svc("a", func(s *image.YMLService) { s.IP = "10.0.0.5"; s.Networks = []string{"back"} }),
 			svc("b", func(s *image.YMLService) { s.IP = "10.0.0.5"; s.Networks = []string{"back"} }),
@@ -114,11 +114,11 @@ func TestPreflightConflicts(t *testing.T) {
 				svc("a", func(s *image.YMLService) { s.Volumes = []string{"models:/models"} }),
 				svc("b", func(s *image.YMLService) { s.Replicas = 3; s.Volumes = []string{"models:/models:ro"} }),
 			}}, ""},
-		{"per-replica declared ok", &image.KotoYML{Koto: 1, Name: "demo",
+		{"replicas shared writable volume conflict", &image.KotoYML{Koto: 1, Name: "demo",
 			Volumes: []image.YMLVolume{{Name: "data", Size: "1G"}},
 			Services: []image.YMLService{
 				svc("a", func(s *image.YMLService) { s.Replicas = 3; s.Volumes = []string{"data:/data"} }),
-			}}, ""},
+			}}, "writable volume data has 3 writers"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

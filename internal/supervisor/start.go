@@ -254,7 +254,7 @@ func validateBootPaths(v *vm.KotoVM) error {
 		case m.PathOnHost != "":
 			st, err := os.Stat(m.PathOnHost)
 			if err != nil {
-				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s: %v", v.Name, where, m.PathOnHost, err)
+				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s does not exist (create the file first, or point the drive at a declared volume: volume: NAME in firecracker.yml; koto never creates drive files)", v.Name, where, m.PathOnHost)
 			}
 			if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
 				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s is not a regular file or device", v.Name, where, m.PathOnHost)
@@ -269,7 +269,7 @@ func validateBootPaths(v *vm.KotoVM) error {
 	for _, p := range v.Pmem {
 		st, err := os.Stat(p.PathOnHost)
 		if err != nil {
-			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s: %v", v.Name, p.ID, p.PathOnHost, err)
+			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s does not exist (create the file first, or point pmem at a declared volume: volume: NAME in firecracker.yml; koto never creates pmem files)", v.Name, p.ID, p.PathOnHost)
 		}
 		if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
 			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s is not a regular file or device", v.Name, p.ID, p.PathOnHost)

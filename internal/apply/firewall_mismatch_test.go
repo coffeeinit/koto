@@ -12,7 +12,7 @@ import (
 	"github.com/coffeeinit/koto/internal/image"
 )
 
-func TestFirewallMismatchAutoRebuildTrigger(t *testing.T) {
+func TestFirewallMismatchDetection(t *testing.T) {
 	img := &image.Image{}
 	img.Config.Policy = &image.ImagePolicy{NetworkingMode: "allowlist",
 		AllowOut: []string{"10.20.0.10/32:5432/tcp"}, AllowIn: []string{"10.10.0.0/24:8080/tcp"}}
@@ -24,7 +24,7 @@ func TestFirewallMismatchAutoRebuildTrigger(t *testing.T) {
 	extra := match
 	extra.EgressAllow = append(append([]string{}, match.EgressAllow...), "10.20.0.13/32:5672/tcp")
 	if !firewallMismatch(extra, img) {
-		t.Fatal("run allow_out superset of baked must mismatch (auto-rebuild)")
+		t.Fatal("run allow_out superset of baked must mismatch (plain error, no auto-rebuild)")
 	}
 	inherit := image.YMLService{Name: "x"}
 	if firewallMismatch(inherit, img) {

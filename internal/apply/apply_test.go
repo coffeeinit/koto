@@ -100,7 +100,7 @@ services:
       enabled: true
     drives:
       - id: data
-        path: /tmp/data.ext4
+        path: DATA_PATH
         mount: /data
     firecracker:
       mmds:
@@ -110,7 +110,12 @@ services:
       vsock:
         guest_cid: 42
 `
+	dataPath := filepath.Join(dir, "data.ext4")
+	if err := os.WriteFile(dataPath, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	content = strings.Replace(content, "INITRD_PATH", initrd, 1)
+	content = strings.Replace(content, "DATA_PATH", dataPath, 1)
 	if err := os.WriteFile(ymlPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -146,22 +151,5 @@ services:
 	}
 	if v.Jailer != nil && v.Jailer.Enabled {
 		t.Errorf("jailer: false must stay off: %+v", v.Jailer)
-	}
-}
-
-func TestReplicaVolumeMount(t *testing.T) {
-	y := &image.KotoYML{Volumes: []image.YMLVolume{
-		{Name: "queue-data", Size: "5G"}, {Name: "uploads", ReadOnly: true},
-	}}
-	s := image.YMLService{Name: "queue", Replicas: 3}
-	if got := replicaVolumeMount(y, s, "shop-queue-003", "shop", "queue-data:/var/lib/queue"); got != "queue-data-003:/var/lib/queue" {
-		t.Fatalf("per-replica mount = %q", got)
-	}
-	if got := replicaVolumeMount(y, s, "shop-queue-001", "shop", "uploads:/data:ro"); got != "uploads:/data:ro" {
-		t.Fatalf("ro mount must stay shared: %q", got)
-	}
-	single := image.YMLService{Name: "api", Replicas: 1}
-	if got := replicaVolumeMount(y, single, "shop-api", "shop", "queue-data:/data"); got != "queue-data:/data" {
-		t.Fatalf("single replica unchanged: %q", got)
 	}
 }

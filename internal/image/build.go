@@ -174,14 +174,14 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 			}
 		case "packer":
 			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
-		default: // auto: firecracker.yml -> packer -> dockerfile-unsupported -> error
+		default: // auto: firecracker-build.yml only; packer is explicit --builder packer
 			switch kind {
 			case sourcePacker:
-				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
+				return errs.Fail(errs.ExitUsage, "no firecracker-build.yml in %s (koto never invents a build recipe); add a firecracker-build.yml, or explicitly use --builder packer for the detected %s app", contextDir, detail)
 			case sourceDockerfile:
 				return dockerfileUnsupported(detail)
 			case sourceNone:
-				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker-build.yml and no packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml). Add a firecracker-build.yml recipe (native, deterministic)", contextDir)
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker-build.yml. Add a firecracker-build.yml recipe, or explicitly use --builder packer for a JS/PHP/Python app", contextDir)
 			}
 		}
 		ymlFile = filepath.Join(contextDir, detail)
@@ -440,13 +440,13 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 }
 
 // EnsureImageForRun checks whether imageArg is in the local store.
-// If missing, it builds from ymlPath (or the build config) when a
-// matching images.<name> recipe exists, else pulls from the public
-// registry the ref names (docker.io default, ghcr.io/, ...).
-// pullPolicy: missing|always|never (Docker semantics).
-func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
+// Koto never auto-pulls or auto-builds: a missing image is a plain
+// error unless the user explicitly passed --pull missing|always
+// (pull from the named public registry) or --build (build the
+// recipe declared in the explicitly passed -f file).
+func EnsureImageForRun(imageArg, ymlPath, pullPolicy string, allowBuild bool) (*Image, error) {
 	if pullPolicy == "" {
-		pullPolicy = "missing"
+		pullPolicy = "never"
 	}
 	if pullPolicy != "missing" && pullPolicy != "always" && pullPolicy != "never" {
 		return nil, errs.Fail(errs.ExitUsage, "invalid --pull %q (missing|always|never)", pullPolicy)
@@ -468,17 +468,15 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		if img, ok := lookupLocal(); ok {
 			return img, nil
 		}
-		if pullPolicy == "never" {
-			return nil, errs.NotFound("image", imageArg)
+		if pullPolicy == "never" && !allowBuild {
+			return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store (koto never auto-pulls or auto-builds); pull it: koto pull %s, build it: koto build -f firecracker-build.yml -t %s ., or pass --pull missing / --build", imageArg, imageArg, imageArg)
 		}
 	}
 
-	// Missing locally (or --pull always = force local rebuild): check build config first.
+	// Explicit --build only, from the explicitly passed -f file
+	// (no cwd build-file discovery).
 	resolvedYML := ymlPath
-	if resolvedYML == "" {
-		resolvedYML = FindBuildConfigFile("")
-	}
-	if resolvedYML != "" && util.FileExists(resolvedYML) {
+	if allowBuild && resolvedYML != "" && util.FileExists(resolvedYML) {
 		if y, err := LoadKotoYML(resolvedYML); err == nil {
 			if _, ok := findYMLImage(y, imageArg); ok {
 				util.Outf("image %s not present locally; building from %s...", imageArg, resolvedYML)
@@ -492,7 +490,10 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		}
 	}
 
-	// No local recipe: pull from the named public registry.
+	if pullPolicy == "never" {
+		return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store and no recipe for it in %s; build it: koto build -f firecracker-build.yml -t %s . or pull it: koto pull %s", imageArg, ymlPath, imageArg, imageArg)
+	}
+	// Explicit --pull: pull from the named public registry.
 	if pullRef, err := ResolvePullRef(imageArg); err == nil {
 		util.Outf("image %s not present locally; pulling from %s...", imageArg, pullRef.Registry)
 		if perr := PullCmd([]string{imageArg}); perr != nil {

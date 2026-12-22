@@ -53,10 +53,14 @@ func serviceVMName(project, svc string) string {
 // ApplyCmd implements koto apply [-f FILE].
 func ApplyCmd(rest []string, c vm.Cmds) error {
 	var file string
-	var dryRun bool
+	var dryRun, buildImages bool
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
 	fs.Bool("dry-run", &dryRun)
+	// --build is the explicit opt-in to build missing images from
+	// the sibling firecracker-build.yml. Without it apply never
+	// auto-builds or auto-rebuilds: plain error with the command.
+	fs.Bool("build", &buildImages)
 	args, err := fs.Parse(rest, cli.UsageApply)
 	if err != nil {
 		return err
@@ -84,12 +88,12 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	}
 	if y.Koto == 0 && len(y.Services) == 0 && y.SourceImage == "" && len(y.Images) == 0 {
 		// Split example: firecracker.yml (run) + sibling
-		// firecracker-build.yml (build). Build first if the image
-		// is missing locally instead of failing/pulling.
+		// firecracker-build.yml (build). Missing images build only
+		// with explicit --build; otherwise plain error.
 		if dryRun {
 			return printPlan(y, file)
 		}
-		if err := ensureSplitImages(y, file); err != nil {
+		if err := ensureSplitImages(y, file, buildImages); err != nil {
 			return err
 		}
 		return compose.Group([]string{"up", "-f", file}, c)
@@ -98,6 +102,13 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return printPlan(y, file)
 	}
 	baseDir := filepath.Dir(file)
+
+	// 0. Images first: missing/mismatched image is a plain error
+	// before apply creates any network/volume (no partial state).
+	// Builds only with explicit --build.
+	if err := ensureSplitImages(y, file, buildImages); err != nil {
+		return err
+	}
 
 	// 1. Networks
 	for _, n := range y.Networks {
@@ -182,39 +193,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			util.Outf("warning: volume %s mount: %s is not auto-attached in koto: 1; attach it from a service volumes: [%s:%s]", v.Name, v.Mount, v.Name, v.Mount)
 		}
 		if existing, err := volume.Load(v.Name); err == nil {
-			// Tiny squashfs packed from an empty seed: repack
-			// safely when the seed now has content and no
-			// running VM has it attached. ID is preserved.
-			seedPath := v.Seed
-			if seedPath != "" && !filepath.IsAbs(seedPath) {
-				seedPath = filepath.Join(baseDir, seedPath)
-			}
-			attachedRunning := false
-			for _, ev := range vm.List() {
-				if ev.State != "starting" && ev.State != "running" && ev.State != "paused" {
-					continue
-				}
-				for _, m := range ev.Mounts {
-					if m.Volume == v.Name {
-						attachedRunning = true
-					}
-				}
-			}
-			if squashfsRecreateNeeded(existing, seedPath, attachedRunning) {
-				oldID := existing.ID
-				if err := volume.Remove(v.Name); err != nil {
-					return err
-				}
-				if err := volume.Group([]string{"create", "--format", "squashfs", "--seed", seedPath, v.Name}, vm.VolumeHooks()); err != nil {
-					return err
-				}
-				if rec, err := volume.Load(v.Name); err == nil && oldID != "" {
-					rec.ID = oldID
-					_ = volume.Save(rec)
-				}
-				util.Outf("volume/%s  recreated (squashfs seed now has content)", v.Name)
-				continue
-			}
+			// Never repack/resize an existing volume: YAML drift is
+			// reported by preflight, the user removes/recreates.
+			_ = existing
 			util.Outf("volume/%s  unchanged", v.Name)
 			continue
 		}
@@ -335,6 +316,11 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			}
 			continue
 		}
+		if _, err := image.ResolveImage(img.Name); err == nil {
+			// Declared image already exists: never auto-rebuild.
+			util.Outf("image/%s  unchanged", img.Name)
+			continue
+		}
 		ctx := img.Context
 		if ctx == "" {
 			ctx = baseDir
@@ -357,11 +343,6 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		}
 	}
 
-	// 4b. Split-example / build: images: build first if missing.
-	if err := ensureSplitImages(y, file); err != nil {
-		return err
-	}
-
 	// 5. Services (ordered by depends_on)
 	ordered, err := orderServices(y.Services)
 	if err != nil {
@@ -378,12 +359,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	}
 	vm.ReserveStaticIPs(reserved)
 	defer vm.ReserveStaticIPs(nil)
-	// Per-replica volumes: a writable volume shared by replicas
-	// gets one volume per replica (queue-data-001...), created
-	// from the declared spec. Read-only mounts stay shared.
-	if err := ensureReplicaVolumes(y, baseDir); err != nil {
-		return err
-	}
+	// No per-replica volume invention: replicas sharing a writable
+	// volume is a preflight conflict; declare separate services/
+	// volumes in YAML, or mount read-only.
 	applyOne := func(s image.YMLService, vmName string) error {
 		if existing, err := vm.Load(vmName); err == nil {
 			if existing.State == "running" || existing.State == "paused" {
@@ -405,6 +383,41 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 				util.Outf("vm/%s  exited (0, restart: no) — not rerun", vmName)
 				return nil
 			}
+			// Heal the record from the manifest before restarting:
+			// a record created by an older apply (or from another
+			// service sharing the image) can carry stale drives/
+			// pmem/passthrough the YAML no longer declares — e.g.
+			// shop-migrate carrying api's api_data drive pointing at
+			// a host file that never existed. Devices become exactly
+			// the service's; volume/host mounts stay.
+			if err := vm.ApplyYMLService(existing, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true, ReplaceDevices: true, BaseDir: baseDir}); err != nil {
+				return err
+			}
+			// IP heal: manifest ip: wins; a stale IP that is another
+			// service's declared static IP is reallocated.
+			if s.IP != "" {
+				existing.IP = s.IP
+			} else if existing.IP != "" && len(s.Networks) > 0 {
+				for _, rip := range reserved[s.Networks[0]] {
+					if rip == existing.IP {
+						if nrec, nerr := network.Load(s.Networks[0]); nerr == nil {
+							used := append([]string{}, reserved[s.Networks[0]]...)
+							for _, other := range vm.List() {
+								if other.Name != vmName && other.Network == s.Networks[0] {
+									used = append(used, other.IP)
+								}
+							}
+							if free, ferr := network.NextFreeIP(nrec, used); ferr == nil {
+								existing.IP = free
+							}
+						}
+					}
+				}
+			}
+			if err := vm.Save(existing); err != nil {
+				return errs.Fail(errs.ExitFailed, "%v", err)
+			}
+			vm.SyncJailerSpec(existing.Name, existing.Jailer)
 			if err := c.StartVM(existing, false); err != nil {
 				return err
 			}
@@ -540,7 +553,7 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			rargs = append(rargs, "-p", p)
 		}
 		for _, vol := range s.Volumes {
-			rargs = append(rargs, "-v", replicaVolumeMount(y, s, vmName, proj, vol))
+			rargs = append(rargs, "-v", vol)
 		}
 		for _, tmp := range s.Tmpfs {
 			rargs = append(rargs, "--tmpfs", tmp)
@@ -588,7 +601,7 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 				vrec.Kernel = s.Kernel
 			}
 		}
-		if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true}); err != nil {
+		if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true, ReplaceDevices: true, BaseDir: baseDir}); err != nil {
 			return err
 		}
 		if err := vm.Save(vrec); err != nil {
@@ -738,37 +751,6 @@ func printPlan(y *image.KotoYML, file string) error {
 		for _, ref := range wantedImages(y) {
 			if _, err := image.ResolveImage(ref); err != nil && buildFileDefinesImage(bf, ref) {
 				util.Outf("image/%s\tbuild\tfrom %s (missing locally)", ref, filepath.Base(bf))
-			}
-		}
-	}
-	// Per-replica volumes the real apply would create.
-	seenGen := map[string]bool{}
-	for _, s := range y.Services {
-		if s.Replicas <= 1 {
-			continue
-		}
-		for _, mount := range s.Volumes {
-			src, _, ro := parseVolumeMount(mount)
-			declared := false
-			for _, v := range y.Volumes {
-				if v.Name == src && !v.ReadOnly {
-					declared = true
-				}
-			}
-			if src == "" || ro || !declared {
-				continue
-			}
-			for i := 1; i <= s.Replicas; i++ {
-				name := replicaVolumeName(src, i)
-				if seenGen[name] {
-					continue
-				}
-				seenGen[name] = true
-				action := "create (per-replica)"
-				if _, err := volume.Load(name); err == nil {
-					action = "unchanged (per-replica)"
-				}
-				util.Outf("volume/%s\t%s\tservice %s", name, action, s.Name)
 			}
 		}
 	}
@@ -937,90 +919,4 @@ func orderServices(services []image.YMLService) ([]image.YMLService, error) {
 		}
 	}
 	return out, nil
-}
-
-// replicaVolumeMount rewrites a writable named-volume mount of a
-// replicated service to its per-replica volume (queue-data ->
-// queue-data-001). Read-only and host-path mounts stay shared.
-func replicaVolumeMount(y *image.KotoYML, s image.YMLService, vmName, proj, mount string) string {
-	if s.Replicas <= 1 {
-		return mount
-	}
-	idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName)
-	if !ok {
-		return mount
-	}
-	parts := strings.Split(mount, ":")
-	if len(parts) < 2 || (len(parts) == 3 && parts[2] == "ro") {
-		return mount
-	}
-	for _, v := range y.Volumes {
-		if v.Name == parts[0] && !v.ReadOnly {
-			parts[0] = replicaVolumeName(parts[0], idx)
-			return strings.Join(parts, ":")
-		}
-	}
-	return mount
-}
-
-func replicaVolumeName(name string, idx int) string {
-	return name + "-" + pad3(idx)
-}
-
-func pad3(n int) string {
-	s := strconv.Itoa(n)
-	for len(s) < 3 {
-		s = "0" + s
-	}
-	return s
-}
-
-// ensureReplicaVolumes creates per-replica volumes for writable
-// named volumes mounted by replicated services.
-func ensureReplicaVolumes(y *image.KotoYML, baseDir string) error {
-	specs := map[string]image.YMLVolume{}
-	for _, v := range y.Volumes {
-		specs[v.Name] = v
-	}
-	for _, s := range y.Services {
-		if s.Replicas <= 1 {
-			continue
-		}
-		for _, mount := range s.Volumes {
-			parts := strings.Split(mount, ":")
-			if len(parts) < 2 || (len(parts) == 3 && parts[2] == "ro") {
-				continue
-			}
-			spec, ok := specs[parts[0]]
-			if !ok || spec.ReadOnly {
-				continue
-			}
-			for i := 1; i <= s.Replicas; i++ {
-				name := replicaVolumeName(parts[0], i)
-				if _, err := volume.Load(name); err == nil {
-					continue
-				}
-				vargs := []string{"create"}
-				if spec.Size != "" {
-					vargs = append(vargs, "--size", spec.Size)
-				}
-				if spec.Format != "" {
-					vargs = append(vargs, "--format", spec.Format)
-				}
-				if spec.Seed != "" {
-					seedPath := spec.Seed
-					if !filepath.IsAbs(seedPath) {
-						seedPath = filepath.Join(baseDir, seedPath)
-					}
-					vargs = append(vargs, "--seed", seedPath)
-				}
-				vargs = append(vargs, name)
-				if err := volume.Group(vargs, vm.VolumeHooks()); err != nil {
-					return err
-				}
-				util.Outf("volume/%s  created (per-replica)", name)
-			}
-		}
-	}
-	return nil
 }

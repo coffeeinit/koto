@@ -82,7 +82,7 @@ func TestBuildPackerMissingBuilderBaseLocalOnly(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
 	writeFile(t, filepath.Join(dir, "index.js"), "console.log(1)")
 	err := Build([]string{"--builder", "packer", "-t", "jsapp:latest", dir})
-	if err == nil || !strings.Contains(err.Error(), "not in local store") || !strings.Contains(err.Error(), "pull from docker.io failed") {
+	if err == nil || !strings.Contains(err.Error(), "not in local store") || !strings.Contains(err.Error(), "never auto-pulls") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -94,7 +94,7 @@ func TestResolveBuilderRootfsFromLocalStore(t *testing.T) {
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
 	// Missing base + pull disabled: plain error naming the base.
 	if _, err := resolveBuilderRootfs("js", t.TempDir(), nil); err == nil ||
-		!strings.Contains(err.Error(), "node:22-alpine") || !strings.Contains(err.Error(), "pull from docker.io failed") {
+		!strings.Contains(err.Error(), "node:22-alpine") || !strings.Contains(err.Error(), "never auto-pulls") {
 		t.Fatalf("missing base err = %v", err)
 	}
 	// Imported base in local store resolves (rootfs is a tar here;

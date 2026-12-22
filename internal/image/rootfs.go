@@ -136,9 +136,13 @@ func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error)
 	// mariadb-install-db) need far more than a few MiB; 64MiB made
 	// ext4-inside DBs die with "No space left on device". Sparse
 	// per-VM clones keep the apparent size cheap on disk.
-	neededMiB := int(util.DirSize(rootDir)>>20) + 1024
-	if sizeMiB > neededMiB {
-		neededMiB = sizeMiB
+	// Declared size: is exact (YAML is truth; never auto-upsize).
+	// Unset keeps the content+1GiB headroom default.
+	neededMiB := sizeMiB
+	if neededMiB <= 0 {
+		neededMiB = int(util.DirSize(rootDir)>>20) + 1024
+	} else if contentMiB := int(util.DirSize(rootDir) >> 20); contentMiB > neededMiB {
+		return "", 0, errs.Fail(errs.ExitBuild, "rootfs content %dMiB exceeds declared size %dMiB; raise size: in the build YAML", contentMiB, neededMiB)
 	}
 	if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", rootDir, outFile, fmt.Sprintf("%dM", neededMiB)); err != nil {
 		return "", 0, err

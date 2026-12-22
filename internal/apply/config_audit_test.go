@@ -17,8 +17,9 @@ import (
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
-// Split example: apply -f firecracker.yml with the image missing
-// must build it from the sibling firecracker-build.yml first.
+// Split example: apply --build -f firecracker.yml with the image
+// missing builds it from the sibling firecracker-build.yml first.
+// Without --build it is a plain error (never auto-build).
 // BLOCKED-no-KVM: the VM start itself is stubbed; build is real
 // (scratch rootfs, no builder VM needed).
 func TestApplySplitExampleBuildsMissingImage(t *testing.T) {
@@ -41,8 +42,11 @@ func TestApplySplitExampleBuildsMissingImage(t *testing.T) {
 	}
 	started := ""
 	c := vm.Cmds{StartVM: func(v *vm.KotoVM, foreground bool) error { started = v.Name; return nil }}
-	if err := ApplyCmd([]string{"-f", yml}, c); err != nil {
-		t.Fatalf("ApplyCmd: %v", err)
+	if err := ApplyCmd([]string{"-f", yml}, c); err == nil || !strings.Contains(err.Error(), "never auto-builds") {
+		t.Fatalf("apply without --build must plain-error, got %v", err)
+	}
+	if err := ApplyCmd([]string{"--build", "-f", yml}, c); err != nil {
+		t.Fatalf("ApplyCmd --build: %v", err)
 	}
 	if _, err := image.ResolveImage("my-sandbox:latest"); err != nil {
 		t.Fatalf("apply did not build split image: %v", err)

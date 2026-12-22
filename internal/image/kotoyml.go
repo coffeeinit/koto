@@ -141,7 +141,7 @@ type YMLDrive struct {
 
 // YMLPmem describes a virtio-pmem device on a service (pmem: or devices.pmem:).
 type YMLPmem struct {
-	ID, Path          string
+	ID, Path, Volume  string
 	ReadOnly, RootDev bool
 	RateLimiter       *fc.RateLimiter
 }
@@ -1140,6 +1140,7 @@ func parsePmemList(items []any) []YMLPmem {
 		out = append(out, YMLPmem{
 			ID:          yamlx.Str(pm["id"]),
 			Path:        firstNonEmpty(yamlx.Str(pm["path"]), yamlx.Str(pm["path_on_host"])),
+			Volume:      yamlx.Str(pm["volume"]),
 			ReadOnly:    yamlx.Bool(pm["read_only"]),
 			RootDev:     yamlx.Bool(pm["root_device"]),
 			RateLimiter: parseRateLimiter(yamlx.Map(pm["rate_limiter"])),
@@ -2138,8 +2139,16 @@ func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
 	if y == nil {
 		return YMLService{}, false
 	}
+	// Exact service name wins over image match: services sharing one
+	// image (api + migrate on app) must not inherit each other's
+	// drives/pmem/ip/firecracker block.
 	for _, s := range y.Services {
-		if s.Name == imageOrService || s.Image == imageOrService {
+		if s.Name == imageOrService {
+			return s, true
+		}
+	}
+	for _, s := range y.Services {
+		if s.Image == imageOrService {
 			return s, true
 		}
 	}
@@ -2226,7 +2235,7 @@ var (
 	driveKeys      = []string{"drive_id", "id", "volume", "path", "path_on_host", "mount", "io_engine",
 		"cache_type", "image_format", "partuuid", "socket", "is_read_only", "read_only", "discard",
 		"is_root_device", "num_queues", "blk_size", "dmb_size_mib", "rate_limiter", "topology"}
-	pmemKeys        = []string{"id", "path", "path_on_host", "read_only", "root_device", "rate_limiter"}
+	pmemKeys        = []string{"id", "path", "path_on_host", "volume", "read_only", "root_device", "rate_limiter"}
 	passthroughKeys = []string{"id", "type", "host_device", "pci_address", "sbdf",
 		"iommu_group", "msi_vectors", "bar_size_mib"}
 	cpuConfigKeys = []string{"kvm_capabilities", "cpuid_modifiers", "msr_modifiers",
@@ -2979,8 +2988,8 @@ func validateYMLDevices(where string, s YMLService) []string {
 		if pm.RootDev {
 			issues = append(issues, fmt.Sprintf("%s: root_device would be a second root device (koto's rootfs drive is always the root); remove root_device", sec))
 		}
-		if pm.Path == "" {
-			issues = append(issues, fmt.Sprintf("%s: path_on_host is required", sec))
+		if (pm.Path == "") == (pm.Volume == "") {
+			issues = append(issues, fmt.Sprintf("%s: exactly one pmem source is required (volume or path_on_host)", sec))
 		}
 		if err := fc.ValidateRateLimiter(sec+" rate_limiter", pm.RateLimiter); err != nil {
 			issues = append(issues, err.Error())

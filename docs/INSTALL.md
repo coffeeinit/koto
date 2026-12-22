@@ -147,7 +147,7 @@ ports are published unless you pass `-p HOST:GUEST`**.
 
 | Docker | koto | Notes |
 |---|---|---|
-| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml` or pulls the image from its public registry (`koto pull docker.io/...`, `ghcr.io/...`) |
+| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` never auto-builds or auto-pulls; image must be local (`koto build` / `koto pull docker.io/...`), or pass explicit `--build` / `--pull missing` |
 | `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
 | `docker images/tag/rmi/save/load/pull` | `koto images/tag/rmi/save/load/import/pull` | Pull from public registries; no koto registry (no push/login), no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |

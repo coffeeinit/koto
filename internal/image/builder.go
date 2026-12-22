@@ -628,6 +628,10 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 // Local store first, local archive next, else pull from the public
 // registry the ref names (docker.io default, ghcr.io/, quay.io/, ...).
 func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, bool, error) {
+	// Pull only when the recipe explicitly says so with an
+	// oci:// or docker:// scheme in from:. A plain ref must
+	// already be in the local store (koto never auto-pulls).
+	explicitPull := strings.HasPrefix(baseName, "oci://") || strings.HasPrefix(baseName, "docker://")
 	baseName = strings.TrimPrefix(strings.TrimPrefix(baseName, "oci://"), "docker://")
 	if strings.HasPrefix(baseName, "oci-archive:") ||
 		strings.HasPrefix(baseName, "docker-archive:") ||
@@ -646,6 +650,9 @@ func resolveOrPullBase(baseName string, rep *progressReporter) (*Image, bool, er
 		if baseImg, err := LoadImage(pullRef); err == nil {
 			return baseImg, true, nil
 		}
+	}
+	if !explicitPull {
+		return nil, false, errs.Fail(errs.ExitBuild, "base image %s not in local store (koto never auto-pulls); pull it first: koto pull %s, or declare from: oci://%s in the build YAML", baseName, baseName, baseName)
 	}
 	pullRef, err := ResolvePullRef(baseName)
 	if err != nil {
