@@ -111,7 +111,7 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
             <div>
               <h3>Build and install (static, it also runs as PID 1 in each VM)</h3>
               <div class="term">
-                <pre><span class="p">$</span> CGO_ENABLED=0 go build -o koto .
+                <pre><span class="p">$</span> CGO_ENABLED=0 go build -o koto ./cmd/koto
 <span class="p">$</span> sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto</pre>
               </div>
             </div>

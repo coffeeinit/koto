@@ -185,7 +185,7 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 		record(status, "capacity", fmt.Sprintf(" — %d/%d VMs, %d vCPUs, %dMiB guest RAM allocated; headroom %d VMs / %dMiB (koto host capacity)",
 			r.Allocated.VMs, r.Limits.MaxVMs, r.Allocated.VCPUs, r.Allocated.MemoryMiB, r.FreeVMs, r.FreeMemoryMiB))
 	}
-	record("ok", "firewall default", " — deny inbound + deny outbound for new VMs/networks; open egress needs explicit egress: nat; allow_out domains enforced host-side (DNS filter + per-VM nft)")
+	record("ok", "firewall default", " — deny inbound + deny outbound for new VMs/networks; open egress needs explicit networking.firewall mode: allow-all; allow_out domains enforced host-side (DNS filter + per-VM nft)")
 	if data, err := os.ReadFile("/sys/devices/system/cpu/smt/control"); err == nil {
 		warn(strings.TrimSpace(string(data)) == "off", "SMT off (side-channel hardening)", " — "+strings.TrimSpace(string(data)))
 	}
@@ -203,8 +203,11 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 		warn(free > 1<<30, "disk space", " "+util.HumanSize(free)+" free in "+homeDir())
 	}
 	// cgroup v2 unified hierarchy (jailer resource limits need it).
-	_, cgErr := os.Stat("/sys/fs/cgroup/cgroup.controllers")
-	warn(cgErr == nil, "cgroup v2", " — /sys/fs/cgroup/cgroup.controllers missing; jailer cgroup limits unavailable")
+	if _, cgErr := os.Stat("/sys/fs/cgroup/cgroup.controllers"); cgErr != nil {
+		record("warn", "cgroup v2", " — /sys/fs/cgroup/cgroup.controllers missing; jailer cgroup limits unavailable")
+	} else {
+		record("ok", "cgroup v2", "")
+	}
 	// seccomp: kernel support + seccompiler-bin for custom filters.
 	seccompOK := false
 	if data, err := os.ReadFile("/proc/self/status"); err == nil {

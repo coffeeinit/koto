@@ -486,7 +486,7 @@ func check(h Hooks, strict, jsonOut bool) error {
 				emit("warn", "image %s has no baked firewall policy (legacy record; deny applies at run, re-pull/rebuild to stamp it)", img.Name)
 			case img.Default == "nat":
 				warned = true
-				emit("warn", "image %s bakes OPEN outbound egress (egress: nat); VMs from it can reach the internet", img.Name)
+				emit("warn", "image %s bakes OPEN outbound egress (networking.firewall mode: allow-all); VMs from it can reach the internet", img.Name)
 			default:
 				emit("ok", "image %s firewall default deny allow_out=%v", img.Name, img.AllowOut)
 			}
