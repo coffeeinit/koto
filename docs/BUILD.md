@@ -132,15 +132,15 @@ registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
 
 ## Image-level isolation (baked at build time)
 
-The `firewall:` block and isolation defaults are baked into the image
+The `networking:` block (canonical; legacy `firewall:` still works) and isolation defaults are baked into the image
 itself, not just the VM: `image.json` carries `Config.Policy`
 (default deny, allow_out, allow_in, jailer, seccomp, user, rootfs
-format, exposed ports), mirrored to OCI labels `org.koto.firewall.*`
+format, exposed ports), mirrored to OCI labels `org.koto.networking.mode` + `org.koto.firewall.*`
 so policy survives push/pull/save/load, and covered by
 `PolicyDigest` (sha256 of rootfs digest + canonical config/policy).
 Editing `image.json` to widen policy fails load with a digest
-mismatch. Build output prints `=> firewall:` and `=> isolation:`
-lines; `koto images` shows a FIREWALL column; `koto image inspect`
+mismatch. Build output prints `networking: <mode>` and `isolation:`
+lines; `koto images` shows a NETWORKING column; `koto image inspect`
 shows the full policy.
 
 Run-time inherits the baked policy with no flags. Flags, run
@@ -149,11 +149,23 @@ narrow it (subset allowlist); widening errors naming the image
 policy, unless explicit `--firewall-widen` (warning + event log).
 Pulled foreign OCI images with no baked policy default to deny both
 ways; distroless/scratch builds bake deny-default even without a
-`firewall:` block. Example: `examples/ai-agent/koto.yml`.
+`networking:` block. Example: `examples/ai-agent/koto.yml`.
 
-## Firewall is mandatory — no baked allow = no access
+## Networking is mandatory — no baked allow = no access
 
-No `firewall:` block means deny all in + out, baked into the image.
+| `networking.mode` | Meaning |
+|---|---|
+| `deny` (default, also when `networking:` omitted) | No in/out at all, baked into image. apt/apk/pip/npm/DNS fail. |
+| `allowlist` | Only `allow_out`/`allow_in` entries (domain, `*.wildcard`, URL→host:port, IP/CIDR). Everything else deny. Requires at least one entry. |
+| `allow-all` | Explicit user decision: all outbound open (= legacy `egress: nat`), inbound deny unless `allow_in`/published, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
+
+Legacy `firewall:` / `egress:` / `outbound:` / `inbound:` fields still
+work and map to these modes (deprecated; see
+`examples/legacy-firewall/`). Mixing `networking:` with legacy fields
+in one file is a validation error, never a silent merge. CLI parity:
+`--networking deny|allowlist|allow-all` with `--allow-out/--allow-in`.
+
+No `networking:` block means mode deny: deny all in + out, baked into the image.
 Even `apt update` / `apk update` / `pip` / `npm` / DNS inside the VM
 fail until you bake `allow_out` for that repo (apk
 `dl-cdn.alpinelinux.org:443`; apt `deb.debian.org:80/443` +
@@ -166,8 +178,8 @@ Build-time honesty: `packages:`/`run:` steps execute in a host
 chroot with host network + host DNS — NOT firewalled. Build output
 warns. Trusted recipes only; baked policy governs the running VM.
 
-`egress: nat` explicitly opens all outbound — your decision, your
+`networking: {mode: allow-all}` (legacy `egress: nat`) explicitly opens all outbound — your decision, your
 responsibility (dev/unknown endpoints). Still blocked: loopback,
 host-local, metadata, LAN unless allowlisted. Inbound stays deny.
-Baked `OPEN(nat)`, warned at build and in security check.
+Baked `allow-all OPEN`, warned at build and in security check.
 Example: `examples/dev-open-egress/`. Full model: `docs/SECURITY.md`.

@@ -644,6 +644,15 @@ func runArgs(project string, s service) []string {
 			rargs = append(rargs, "--extra-network", sn.Name)
 		}
 	}
+	if s.NetworkingMode != "" {
+		rargs = append(rargs, "--networking", s.NetworkingMode)
+		for _, a := range s.AllowOut {
+			rargs = append(rargs, "--allow-out", a)
+		}
+		for _, a := range s.AllowIn {
+			rargs = append(rargs, "--allow-in", a)
+		}
+	}
 	if s.StopSignal != "" {
 		rargs = append(rargs, "--stop-signal", s.StopSignal)
 	}

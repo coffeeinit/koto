@@ -53,7 +53,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var name, hostname, netName, ip, restart, envFile, memoryStr string
 	var user, workdir, entrypointStr, stopSignal, cpuTemplate, cpuConfigPath, hugePages string
 	var balloonStr, memHotplugStr, pullPolicy, ymlFile string
-	var seccompMode, seccompFilter, egress, cgroupMem string
+	var seccompMode, seccompFilter, egress, networkingMode, cgroupMem string
 	var cpus, stopTimeout, pcieHotplugPorts, jailerUID, jailerGID, cgroupCPU int
 	var envs, ports, vols, tmpfsSpecs, labels, kernelArgs []string
 	var dnsList, egressAllow, egressDeny, inboundAllow, extraNetworks []string
@@ -113,6 +113,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("seccomp", &seccompMode)
 	fs.Str("seccomp-filter", &seccompFilter)
 	fs.Str("egress", &egress)
+	fs.Str("networking", &networkingMode)
 	fs.Slice("egress-allow,allow-out", &egressAllow)
 	fs.Slice("egress-deny", &egressDeny)
 	fs.Slice("inbound-allow,allow-in", &inboundAllow)
@@ -558,6 +559,32 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return errs.Fail(errs.ExitUsage, "invalid --pcie-hotplug-ports %d (0..31)", pcieHotplugPorts)
 	}
 
+	// Canonical --networking deny|allowlist|allow-all (koto.yml
+	// networking: parity). Legacy --egress still works; both = error.
+	if networkingMode != "" {
+		if fs.Seen("egress") {
+			return errs.Fail(errs.ExitUsage, "--networking cannot be combined with legacy --egress; keep only --networking deny|allowlist|allow-all")
+		}
+		switch networkingMode {
+		case network.NetworkingDeny:
+			if len(egressAllow) > 0 || len(inboundAllow) > 0 {
+				return errs.Fail(errs.ExitUsage, "--networking deny with --allow-out/--allow-in is contradictory; use --networking allowlist")
+			}
+			egress = "none"
+		case network.NetworkingAllowlist:
+			if len(egressAllow) == 0 && len(inboundAllow) == 0 {
+				return errs.Fail(errs.ExitUsage, "--networking allowlist requires --allow-out or --allow-in (or the image baked allowlist)")
+			}
+			egress = "restricted"
+			if len(egressAllow) == 0 {
+				egress = "none"
+			}
+		case network.NetworkingAllowAll:
+			egress = "nat"
+		default:
+			return errs.Fail(errs.ExitUsage, "invalid --networking %q (deny|allowlist|allow-all)", networkingMode)
+		}
+	}
 	// Validate egress policy if supplied
 	if egress != "" && egress != "nat" && egress != "none" && egress != "restricted" {
 		return errs.Fail(errs.ExitUsage, "invalid --egress %q (nat|none|restricted)", egress)
@@ -1068,7 +1095,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			}
 			published = strings.Join(parts, ",")
 		}
-		util.Logf("network: %s, published: %s", network.FirewallSummary(v.Egress, v.EgressAllow, v.InboundAllow), published)
+		util.Logf("network: %s, published: %s", network.NetworkingSummary(network.ModeFor(v.Egress, v.EgressAllow, v.InboundAllow), v.EgressAllow, v.InboundAllow), published)
 	}
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {

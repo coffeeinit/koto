@@ -24,6 +24,10 @@ func consoleCmd(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageConsole)
 	}
 	if len(rest) == 1 {
+		switch rest[0] {
+		case "attach", "detach", "logs", "inspect":
+			return errs.Fail(errs.ExitUsage, cli.UsageConsole)
+		}
 		return vm.AttachCmd(rest)
 	}
 	verb, args := rest[0], rest[1:]

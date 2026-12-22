@@ -104,6 +104,7 @@ network/security parameters are inherited from koto.yml; CLI flags always overri
   --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
   --dns IP                    Custom guest DNS resolver (repeatable)
+  --networking deny|allowlist|allow-all  Canonical networking mode (koto.yml networking: parity)
   --egress nat|none|restricted  Outbound policy (default: deny ALL — even
                               apt/apk/pip/npm updates and DNS fail with no
                               baked allow. nat = open outbound, your explicit
@@ -197,10 +198,12 @@ in a throwaway builder microVM on KVM hosts, labelled chroot fallback
 without KVM or with KOTO_BUILDER_VM=0, never on host, output direct
 ext4/squashfs).
 No Railpack, no BuildKit, no Dockerfile builds.
-FIREWALL IS MANDATORY: no firewall: block in koto.yml = deny all in+out
-baked into the image (apt/apk/pip/npm updates inside the VM will fail).
-Add firewall: allow_out for exactly what the VM may reach, or egress: nat
-to explicitly open outbound (your responsibility, dev only). Build steps
+NETWORKING IS MANDATORY: no networking: block in koto.yml = mode deny,
+deny all in+out baked into the image (apt/apk/pip/npm/DNS will fail).
+Use networking: {mode: allowlist, allow_out: [...]} for exactly what
+the VM may reach, or networking: {mode: allow-all} to explicitly open
+outbound (your responsibility, dev only). Legacy firewall:/egress:
+still work; mixing them with networking: is an error. Build steps
 (packages/run) execute in a host chroot with host network — NOT
 firewalled; trusted recipes only. Baked policy governs the running VM.
 --plan accepts packer plan
@@ -747,6 +750,7 @@ to clear it.
 	UsageVmNetworkInterfaceRateLimitRm  = "usage: koto vm network-interface rate-limit rm VM IFACE-ID"
 	UsageVmNetworkInterfaceRateLimitSet = "usage: koto vm network-interface rate-limit set VM IFACE-ID [--rx-bw BYTES] [--rx-refill MS] [--rx-burst BYTES] [--rx-ops N] [--rx-ops-refill MS] [--tx-bw BYTES] [--tx-refill MS] [--tx-burst BYTES] [--tx-ops N] [--tx-ops-refill MS]  (at least one direction; the other is left unchanged)"
 	UsageVmNetworkInterfaceSet          = "usage: koto vm network-interface set VM IFACE-ID [--mtu N] [--dmb-size-mib N] [--mac MAC] [--host-dev TAP] [--rx-bw BYTES] [--tx-bw BYTES]"
+	UsageVmNetworkInterfaceMacSet       = "usage: koto vm network-interface mac set VM IFACE-ID MAC"
 	UsageVmNetworkInterfaceRm           = "usage: koto vm network-interface rm VM [IFACE-ID] [--force]"
 	UsageVmNetworkLs                    = "usage: koto vm network ls NAME"
 	UsageVmNetworkRemove                = "usage: koto vm network remove NAME NETWORK"

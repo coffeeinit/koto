@@ -2,6 +2,38 @@
 
 ## v1.0.0-beta.2 — proposed, not tagged (deny-default + scale)
 
+### v1 command-loop closure + canonical networking:
+- Audited every command in `docs/koto-cli-docker-v1-release.md`
+  against the CLI: **385 leaf/alias commands** — 211
+  implemented+tested, 90 implemented-untested (help/no-args
+  smoke-probed), 82 blocked-no-KVM (routed+validated, need a
+  running VM/Firecracker host to prove), 2 stub-notbuilt
+  (`vm vsock listen`, remote `upgrade`), 0 missing. Matrix:
+  `docs/COMMANDS.md`; drift guard `commands_test.go` /
+  `make commands-check` fails if doc and CLI registry disagree.
+- Fixed misrouted no-args paths: `console attach|detach|logs|inspect`,
+  `vm config show|diff|export|apply|validate|full`,
+  `vm network-interface mac set`, `port <vm>`, `port publish|update`
+  validation order.
+- **Canonical `networking:` in koto.yml** (simple, full
+  services/defaults/networks, compose, apply):
+  `mode: deny|allowlist|allow-all` + `allow_out`/`allow_in`.
+  Omitted = deny baked into image (apt/apk/pip/DNS fail).
+  `allowlist` requires entries; `deny`+lists and
+  `allow-all`+`allow_out` are validation errors. `allow-all` =
+  legacy `egress: nat` (explicit user decision, inbound deny,
+  metadata/LAN/loopback blocked, baked OPEN + warnings).
+  Legacy `firewall:`/`egress:`/`outbound:`/`inbound:` still work,
+  mapped to modes; mixing with `networking:` is an error.
+  Baked mode in image policy + `org.koto.networking.mode` OCI
+  label; `koto images` NETWORKING column; build/run print
+  `networking: <mode>`. CLI: `--networking deny|allowlist|allow-all`.
+  Examples migrated; `examples/legacy-firewall/` kept labelled.
+- Positioning: koto is a CLI layer over Firecracker (microVM/
+  jailer/seccomp/vsock/snapshot) + host Linux (TAP/bridge/nft/DNS),
+  not a new VMM/firewall. Firecracker does no traffic filtering;
+  koto translates domain allowlists to host DNS + per-VM nft rules.
+
 ### BREAKING: deny-default firewall baked into every image
 - **No baked allow = no access.** Images built/pulled/converted/loaded
   without a `firewall:` policy now carry explicit deny-all (in + out)

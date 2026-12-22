@@ -20,15 +20,16 @@ import (
 
 // ImagePolicy is the isolation policy baked into an image.
 type ImagePolicy struct {
-	Default      string   `json:"Default"` // deny|nat (deny = deny both ways except allows)
-	AllowOut     []string `json:"AllowOut,omitempty"`
-	AllowIn      []string `json:"AllowIn,omitempty"`
-	Jailer       bool     `json:"Jailer"`
-	Seccomp      string   `json:"Seccomp,omitempty"`
-	User         string   `json:"User,omitempty"`
-	RootfsFormat string   `json:"RootfsFormat,omitempty"`
-	Exposed      []string `json:"Exposed,omitempty"`
-	Profile      string   `json:"Profile,omitempty"` // e.g. ai-agent; travels with image
+	Default        string   `json:"Default"`                  // deny|nat (deny = deny both ways except allows)
+	NetworkingMode string   `json:"NetworkingMode,omitempty"` // deny|allowlist|allow-all (canonical koto.yml networking:)
+	AllowOut       []string `json:"AllowOut,omitempty"`
+	AllowIn        []string `json:"AllowIn,omitempty"`
+	Jailer         bool     `json:"Jailer"`
+	Seccomp        string   `json:"Seccomp,omitempty"`
+	User           string   `json:"User,omitempty"`
+	RootfsFormat   string   `json:"RootfsFormat,omitempty"`
+	Exposed        []string `json:"Exposed,omitempty"`
+	Profile        string   `json:"Profile,omitempty"` // e.g. ai-agent; travels with image
 }
 
 // PolicyFromYML builds the baked policy from koto.yml runtime fields.
@@ -43,6 +44,10 @@ func PolicyFromYML(y *KotoYML) *ImagePolicy {
 	p.AllowIn = append([]string{}, dr.InboundAllow...)
 	if dr.Egress == "nat" {
 		p.Default = "nat"
+	}
+	p.NetworkingMode = dr.NetworkingMode
+	if p.NetworkingMode == "" {
+		p.NetworkingMode = network.ModeFor(dr.Egress, p.AllowOut, p.AllowIn)
 	}
 	if dr.Seccomp != "" {
 		p.Seccomp = dr.Seccomp
@@ -74,6 +79,10 @@ func PolicyForImage(y *KotoYML, yi YMLImage) *ImagePolicy {
 		if yi.Egress == "nat" {
 			p.Default = "nat"
 		}
+		p.NetworkingMode = yi.NetworkingMode
+		if p.NetworkingMode == "" {
+			p.NetworkingMode = network.ModeFor(yi.Egress, p.AllowOut, p.AllowIn)
+		}
 	}
 	if yi.Profile != "" {
 		p.Profile = yi.Profile
@@ -94,14 +103,27 @@ func PolicyForImage(y *KotoYML, yi YMLImage) *ImagePolicy {
 }
 
 // Summary is the build/inspect one-liner.
+// Mode returns the canonical networking mode, deriving it for
+// legacy records that predate the field.
+func (p *ImagePolicy) Mode() string {
+	if p == nil {
+		return network.NetworkingDeny
+	}
+	if p.NetworkingMode != "" {
+		return p.NetworkingMode
+	}
+	egress := ""
+	if p.Default == "nat" {
+		egress = "nat"
+	}
+	return network.ModeFor(egress, p.AllowOut, p.AllowIn)
+}
+
 func (p *ImagePolicy) Summary() string {
 	if p == nil {
-		return "firewall: default deny (in: deny, out: deny) [no baked policy: pulled/legacy image]"
+		return "networking: deny (in: deny, out: deny) [no baked policy: pulled/legacy image]"
 	}
-	if p.Default == "nat" {
-		return "firewall: outbound OPEN (egress: nat baked into image), inbound deny except published ports"
-	}
-	return network.FirewallSummary("", p.AllowOut, p.AllowIn) + " [baked into image]"
+	return network.NetworkingSummary(p.Mode(), p.AllowOut, p.AllowIn) + " [baked into image]"
 }
 
 // IsolationSummary is the second build line.
@@ -135,6 +157,7 @@ func mirrorPolicyLabels(img *Image) {
 		img.Config.Labels = map[string]string{}
 	}
 	l := img.Config.Labels
+	l["org.koto.networking.mode"] = p.Mode()
 	l["org.koto.firewall.default"] = p.Default
 	l["org.koto.firewall.allow_out"] = strings.Join(p.AllowOut, ",")
 	l["org.koto.firewall.allow_in"] = strings.Join(p.AllowIn, ",")
@@ -152,8 +175,15 @@ func mirrorPolicyLabels(img *Image) {
 // pulled foreign images then get deny-default at run time.
 func PolicyFromLabels(labels map[string]string) *ImagePolicy {
 	def, ok := labels["org.koto.firewall.default"]
-	if !ok || def == "" {
+	mode := labels["org.koto.networking.mode"]
+	if (!ok || def == "") && mode == "" {
 		return nil
+	}
+	if def == "" {
+		def = "deny"
+		if mode == network.NetworkingAllowAll {
+			def = "nat"
+		}
 	}
 	split := func(s string) []string {
 		if strings.TrimSpace(s) == "" {
@@ -162,12 +192,13 @@ func PolicyFromLabels(labels map[string]string) *ImagePolicy {
 		return strings.Split(s, ",")
 	}
 	return &ImagePolicy{
-		Default:  def,
-		AllowOut: split(labels["org.koto.firewall.allow_out"]),
-		AllowIn:  split(labels["org.koto.firewall.allow_in"]),
-		Jailer:   labels["org.koto.isolation.jailer"] != "false",
-		Seccomp:  labels["org.koto.isolation.seccomp"],
-		Profile:  labels["org.koto.profile"],
+		Default:        def,
+		NetworkingMode: mode,
+		AllowOut:       split(labels["org.koto.firewall.allow_out"]),
+		AllowIn:        split(labels["org.koto.firewall.allow_in"]),
+		Jailer:         labels["org.koto.isolation.jailer"] != "false",
+		Seccomp:        labels["org.koto.isolation.seccomp"],
+		Profile:        labels["org.koto.profile"],
 	}
 }
 

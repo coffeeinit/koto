@@ -10,8 +10,8 @@ profile: ai-agent
 ttl: 30m
 cpus: 2
 memory: 512M
-firewall:
-  default: deny
+networking:
+  mode: allowlist
   allow_out:
     - "proxy.golang.org:443"
     - "sum.golang.org:443"

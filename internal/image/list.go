@@ -33,17 +33,16 @@ func ImagesCmd(rest []string) error {
 		return errs.Fail(errs.ExitUsage, "images takes no arguments")
 	}
 	var rows []map[string]any
-	cols := []cli.Column{{Key: "Repository", Header: "REPOSITORY"}, {Key: "Tag", Header: "TAG"}, {Key: "ImageID", Header: "IMAGE ID"}, {Key: "Size", Header: "SIZE"}, {Key: "Firewall", Header: "FIREWALL"}, {Key: "Created", Header: "CREATED"}}
+	cols := []cli.Column{{Key: "Repository", Header: "REPOSITORY"}, {Key: "Tag", Header: "TAG"}, {Key: "ImageID", Header: "IMAGE ID"}, {Key: "Size", Header: "SIZE"}, {Key: "Firewall", Header: "NETWORKING"}, {Key: "Created", Header: "CREATED"}}
 	if digests {
 		cols = append(cols[:2], append([]cli.Column{{Key: "Digest", Header: "DIGEST"}}, cols[2:]...)...)
 	}
 	for _, img := range ListImages() {
 		fw := "deny"
 		if img.Config.Policy != nil {
-			if img.Config.Policy.Default == "nat" {
-				fw = "OPEN(nat)"
-			} else if len(img.Config.Policy.AllowOut) > 0 {
-				fw = "deny+allow_out"
+			fw = img.Config.Policy.Mode()
+			if fw == "allow-all" {
+				fw = "allow-all OPEN"
 			}
 		}
 		rows = append(rows, map[string]any{

@@ -5,7 +5,7 @@ BIN        := bin/koto
 INIT_BIN   := bin/koto-init
 PREFIX     ?= /usr/local/bin
 
-.PHONY: koto koto-init koto-full build-all fmt fmt-check vet test test-race install clean size
+.PHONY: koto koto-init koto-full build-all fmt fmt-check vet test test-race commands-check install clean size
 
 # Host CLI + single-binary fallback /koto-init (CGO_ENABLED=0 for fully static binary).
 koto:
@@ -41,6 +41,10 @@ vet:
 
 test:
 	go test ./...
+
+# V1 command-loop drift guard: doc vs registry vs dispatch/help.
+commands-check:
+	go test -run TestV1CommandInventory -count=1 .
 
 test-race:
 	go test -race -v ./...

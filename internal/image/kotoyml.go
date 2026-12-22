@@ -38,6 +38,8 @@ type YMLNetwork struct {
 	OutboundDeny     []string
 	Inbound          string // deny|allow
 	InboundAllow     []string
+	NetworkingMode   string
+	NetworkingErr    string
 	Labels           map[string]string
 }
 
@@ -85,11 +87,13 @@ type YMLImage struct {
 	UsesDockerfile bool
 	// Per-image baked firewall (images.<name>.firewall): each agent
 	// type carries its own allowlist, even in a multi-image file.
-	Profile     string
-	Egress      string
-	AllowOut    []string
-	AllowIn     []string
-	HasFirewall bool
+	Profile        string
+	Egress         string
+	AllowOut       []string
+	AllowIn        []string
+	HasFirewall    bool
+	NetworkingMode string
+	NetworkingErr  string
 }
 
 // YMLKernel describes a kernel under kernels: in koto.yml (koto: 1).
@@ -156,6 +160,8 @@ type YMLService struct {
 	EgressAllow      []string
 	EgressDeny       []string
 	InboundAllow     []string
+	NetworkingMode   string
+	NetworkingErr    string
 	Profile          string // e.g. ai-agent
 	Replicas         int    // replicas: N -> name-001..name-NNN (0/1 = single VM)
 	TTL              string // e.g. 30m, 2h (supervisor kills VM after)
@@ -348,6 +354,17 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			Labels:        strMap(yamlx.Map(nm["labels"])),
 		}
 		applyFirewallBlock(yamlx.Map(nm["firewall"]), &netRec.Outbound, &netRec.OutboundAllow, &netRec.InboundAllow)
+		if nw := yamlx.Map(nm["networking"]); len(nw) > 0 {
+			parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(nm))
+			if perr != nil {
+				netRec.NetworkingErr = perr.Error()
+			} else {
+				netRec.NetworkingMode = parsed.Mode
+				netRec.Outbound = parsed.Egress()
+				netRec.OutboundAllow = parsed.AllowOut
+				netRec.InboundAllow = parsed.AllowIn
+			}
+		}
 		if bVal, ok := yamlx.BoolOk(nm["isolate_localhost"]); ok {
 			netRec.IsolateLocalhost = &bVal
 		}
@@ -503,6 +520,18 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 		img.HasFirewall = true
 		applyFirewallBlock(fw, &img.Egress, &img.AllowOut, &img.AllowIn)
 	}
+	if nw := yamlx.Map(im["networking"]); len(nw) > 0 {
+		parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(im))
+		if perr != nil {
+			img.NetworkingErr = perr.Error()
+		} else {
+			img.HasFirewall = true
+			img.NetworkingMode = parsed.Mode
+			img.Egress = parsed.Egress()
+			img.AllowOut = parsed.AllowOut
+			img.AllowIn = parsed.AllowIn
+		}
+	}
 	if bMap := yamlx.Map(im["build"]); len(bMap) > 0 {
 		if img.Context == "" {
 			img.Context = yamlx.Str(bMap["context"])
@@ -594,6 +623,22 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 		fw = yamlx.Map(defaults["firewall"])
 	}
 	applyFirewallBlock(fw, &s.Egress, &s.EgressAllow, &s.InboundAllow)
+	nw := yamlx.Map(sm["networking"])
+	if len(nw) == 0 {
+		nw = yamlx.Map(defaults["networking"])
+	}
+	if len(nw) > 0 {
+		legacy := network.LegacyNetworkingKeys(sm) || network.LegacyNetworkingKeys(defaults)
+		parsed, perr := network.ParseNetworkingBlock(nw, legacy)
+		if perr != nil {
+			s.NetworkingErr = perr.Error()
+		} else {
+			s.NetworkingMode = parsed.Mode
+			s.Egress = parsed.Egress()
+			s.EgressAllow = parsed.AllowOut
+			s.InboundAllow = parsed.AllowIn
+		}
+	}
 	s.Profile = firstNonEmpty(yamlx.Str(sm["profile"]), yamlx.Str(defaults["profile"]))
 	s.Replicas = yamlx.Int(sm["replicas"])
 	s.TTL = firstNonEmpty(yamlx.Str(sm["ttl"]), yamlx.Str(sm["timeout"]), yamlx.Str(defaults["ttl"]))
@@ -778,6 +823,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 		issues = append(issues, fmt.Sprintf("koto schema version must be 1, got %d", y.Koto))
 	}
 	for _, n := range y.Networks {
+		if n.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("network %s: %s", n.Name, n.NetworkingErr))
+		}
 		if err := util.ValidName("network", n.Name); err != nil {
 			issues = append(issues, err.Error())
 		}
@@ -827,6 +875,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 	}
 	for _, img := range y.Images {
+		if img.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("image %s: %s", img.Name, img.NetworkingErr))
+		}
 		if _, err := network.ValidateAllowEntries(append(append([]string{}, img.AllowOut...), img.AllowIn...)); err != nil {
 			issues = append(issues, fmt.Sprintf("image %s: %v", img.Name, err))
 		}
@@ -835,6 +886,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 	}
 	for _, s := range y.Services {
+		if s.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("service %s: %s", s.Name, s.NetworkingErr))
+		}
 		if err := util.ValidName("service", s.Name); err != nil {
 			issues = append(issues, err.Error())
 		}
@@ -884,6 +938,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid image_format %q", s.Name, d.ID, d.ImageFormat))
 			}
 		}
+	}
+	if y.DefaultRun.NetworkingErr != "" && len(y.Services) == 0 && len(y.Images) == 0 {
+		issues = append(issues, y.DefaultRun.NetworkingErr)
 	}
 	if _, err := network.ValidateAllowEntries(append(append([]string{}, y.DefaultRun.EgressAllow...), y.DefaultRun.InboundAllow...)); err != nil {
 		issues = append(issues, err.Error())

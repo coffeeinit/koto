@@ -57,6 +57,9 @@ type service struct {
 	Replicas          int // deploy.replicas (0/1 = single VM)
 	ReplicaIndex      int // 1-based when expanded by up()
 	DependsOn         []string
+	NetworkingMode    string
+	AllowOut          []string
+	AllowIn           []string
 	DependsCond       map[string]string // service -> condition
 }
 
@@ -86,7 +89,8 @@ var serviceKeys = map[string]bool{
 	"memory": true, "deploy": true, "restart": true, "depends_on": true,
 	"networks": true, "hostname": true, "container_name": true,
 	"working_dir": true, "user": true, "dns": true, "stop_signal": true,
-	"stop_grace_period": true, "healthcheck": true,
+	"stop_grace_period": true, "healthcheck": true, "networking": true,
+	"firewall": true, "egress": true, "egress_allow": true, "inbound_allow": true,
 }
 
 func unsupported(where, key string) error {
@@ -316,6 +320,30 @@ func parseService(name string, sm map[string]any, dir string, cf *composeFile) (
 	}
 	if err := parseHealthcheck(where, sm["healthcheck"], &s); err != nil {
 		return service{}, err
+	}
+	if nw := yamlx.Map(sm["networking"]); len(nw) > 0 {
+		parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(sm))
+		if perr != nil {
+			return service{}, errs.Fail(errs.ExitUsage, "%s: %v", where, perr)
+		}
+		s.NetworkingMode = parsed.Mode
+		s.AllowOut = parsed.AllowOut
+		s.AllowIn = parsed.AllowIn
+	} else if fw := yamlx.Map(sm["firewall"]); len(fw) > 0 || yamlx.Str(sm["egress"]) != "" {
+		// Legacy firewall:/egress: mapped to networking mode.
+		s.AllowOut = yamlx.StrList(sm["egress_allow"])
+		s.AllowIn = yamlx.StrList(sm["inbound_allow"])
+		if v := yamlx.StrList(fw["allow_out"]); len(v) > 0 {
+			s.AllowOut = v
+		}
+		if v := yamlx.StrList(fw["allow_in"]); len(v) > 0 {
+			s.AllowIn = v
+		}
+		egress := yamlx.Str(sm["egress"])
+		if d := yamlx.Str(fw["default"]); d == "allow" || d == "open" || d == "nat" {
+			egress = "nat"
+		}
+		s.NetworkingMode = network.ModeFor(egress, s.AllowOut, s.AllowIn)
 	}
 	return s, nil
 }

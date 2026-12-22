@@ -182,6 +182,10 @@ func VMGroup(rest []string, c Cmds) error {
 		return MachineConfigCmd(args)
 	case "config":
 		if len(args) == 1 {
+			switch args[0] {
+			case "show", "diff", "export", "apply", "validate", "full":
+				return ConfigCmd(args) // verb without VM: usage, not a VM named "show"
+			}
 			return ConfigCmd([]string{"show", args[0]}) // spec §6: vm config NAME
 		}
 		return ConfigCmd(args)

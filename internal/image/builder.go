@@ -272,9 +272,9 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	rep.internal(fmt.Sprintf("transferring context: %s", formatTransferSize(ctxSize)), time.Since(tCtx))
 	fwSummary := opts.FirewallSummary
 	if fwSummary == "" {
-		fwSummary = "firewall: default deny (in: deny, out: deny) — nothing goes out unless allow_out lists it in koto.yml"
+		fwSummary = "networking: deny (in: deny, out: deny) — nothing goes out unless networking allow_out lists it in koto.yml"
 	}
-	rep.plain("firewall", fwSummary, 0)
+	rep.plain("networking", fwSummary, 0)
 	for _, st := range steps {
 		if st.Instruction == "RUN" {
 			// Honesty: build steps are NOT firewalled. packages/run
@@ -286,7 +286,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		}
 	}
 	if opts.Policy != nil && opts.Policy.Default == "nat" {
-		rep.plain("warning", "this image bakes OPEN outbound egress (egress: nat); every VM from it can reach the internet unless run narrows it", 0)
+		rep.plain("warning", "this image bakes networking: allow-all (OPEN outbound, explicit user decision); every VM from it can reach the internet unless run narrows it", 0)
 	}
 
 	for _, st := range steps {

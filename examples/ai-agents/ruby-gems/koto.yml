@@ -10,8 +10,8 @@ profile: ai-agent
 ttl: 30m
 cpus: 2
 memory: 512M
-firewall:
-  default: deny
+networking:
+  mode: allowlist
   allow_out:
     - "rubygems.org:443"
     - "index.rubygems.org:443"

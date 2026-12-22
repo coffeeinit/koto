@@ -4,6 +4,11 @@ Status: v1.0.0-beta, single-host. Numbers below are arithmetic or
 measured in the dev sandbox (no KVM); VM boot/packet numbers need
 the KVM ramp in `docs/RELEASE-v1-beta.md`.
 
+Koto is the CLI layer over Firecracker + host Linux networking
+(not a new VMM/firewall); scale limits below are Firecracker/host
+limits, and domain allowlists are translated by koto to host
+DNS + nftables IP rules.
+
 ## 100 AI agents = per-type images, not one replica set
 
 Each agent type is its own image with its own baked `allow_out`

@@ -52,6 +52,7 @@ func PortGroup(rest []string) error {
 		if _, err := Load(verb); err == nil {
 			return PortGroup([]string{"ls", verb})
 		}
+		return errs.NotFound("vm", verb)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown port command %q", verb)
 }
@@ -97,14 +98,14 @@ func liveNetwork(v *KotoVM) (*network.Network, error) {
 }
 
 func portPublish(args []string) error {
+	if len(args) != 2 {
+		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
+	}
 	lock, err := lockPorts()
 	if err != nil {
 		return err
 	}
 	defer unlockPorts(lock)
-	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
-	}
 	v, err := Load(args[0])
 	if err != nil {
 		return err
@@ -138,14 +139,14 @@ func portPublish(args []string) error {
 }
 
 func portUpdate(args []string) error {
+	if len(args) != 2 {
+		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
+	}
 	lock, err := lockPorts()
 	if err != nil {
 		return err
 	}
 	defer unlockPorts(lock)
-	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
-	}
 	v, old, index, err := findPort(args[0])
 	if err != nil {
 		return err

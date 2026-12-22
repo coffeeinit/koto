@@ -17,10 +17,10 @@ networks:
     subnet: 172.24.0.0/24
     gateway: 172.24.0.1
     isolate_localhost: true
-    outbound: restricted
-    outbound_allow:
-      - "1.1.1.1/32:443/tcp"
-    inbound: deny
+    networking:
+      mode: allowlist
+      allow_out:
+        - "1.1.1.1/32:443/tcp"
 
 volumes:
   app-assets:
@@ -46,6 +46,7 @@ services:
     networks: [sandbox-net]
     volumes:
       - "scratch:/workspace"
-    egress: restricted
-    egress_allow:
-      - "1.1.1.1/32:443/tcp"
+    networking:
+      mode: allowlist
+      allow_out:
+        - "1.1.1.1/32:443/tcp"

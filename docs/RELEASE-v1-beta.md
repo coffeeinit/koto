@@ -20,6 +20,19 @@ Single-host beta. KVM verification pending. Not GA.
 - Capacity admission, `koto host capacity`, Prometheus metrics,
   replicas (same-policy), scheduler primitives, heartbeat capacity.
 
+## v1 command-loop closure
+
+385 documented leaf/alias commands audited vs CLI: 211
+implemented+tested, 90 implemented-untested (smoke-probed),
+82 blocked-no-KVM, 2 stub-notbuilt (`vm vsock listen`, remote
+`upgrade`), 0 missing. See `docs/COMMANDS.md`; guard:
+`make commands-check`. Canonical `networking: {mode:
+deny|allowlist|allow-all, allow_out, allow_in}` in koto.yml
+(legacy `firewall:`/`egress:` mapped, mixing = error); mode
+baked into image + `org.koto.networking.mode` label.
+Koto is a CLI layer over Firecracker + host Linux networking,
+not a new VMM/firewall primitive.
+
 ## Not in beta
 
 Multi-node scheduling/overlay, service DNS, rolling updates, LB,

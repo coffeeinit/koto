@@ -22,7 +22,7 @@ func TestImagePolicyBakedAndTamperEvident(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	for _, want := range []string{"=> firewall: default deny", "allow_out: api.openai.com:443", "=> isolation: jailer on, seccomp advanced"} {
+	for _, want := range []string{"=> networking: allowlist", "allow_out: api.openai.com:443", "=> isolation: jailer on, seccomp advanced"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("build output missing %q:\n%s", want, out)
 		}

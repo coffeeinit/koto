@@ -2073,6 +2073,9 @@ func NetworkInterfaceCmd(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceD0F8)
 	}
 	verb := rest[0]
+	if verb == "mac" && !(len(rest) == 5 && rest[1] == "set") {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceMacSet)
+	}
 	if verb == "rate-limit" {
 		if len(rest) < 2 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmNetworkInterfaceRateLimit)

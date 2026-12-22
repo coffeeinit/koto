@@ -5,13 +5,29 @@ Status: v1.0.0-beta, single-host, KVM verification pending. Not GA.
 ## The one rule
 
 **No baked allow = no access.** Every image carries an explicit
-firewall policy baked in at creation time. No `firewall:` block in
-`koto.yml` means deny all inbound and outbound — even `apt update`,
+firewall policy baked in at creation time. No `networking:` block in
+`koto.yml` means mode deny: deny all inbound and outbound — even `apt update`,
 `apk update`, `pip install`, `npm install`, DNS, NTP and telemetry
 fail. To reach anything, bake `allow_out` for exactly that host, or
 explicitly write `egress: nat` (below). There is no silent open path:
 build, packer, OCI pull, convert and load all stamp a deny policy
 into the image record when the source carries none.
+
+## Who provides what
+
+Koto is a CLI layer, not a VMM and not a firewall primitive.
+Firecracker provides the microVM, jailer, seccomp, vsock and
+snapshots. Host Linux provides TAP/bridge/nftables/DNS. Firecracker
+does no traffic filtering and knows no domains. Koto translates the
+user's domain `allow_out`/`allow_in` (koto.yml, baked into the image)
+into host DNS-filter answers + per-VM nftables IP rules, deny by
+default, so nobody hand-writes IP firewall rules per VM.
+
+Canonical schema is `networking: {mode: deny|allowlist|allow-all, allow_out, allow_in}`
+(simple, full services/defaults/networks, compose, apply). Legacy
+`firewall:`/`egress:` map to the same modes; mixing both is an error.
+Mode is baked into the image (`org.koto.networking.mode` label) and
+shown in build/run/inspect output.
 
 ## Guest asks, host says no
 

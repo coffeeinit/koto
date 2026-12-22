@@ -20,6 +20,7 @@ tmpfs:
 jailer: true
 seccomp: advanced
 isolate_localhost: true
-egress: restricted
-egress_allow:
-  - "1.1.1.1/32:443/tcp"
+networking:
+  mode: allowlist
+  allow_out:
+    - "1.1.1.1/32:443/tcp"
