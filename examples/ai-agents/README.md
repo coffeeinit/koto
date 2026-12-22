@@ -7,7 +7,7 @@ nothing else, and so on. The policy travels with the image
 (`image.json` + OCI labels + `PolicyDigest`): save/load, push/pull
 or copy it to another host and the VM created there inherits exactly
 that allowlist. Networking is immutable at runtime: change the list
-in koto.yml and rebuild the image.
+in firecracker-build.yml and rebuild the image.
 
 | Image | Base | allow_out (everything else denied) |
 |---|---|---|
@@ -34,9 +34,9 @@ localhost are denied for every agent.
 
 ```bash
 # all agent images from the combined file
-koto build -f examples/ai-agents/koto.yml examples/ai-agents
+koto build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
 # one agent type
-koto build -f examples/ai-agents/python-pypi/koto.yml -t python-pypi:latest examples/ai-agents/python-pypi
+koto build -f examples/ai-agents/python-pypi/firecracker-build.yml -t python-pypi:latest examples/ai-agents/python-pypi
 koto images            # NETWORKING column shows allowlist
 koto image inspect python-pypi:latest
 ```
@@ -53,5 +53,5 @@ koto host capacity
 ```
 
 Copy your agent binary/script into the image (`copy:` in the
-per-agent koto.yml) before building for real use; the examples ship
+per-agent firecracker-build.yml) before building for real use; the examples ship
 a placeholder command so the policy shape builds as-is.

@@ -144,16 +144,16 @@ run packer-python $PACKER_EXPECT --timeout 600 "$KOTO" build --builder packer -t
 run packer-plan-invalid fail "$KOTO" build --plan "$WORK/js/package.json" "$WORK/js"
 run dockerfile-unsupported fail sh -c "mkdir -p $WORK/df && printf 'FROM alpine\n' > $WORK/df/Dockerfile && '$KOTO' build $WORK/df"
 
-section "koto.yml native build"
+section "firecracker.yml native build"
 mkdir -p "$WORK/yml"
-cat >"$WORK/yml/koto.yml" <<'EOF'
+cat >"$WORK/yml/firecracker.yml" <<'EOF'
 name: koto-test-yml
 tag: latest
 from: alpine:3.20
 format: squashfs
 cmd: ["/bin/sh","-c","echo yml-ok; sleep 3600"]
 EOF
-run build-koto-yml ok --timeout 300 "$KOTO" build -f "$WORK/yml/koto.yml" "$WORK/yml"
+run build-koto-yml ok --timeout 300 "$KOTO" build -f "$WORK/yml/firecracker.yml" "$WORK/yml"
 
 section "VM lifecycle (KVM)"
 if [ -e /dev/kvm ]; then
@@ -320,9 +320,9 @@ else
   db_matrix sqlite python:3.12-alpine /data
 fi
 
-section "koto.yml: combined build+runtime AND separate build/runner"
+section "firecracker.yml: combined build+runtime AND separate build/runner"
 mkdir -p "$WORK/combined" "$WORK/separate"
-cat >"$WORK/combined/koto.yml" <<EOF
+cat >"$WORK/combined/firecracker.yml" <<EOF
 name: koto-test-combined-$SUFFIX
 tag: latest
 from: alpine:3.20
@@ -331,9 +331,9 @@ cmd: ["/bin/sh","-c","echo combined-ok; sleep 3600"]
 cpus: 1
 memory: 256M
 EOF
-run yml-combined-build ok --timeout 300 "$KOTO" build -f "$WORK/combined/koto.yml" "$WORK/combined"
+run yml-combined-build ok --timeout 300 "$KOTO" build -f "$WORK/combined/firecracker.yml" "$WORK/combined"
 if [ -e /dev/kvm ]; then
-  run yml-combined-run ok --timeout 120 "$KOTO" run -d --name "koto-test-combined-$SUFFIX" -f "$WORK/combined/koto.yml"
+  run yml-combined-run ok --timeout 120 "$KOTO" run -d --name "koto-test-combined-$SUFFIX" -f "$WORK/combined/firecracker.yml"
   run yml-combined-wait ok wait_running "koto-test-combined-$SUFFIX"
   run yml-combined-exec ok exec_retry "koto-test-combined-$SUFFIX" /bin/sh -c 'echo combined-exec-ok'
   run yml-combined-rm ok "$KOTO" vm rm -f "koto-test-combined-$SUFFIX"
@@ -364,7 +364,7 @@ if [ -e /dev/kvm ]; then
 else skip yml-separate-apply "no /dev/kvm"; fi
 
 section "GitHub URL build: coffeeinit/tensemi via packer, run + curl"
-# Simple React one-pager (package.json, no koto.yml): packer must detect,
+# Simple React one-pager (package.json, no firecracker.yml): packer must detect,
 # install/build in builder rootfs, image must run and serve HTTP.
 if [ "${KOTO_TEST_GITHUB:-1}" != "1" ]; then
   skip github-tensemi "KOTO_TEST_GITHUB=0"

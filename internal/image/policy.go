@@ -5,7 +5,7 @@ package image
 // org.koto.networking.* / org.koto.isolation.* so it survives
 // push/pull/save/load, and covered by PolicyDigest so editing
 // image.json to widen policy is detected on load/run.
-// Immutable at runtime: change networking in koto.yml, rebuild.
+// Immutable at runtime: change networking in firecracker.yml, rebuild.
 
 import (
 	"crypto/sha256"
@@ -21,7 +21,7 @@ import (
 // ImagePolicy is the isolation policy baked into an image.
 type ImagePolicy struct {
 	Default        string   `json:"Default"`                  // deny|nat (deny = deny both ways except allows)
-	NetworkingMode string   `json:"NetworkingMode,omitempty"` // deny|allowlist|allow-all (canonical koto.yml networking:)
+	NetworkingMode string   `json:"NetworkingMode,omitempty"` // deny|allowlist|allow-all (canonical firecracker.yml networking:)
 	AllowOut       []string `json:"AllowOut,omitempty"`
 	AllowIn        []string `json:"AllowIn,omitempty"`
 	Jailer         bool     `json:"Jailer"`
@@ -32,7 +32,7 @@ type ImagePolicy struct {
 	Profile        string   `json:"Profile,omitempty"` // e.g. ai-agent; travels with image
 }
 
-// PolicyFromYML builds the baked policy from koto.yml runtime fields.
+// PolicyFromYML builds the baked policy from firecracker.yml runtime fields.
 // Default is deny unless networking mode is allow-all.
 func PolicyFromYML(y *KotoYML) *ImagePolicy {
 	p := &ImagePolicy{Default: "deny", Jailer: true, Seccomp: "advanced"}
@@ -65,7 +65,7 @@ func PolicyFromYML(y *KotoYML) *ImagePolicy {
 }
 
 // PolicyForImage is the baked policy for one image in a (possibly
-// multi-image) koto.yml: the file-level policy, overridden by the
+// multi-image) firecracker.yml: the file-level policy, overridden by the
 // image's own networking:/profile: block when present. This is what
 // makes per-agent images distinct: python-pypi and rust-crates can
 // share a rootfs shape yet carry disjoint allowlists and therefore
@@ -133,7 +133,7 @@ func (p *ImagePolicy) IsolationSummary() string {
 	}
 	jailer := "on"
 	if !p.Jailer {
-		jailer = "off (explicit in koto.yml)"
+		jailer = "off (explicit in firecracker.yml)"
 	}
 	ro := "ro"
 	if p.RootfsFormat == "ext4" {

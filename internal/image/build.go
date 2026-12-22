@@ -1,6 +1,8 @@
 package image
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,11 +21,37 @@ func BuildGroup(rest []string) error {
 		}
 		switch rest[1] {
 		case "ls":
+			asJSON := false
+			for _, a := range rest[2:] {
+				if a != "--json" {
+					return errs.Fail(errs.ExitUsage, cli.UsageBuildCache)
+				}
+				asJSON = true
+			}
+			// Stable --json shape (UI-ready): [{name,path,size_bytes}].
+			type cacheEntryJSON struct {
+				Name      string `json:"name"`
+				Path      string `json:"path"`
+				SizeBytes int64  `json:"size_bytes"`
+			}
+			out := []cacheEntryJSON{}
 			entries, _ := os.ReadDir(state.StatePath("tmp"))
 			for _, e := range entries {
 				if strings.HasPrefix(e.Name(), "kotobuild-") {
-					util.Outf("%s", e.Name())
+					if asJSON {
+						p := filepath.Join(state.StatePath("tmp"), e.Name())
+						out = append(out, cacheEntryJSON{Name: e.Name(), Path: p, SizeBytes: util.DirSize(p)})
+					} else {
+						util.Outf("%s", e.Name())
+					}
 				}
+			}
+			if asJSON {
+				b, err := json.MarshalIndent(out, "", "  ")
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(b)) // [] when none, never null
 			}
 			return nil
 		case "prune":
@@ -45,11 +73,11 @@ func BuildGroup(rest []string) error {
 }
 
 // Build implements `koto build` / `koto image build`. Detection order:
-// koto.yml (native) -> packer (JS/React, PHP, Python). No Railpack/BuildKit.
+// firecracker.yml (native) -> packer (JS/React, PHP, Python). No Railpack/BuildKit.
 // It only builds and stores microVM images and never starts a VM.
 func Build(rest []string) error {
 	var ymlFile, tag, fsFormat, builder, planFile string
-	var labels, stripPaths []string
+	var labels, stripPaths, buildArgs []string
 	var noCache, jsonProgress bool
 	fs := cli.NewFlags()
 	fs.Str("f,file", &ymlFile)
@@ -59,6 +87,7 @@ func Build(rest []string) error {
 	fs.Bool("ext4", &wantExt4)
 	fs.Bool("squashfs", &wantSquash)
 	fs.Slice("label,l", &labels)
+	fs.Slice("build-arg", &buildArgs)
 	fs.Slice("strip", &stripPaths)
 	fs.Bool("no-cache", &noCache)
 	fs.Bool("json", &jsonProgress)
@@ -78,14 +107,14 @@ func Build(rest []string) error {
 		return err
 	}
 	rep := newProgressReporter("build", jsonProgress)
-	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, noCache, rep); err != nil {
+	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, buildArgs, noCache, rep); err != nil {
 		rep.failed("build", err)
 		return err
 	}
 	return nil
 }
 
-func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths []string, noCache bool, rep *progressReporter) error {
+func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths, buildArgs []string, noCache bool, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -141,33 +170,45 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 		switch builder {
 		case "koto":
 			if kind != sourceKoto {
-				return errs.Fail(errs.ExitUsage, "--builder koto but no koto.yml in %s; add a koto.yml recipe or use --builder auto", contextDir)
+				return errs.Fail(errs.ExitUsage, "--builder koto but no firecracker-build.yml in %s; add a firecracker-build.yml recipe or use --builder auto", contextDir)
 			}
 		case "packer":
 			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
-		default: // auto: koto.yml -> packer -> dockerfile-unsupported -> error
+		default: // auto: firecracker.yml -> packer -> dockerfile-unsupported -> error
 			switch kind {
 			case sourcePacker:
 				return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
 			case sourceDockerfile:
 				return dockerfileUnsupported(detail)
 			case sourceNone:
-				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no koto.yml and no packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml). Add a koto.yml recipe (native, deterministic)", contextDir)
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker-build.yml and no packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml). Add a firecracker-build.yml recipe (native, deterministic)", contextDir)
 			}
 		}
 		ymlFile = filepath.Join(contextDir, detail)
 	}
 	if !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no koto.yml image recipe found in %s (add koto.yml or a packer-supported JS/PHP/Python app; or use koto pull/convert for OCI images)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no firecracker-build.yml image recipe found in %s (add firecracker-build.yml or a packer-supported JS/PHP/Python app; or use koto pull/convert for OCI images)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
-		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want koto.yml", ymlFile)
+		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want firecracker-build.yml", ymlFile)
 	}
 
 	y, err := LoadKotoYML(ymlFile)
 	if err != nil {
 		return err
+	}
+	for _, kv := range buildArgs {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || k == "" {
+			return errs.Fail(errs.ExitUsage, "--build-arg %q: want KEY=VALUE", kv)
+		}
+		for i := range y.Images {
+			if y.Images[i].Args == nil {
+				y.Images[i].Args = map[string]string{}
+			}
+			y.Images[i].Args[k] = v
+		}
 	}
 	if isGit && y.Name == "" && len(y.Images) == 1 && repoDefaultName != "" {
 		imgName := repoDefaultName
@@ -177,7 +218,7 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 		y.Images[0].Name = imgName
 	}
 	for _, s := range y.Unused {
-		util.Logf("warning: koto.yml section %q is not used during image build; ignoring it", s)
+		util.Logf("warning: %s section %q is not used during image build; ignoring it", filepath.Base(ymlFile), s)
 	}
 	return buildFromKotoYML(y, ymlFile, contextDir, tag, fsFormat, labels, stripPaths, rep)
 }
@@ -214,7 +255,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		defaultFS = "squashfs"
 	}
 	if len(y.Images) == 0 {
-		// Support legacy `version: 1` koto.yml single-image builds using source.image
+		// Support legacy `version: 1` firecracker.yml single-image builds using source.image
 		if y.SourceImage != "" {
 			imgName := tag
 			if imgName == "" && y.Name != "" {
@@ -241,7 +282,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 		if match, ok := findYMLImage(y, tag); ok {
 			selected = append(selected, match)
 		} else if len(y.Images) == 1 {
-			// Single-image koto.yml: -t names the output image, like
+			// Single-image firecracker.yml: -t names the output image, like
 			// docker build -t. It need not repeat name:/tag: in the file.
 			// Multi-image files keep -t as a selector (error below).
 			selected = append(selected, y.Images[0])
@@ -250,7 +291,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 			for _, yi := range y.Images {
 				names = append(names, yi.Name)
 			}
-			return errs.Fail(errs.ExitNotFound, "koto.yml image %q not found in %s (defined images: %s; use -t with one of these, or omit -t to build all)", tag, ymlPath, strings.Join(names, ", "))
+			return errs.Fail(errs.ExitNotFound, "firecracker.yml image %q not found in %s (defined images: %s; use -t with one of these, or omit -t to build all)", tag, ymlPath, strings.Join(names, ", "))
 		}
 	}
 
@@ -279,7 +320,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 				imgCtx = filepath.Join(filepath.Dir(ymlPath), yi.Context)
 			}
 		}
-		// CLI --format overrides koto.yml format; otherwise koto.yml format:/rootfs_format: overrides default squashfs.
+		// CLI --format overrides firecracker.yml format; otherwise firecracker.yml format:/rootfs_format: overrides default squashfs.
 		imgFS := defaultFS
 		if fsFormatCLI == "" && yi.RootfsFormat != "" {
 			imgFS = yi.RootfsFormat
@@ -320,7 +361,7 @@ func buildFromKotoYML(y *KotoYML, ymlPath, contextDir, tag, fsFormatCLI string, 
 }
 
 // EnsureImageForRun checks whether imageArg is available in the local Koto image store.
-// If not cached locally, it builds the image from ymlPath (or ./koto.yml if matching images.<name> exists)
+// If not cached locally, it builds the image from ymlPath (or ./firecracker.yml if matching images.<name> exists)
 // or otherwise pulls it from an OCI registry using Koto's pure-Go OCI v2 client.
 func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 	if pullPolicy == "" {
@@ -351,15 +392,10 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string) (*Image, error) {
 		}
 	}
 
-	// Missing locally (or --pull always): check koto.yml first so local image recipes build cleanly.
+	// Missing locally (or --pull always): check firecracker.yml first so local image recipes build cleanly.
 	resolvedYML := ymlPath
 	if resolvedYML == "" {
-		for _, cand := range []string{"koto.yml", "koto.yaml"} {
-			if util.FileExists(cand) {
-				resolvedYML = cand
-				break
-			}
-		}
+		resolvedYML = FindBuildConfigFile("")
 	}
 	if resolvedYML != "" && util.FileExists(resolvedYML) {
 		if y, err := LoadKotoYML(resolvedYML); err == nil {

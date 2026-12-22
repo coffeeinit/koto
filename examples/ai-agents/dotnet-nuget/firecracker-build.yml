@@ -1,0 +1,17 @@
+# Image build only: koto build -f firecracker-build.yml -t dotnet-nuget:latest .
+# networking.firewall here = baseline baked into the image.
+# .NET agent: NuGet only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: dotnet-nuget
+tag: latest
+from: distroless/cc
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "api.nuget.org:443"
+    allow_in: []

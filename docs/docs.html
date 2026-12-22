@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="Koto documentation: run Firecracker microVMs on one Linux host with Docker-style commands. Quick start, koto.yml, CLI reference and options.">
+<meta name="description" content="Koto documentation: run Firecracker microVMs on one Linux host with Docker-style commands. Quick start, firecracker.yml, CLI reference and options.">
 <title>koto — Docker-style CLI for Firecracker microVMs</title>
-<meta name="claude:search" content="Documentation site for Koto, a single static Go CLI that runs Firecracker microVMs on one Linux host with Docker-style commands. Laid out like the Docker CLI reference: top bar with search, left sidebar, long reading column with usage tables, command tables, option tables, examples, and an On this page column. Covers install, koto.yml, how it works, security, all commands, environment variables, exit codes, FAQ and roadmap. Blue and white, light only.">
+<meta name="claude:search" content="Documentation site for Koto, a single static Go CLI that runs Firecracker microVMs on one Linux host with Docker-style commands. Laid out like the Docker CLI reference: top bar with search, left sidebar, long reading column with usage tables, command tables, option tables, examples, and an On this page column. Covers install, firecracker.yml, how it works, security, all commands, environment variables, exit codes, FAQ and roadmap. Blue and white, light only.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap">
 <style>
 :root{--bg:#fff;--side:#FFF9E0;--ink:#1f1a17;--mute:#5f5650;--rule:#EADFBD;--acc:#C8102E;--accbg:#FFF0B3;--code:#FFFBEA;--on:#fff;--ok:#8a5a00;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -108,7 +108,7 @@ article #how{background:#111;border-radius:24px;padding:36px;--ink:#fff;--mute:#
 <div class="shell" id="top">
 <nav class="side links" aria-label="Documentation">
 <b>Get started</b><a href="index.html">Home</a><a href="#overview">Overview</a><a href="#install">Install and quick start</a>
-<b>Concepts</b><a href="#kotoyml">koto.yml</a><a href="#how">How it works</a><a href="#security">Security</a>
+<b>Concepts</b><a href="#kotoyml">firecracker.yml</a><a href="#how">How it works</a><a href="#security">Security</a>
 <b>Reference</b><a href="#cli">CLI commands</a><a href="#opts">Command options</a><a href="#env">Environment and exit codes</a>
 <b>More</b><a href="#faq">FAQ</a><a href="#roadmap">Roadmap</a>
 <b>Links</b><a href="https://github.com/coffeeinit/koto">Source on GitHub</a><a href="https://github.com/coffeeinit/koto/releases">Releases</a><a href="https://github.com/coffeeinit/koto/issues">Issues</a>
@@ -118,16 +118,16 @@ article #how{background:#111;border-radius:24px;padding:36px;--ink:#fff;--mute:#
 <p class="lead">Run Firecracker microVMs on one Linux host with Docker-style commands. One static Go binary, no daemon, no Dockerfile.</p>
 <table class="meta"><tr><th>Description</th><td>Hardware-isolated microVMs with a Docker-style CLI</td></tr><tr><th>Usage</th><td><code>koto COMMAND [ARGS]</code></td></tr><tr><th>Version</th><td>1.0.0-beta (not GA), MIT license</td></tr><tr><th>Requires</th><td>Linux with <code>/dev/kvm</code>, Firecracker and jailer, an uncompressed <code>vmlinux</code></td></tr></table>
 <h3>Extended description</h3>
-<p>Koto gives every workload its own kernel and runs it as a Firecracker microVM. It uses the workflow you know from Docker (<code>run</code>, <code>ps</code>, <code>exec</code>, <code>logs</code>, <code>cp</code>, <code>volume</code>, <code>network</code>) and describes images and VMs in a <code>koto.yml</code>.</p>
-<div class="term"><div class="tb"><span>Example</span></div><pre><span class="p">$</span> koto build -f koto.yml -t py-sandbox:latest .
-<span class="p">$</span> koto run -d --name py-test -f koto.yml py-sandbox:latest
+<p>Koto gives every workload its own kernel and runs it as a Firecracker microVM. It uses the workflow you know from Docker (<code>run</code>, <code>ps</code>, <code>exec</code>, <code>logs</code>, <code>cp</code>, <code>volume</code>, <code>network</code>) and describes images and VMs in a <code>firecracker.yml</code>.</p>
+<div class="term"><div class="tb"><span>Example</span></div><pre><span class="p">$</span> koto build -f firecracker.yml -t py-sandbox:latest .
+<span class="p">$</span> koto run -d --name py-test -f firecracker.yml py-sandbox:latest
 <span class="p">$</span> koto exec py-test python3 --version
 <span class="p">$</span> koto ps
 <span class="d">NAME      IMAGE               STATE</span>
 py-test   py-sandbox:latest   <span class="g">running</span></pre></div>
-<div class="note"><b>Note.</b> Koto never shells out to Docker and never reads a Dockerfile. Images come from <code>koto.yml</code> or from OCI pulls with Koto’s own client.</div></section>
+<div class="note"><b>Note.</b> Koto never shells out to Docker and never reads a Dockerfile. Images come from <code>firecracker.yml</code> or from OCI pulls with Koto’s own client.</div></section>
 
-<div class="cards"><a href="#install">Install and quick start</a><a href="#kotoyml">koto.yml</a><a href="#cli">CLI commands</a><a href="#faq">FAQ</a></div>
+<div class="cards"><a href="#install">Install and quick start</a><a href="#kotoyml">firecracker.yml</a><a href="#cli">CLI commands</a><a href="#faq">FAQ</a></div>
 <div class="blue"><h3>Small host.<br>Real microVMs.</h3><div class="bento"><div><b>1</b><span>static Go binary</span></div><div><b>1</b><span>Linux host</span></div><div><b>5</b><span>steps in the quick start</span></div></div></div>
 <div class="band" aria-hidden="true"><p>MINUS THE NOISE · MINUS THE NOISE · MINUS THE NOISE · MINUS THE NOISE · </p></div>
 <section id="install"><h2>Install and quick start</h2>
@@ -136,15 +136,15 @@ py-test   py-sandbox:latest   <span class="g">running</span></pre></div>
 <span class="p">$</span> sudo install -m 0755 bin/koto /usr/local/bin/koto</pre></div>
 <h3>2. Check your host</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto doctor</pre></div>
 <h3>3. Install a kernel</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default</pre></div>
-<h3>4. Create a koto.yml</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto init --simple   <span class="d"># or: koto init --full</span></pre></div>
-<h3>5. Build an image, then run a microVM</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto build -f koto.yml -t py-sandbox:latest .
-<span class="p">$</span> koto run -d --name py-test -f koto.yml py-sandbox:latest
+<h3>4. Create a firecracker.yml</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto init --simple   <span class="d"># or: koto init --full</span></pre></div>
+<h3>5. Build an image, then run a microVM</h3><div class="term"><div class="tb"><span>shell</span></div><pre><span class="p">$</span> koto build -f firecracker.yml -t py-sandbox:latest .
+<span class="p">$</span> koto run -d --name py-test -f firecracker.yml py-sandbox:latest
 <span class="p">$</span> koto exec py-test python3 --version</pre></div></section>
 
-<section id="kotoyml"><h2>koto.yml</h2>
-<p><code>koto build</code> reads only <code>koto.yml</code>. It runs your recipe (<code>from</code>, <code>packages</code>, <code>copy</code>, <code>symlinks</code>, <code>run</code>, <code>steps</code>), installs <code>/koto-init</code>, pairs a kernel and packs <code>rootfs.squashfs</code> (zstd, gzip, xz or lz4) or <code>rootfs.ext4</code>. <code>koto run -f koto.yml</code> inherits unset VM settings from the same file; flags always override.</p>
+<section id="kotoyml"><h2>firecracker.yml</h2>
+<p><code>koto build</code> reads only <code>firecracker.yml</code>. It runs your recipe (<code>from</code>, <code>packages</code>, <code>copy</code>, <code>symlinks</code>, <code>run</code>, <code>steps</code>), installs <code>/koto-init</code>, pairs a kernel and packs <code>rootfs.squashfs</code> (zstd, gzip, xz or lz4) or <code>rootfs.ext4</code>. <code>koto run -f firecracker.yml</code> inherits unset VM settings from the same file; flags always override.</p>
 <h3>Simple mode</h3>
-<div class="term"><div class="tb"><span>koto.yml</span></div><pre>name: py-sandbox
+<div class="term"><div class="tb"><span>firecracker.yml</span></div><pre>name: py-sandbox
 from: alpine:3.20
 format: squashfs
 packages: [python3, py3-pip, tini]
@@ -201,7 +201,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <tr><td><code>koto events</code></td><td>Stream events</td><td class="g">VM</td></tr>
 <tr><td><code>koto console</code></td><td>Open the microVM console</td><td class="g">VM</td></tr>
 <tr><td><code>koto vm</code></td><td>Firecracker controls: instance-info, machine-config, cpu-config, boot-source, drive, pmem, device-passthrough, network-interface, vsock, balloon, hotplug-memory, entropy, serial, mmds, enclave, export, import, api</td><td class="g">Firecracker</td></tr>
-<tr><td><code>koto build</code></td><td>Build an image from koto.yml</td><td class="g">Images</td></tr>
+<tr><td><code>koto build</code></td><td>Build an image from firecracker.yml</td><td class="g">Images</td></tr>
 <tr><td><code>koto image</code></td><td>Manage images</td><td class="g">Images</td></tr>
 <tr><td><code>koto convert</code></td><td>Convert an image</td><td class="g">Images</td></tr>
 <tr><td><code>koto pull</code></td><td>Pull an image with the built-in OCI client</td><td class="g">Images</td></tr>
@@ -218,12 +218,12 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <tr><td><code>koto jailer</code></td><td>Inspect the jailer: status, verify, config, cgroups, limits, netns, inspect</td><td class="g">Security</td></tr>
 <tr><td><code>koto security</code></td><td>Audit the host and manage seccomp profiles</td><td class="g">Security</td></tr>
 <tr><td><code>koto cpu-template</code></td><td>List, show, init and validate CPU templates</td><td class="g">Security</td></tr>
-<tr><td><code>koto apply</code></td><td>Create or update resources from a koto.yml</td><td class="g">Declarative</td></tr>
+<tr><td><code>koto apply</code></td><td>Create or update resources from a firecracker.yml</td><td class="g">Declarative</td></tr>
 <tr><td><code>koto diff</code></td><td>Show what apply would change</td><td class="g">Declarative</td></tr>
 <tr><td><code>koto get</code></td><td>Show resources</td><td class="g">Declarative</td></tr>
 <tr><td><code>koto delete</code></td><td>Delete resources</td><td class="g">Declarative</td></tr>
 <tr><td><code>koto compose</code></td><td>Run multi-service files</td><td class="g">Declarative</td></tr>
-<tr><td><code>koto init</code></td><td>Create a koto.yml (--simple or --full)</td><td class="g">Host</td></tr>
+<tr><td><code>koto init</code></td><td>Create a firecracker.yml (--simple or --full)</td><td class="g">Host</td></tr>
 <tr><td><code>koto doctor</code></td><td>Check KVM, Firecracker, jailer, kernel and tools</td><td class="g">Host</td></tr>
 <tr><td><code>koto system</code></td><td>Host-level information</td><td class="g">Host</td></tr>
 </tbody></table></div></section>
@@ -233,7 +233,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <div class="tw"><table><tr><th>Option</th><th>Description</th></tr>
 <tr><td><code>-d</code></td><td>Run in the background</td></tr>
 <tr><td><code>--name</code></td><td>Name the microVM</td></tr>
-<tr><td><code>-f koto.yml</code></td><td>Inherit VM, CPU template, network, volume, tmpfs, jailer and seccomp settings from the file</td></tr>
+<tr><td><code>-f firecracker.yml</code></td><td>Inherit VM, CPU template, network, volume, tmpfs, jailer and seccomp settings from the file</td></tr>
 <tr><td><code>--cpus</code></td><td>Number of vCPUs</td></tr>
 <tr><td><code>-p [HOST_IP:]HOST:GUEST[/tcp|udp]</code></td><td>Publish a port</td></tr>
 <tr><td><code>--tmpfs /cache:size=64M,mode=0755</code></td><td>Mount a RAM-backed filesystem</td></tr>
@@ -251,7 +251,7 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <tr><td><code>--inbound-allow</code></td><td>CIDR[:PORT] rules for inbound traffic</td></tr>
 <tr><td><code>--dns</code></td><td>DNS server IP</td></tr></table></div>
 <h3>koto build</h3>
-<div class="tw"><table><tr><th>Option</th><th>Description</th></tr><tr><td><code>-f koto.yml</code></td><td>Recipe to build from</td></tr><tr><td><code>-t name:tag</code></td><td>Name and tag the image</td></tr></table></div>
+<div class="tw"><table><tr><th>Option</th><th>Description</th></tr><tr><td><code>-f firecracker.yml</code></td><td>Recipe to build from</td></tr><tr><td><code>-t name:tag</code></td><td>Name and tag the image</td></tr></table></div>
 <h3>koto volume create</h3>
 <div class="term"><div class="tb"><span>Example</span></div><pre><span class="p">$</span> koto volume create --size 2G --format ext4 --seed ./seed --label DATA myvol</pre></div>
 <div class="tw"><table><tr><th>Option</th><th>Description</th></tr><tr><td><code>--size</code></td><td>Volume size</td></tr><tr><td><code>--format</code></td><td><code>ext4</code>, <code>squashfs</code> or <code>raw</code></td></tr><tr><td><code>--seed</code></td><td>Directory to seed the volume from</td></tr><tr><td><code>--label</code></td><td>Filesystem label</td></tr><tr><td><code>--read-only</code></td><td>Attach read-only</td></tr></table></div>
@@ -268,14 +268,14 @@ egress_allow: ["1.1.1.1/32:443"]</pre></div>
 <div class="tw"><table><tr><th>Exit code</th><th>Meaning</th></tr><tr><td><code>0</code></td><td>OK</td></tr><tr><td><code>1</code></td><td>Failed</td></tr><tr><td><code>2</code></td><td>Usage error or unimplemented</td></tr><tr><td><code>3</code></td><td>Not found</td></tr><tr><td><code>4</code></td><td>Host problem</td></tr><tr><td><code>5</code></td><td>Build failed</td></tr></table></div></section>
 
 <section id="faq"><h2>FAQ</h2>
-<details><summary>Does Koto need Docker?</summary><p>No. It never shells out to Docker or reads a Dockerfile. It builds from <code>koto.yml</code> and pulls images with its own pure-Go OCI client.</p></details>
+<details><summary>Does Koto need Docker?</summary><p>No. It never shells out to Docker or reads a Dockerfile. It builds from <code>firecracker.yml</code> and pulls images with its own pure-Go OCI client.</p></details>
 <details><summary>Where does my data live?</summary><p>On volumes. The root image is read-only, so you can remove and recreate a VM without losing volume data.</p></details>
 <details><summary>How do I reach a service in a VM?</summary><p>Publish a port with <code>-p [HOST_IP:]HOST:GUEST[/tcp|udp]</code>. Nothing is published by default.</p></details>
 <details><summary>Can a VM reach my host?</summary><p>Not by default. Opt out per VM with <code>--allow-localhost</code>.</p></details>
 <details><summary>Is there a registry?</summary><p>Yes, <code>koto-registry</code> is a companion OCI Distribution v2 server. Set <code>KOTO_REGISTRY</code>, and <code>KOTO_INSECURE_REGISTRY=1</code> for plain HTTP.</p></details></section>
 
 <section id="roadmap"><h2>Roadmap</h2>
-<ul class="l"><li><b>Beta.</b> CLI v1.0.0-beta: VM lifecycle, Firecracker controls, koto.yml builds, volumes, networks, snapshots, jailer, seccomp, local registry.</li><li><b>Next.</b> A web UI on top of the CLI API, and build from a GitHub URL.</li><li><b>Later.</b> Multi-machine support.</li></ul>
+<ul class="l"><li><b>Beta.</b> CLI v1.0.0-beta: VM lifecycle, Firecracker controls, firecracker.yml builds, volumes, networks, snapshots, jailer, seccomp, local registry.</li><li><b>Next.</b> A web UI on top of the CLI API, and build from a GitHub URL.</li><li><b>Later.</b> Multi-machine support.</li></ul>
 <p>Plans can change. Follow progress on <a href="https://github.com/coffeeinit/koto">GitHub</a>.</p></section>
 </article>
 <aside class="toc" aria-label="On this page"><b>On this page</b><div id="toc"></div></aside>
@@ -293,7 +293,7 @@ var f=document.getElementById('flt'),rows=[].slice.call(document.querySelectorAl
 f.oninput=function(){var q=f.value.trim().toLowerCase(),n=0;rows.forEach(function(r){var m=!q||r.textContent.toLowerCase().indexOf(q)>-1;r.style.display=m?'':'none';if(m)n++});nm.style.display=n?'none':'block'}})();
 </script>
 <script>
-(function(){var items=[['Overview','section','#overview'],['Install and quick start','section','#install'],['koto.yml','section','#kotoyml'],['How it works','section','#how'],['Security','section','#security'],['CLI commands','section','#cli'],['Command options','section','#opts'],['Environment and exit codes','section','#env'],['Roadmap','section','#roadmap'],['Does Koto need Docker?','FAQ','#faq'],['Where does my data live?','FAQ','#faq'],['How do I reach a service in a VM?','FAQ','#faq'],['Can a VM reach my host?','FAQ','#faq'],['Is there a registry?','FAQ','#faq']];
+(function(){var items=[['Overview','section','#overview'],['Install and quick start','section','#install'],['firecracker.yml','section','#kotoyml'],['How it works','section','#how'],['Security','section','#security'],['CLI commands','section','#cli'],['Command options','section','#opts'],['Environment and exit codes','section','#env'],['Roadmap','section','#roadmap'],['Does Koto need Docker?','FAQ','#faq'],['Where does my data live?','FAQ','#faq'],['How do I reach a service in a VM?','FAQ','#faq'],['Can a VM reach my host?','FAQ','#faq'],['Is there a registry?','FAQ','#faq']];
 document.querySelectorAll('#ct tbody tr').forEach(function(r){items.push([r.cells[0].textContent,r.cells[2].textContent,'#cli',r.cells[0].textContent])});
 var o=document.createElement('div');o.className='pal';o.innerHTML='<div class="pbox" role="dialog" aria-modal="true" aria-label="Search"><input type="search" placeholder="Search sections, commands, questions" aria-label="Search"><ul class="pl"></ul></div>';document.body.appendChild(o);
 var pi=o.querySelector('input'),pl=o.querySelector('ul'),sel=0,cur=[],fl=document.getElementById('flt');

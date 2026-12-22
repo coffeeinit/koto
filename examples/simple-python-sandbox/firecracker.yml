@@ -1,0 +1,18 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t py-sandbox:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: py-sandbox
+image: py-sandbox:latest
+workdir: /workspace
+cpus: 2
+memory: 512M
+cpu_template: C3
+tmpfs:
+  - "/tmp:size=64M,mode=1777"
+jailer: true
+seccomp: advanced
+isolate_localhost: true
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "1.1.1.1/32:443/tcp"

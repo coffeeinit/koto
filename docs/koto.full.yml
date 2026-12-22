@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=koto.schema.json
-# koto.full.yml - every key in the koto.yml format, used once.
+# koto.full.yml - every key in the firecracker.yml format, used once.
 # Desired-state file for `koto apply`. Targets Firecracker 1.19.0.
 #
 # Note: read-only / imperative Firecracker resources (GET responses,

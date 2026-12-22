@@ -1,0 +1,17 @@
+# Image build only: koto build -f firecracker-build.yml -t node-npm:latest .
+# networking.firewall here = baseline baked into the image.
+# Node agent: npm registry only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: node-npm
+tag: latest
+from: distroless/nodejs22
+format: squashfs
+cmd: ["node","-e","console.log(1)"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "registry.npmjs.org:443"
+    allow_in: []

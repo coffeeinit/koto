@@ -37,8 +37,13 @@ func Group(rest []string, h Hooks) error {
 		return GroupCmd(args, h)
 	case "tap", "bridge", "ip", "nat", "firewall", "route", "rate-limit":
 		return subresource(verb, args, h)
+	case "allow", "mode", "reset":
+		// Short aliases for network firewall allow|mode|reset.
+		return FirewallCmd(rest, h)
 	case "policy":
 		return PolicyCmd(args)
+	case "audit":
+		return AuditCmd(args)
 	case "dns":
 		return dnsCmd(args, h)
 	case "-h", "--help", "help":

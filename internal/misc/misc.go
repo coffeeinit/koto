@@ -14,7 +14,9 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// InitCmd implements koto init [--simple|--full|--compose]. It writes a starter koto.yml.
+// InitCmd implements koto init [--simple|--full|--compose]. It writes
+// the starter pair: firecracker-build.yml (image build only) +
+// firecracker.yml (run VM only). --compose writes only the run file.
 func InitCmd(rest []string) error {
 	mode := "default"
 	for _, arg := range rest {
@@ -31,38 +33,41 @@ func InitCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		}
 	}
-	path := "koto.yml"
-	if util.FileExists(path) {
-		return errs.Fail(errs.ExitFailed, "%s already exists", path)
+	for _, path := range []string{image.CanonicalBuildConfigName, image.CanonicalConfigName} {
+		if util.FileExists(path) {
+			return errs.Fail(errs.ExitFailed, "%s already exists", path)
+		}
 	}
-	var data []byte
+	if util.FileExists("koto.yml") {
+		return errs.Fail(errs.ExitFailed, "koto.yml already exists (legacy name; split it into firecracker-build.yml + firecracker.yml)")
+	}
+	var buildData, runData []byte
 	switch mode {
-	case "simple":
-		data = []byte(`name: my-sandbox
-tag: latest
-from: alpine:3.20
-format: squashfs
-packages: [ca-certificates, curl]
-symlinks:
-  /init: /sbin/tini
-workdir: /workspace
-cmd: ["/bin/sh"]
-
-# Optional microVM settings (used automatically by koto run -f koto.yml)
-cpus: 1
-memory: 256MiB
-cpu_template: None
-tmpfs:
-  - /tmp:size=64M,mode=1777
-# Jailer is on by default for new VMs when a usable binary is present;
-# true requires it (fail if unavailable), false opts out.
-jailer: true
-seccomp: advanced
-isolate_localhost: true
-egress: nat
-`)
+	case "compose":
+		runData = []byte("services:\n  app:\n    image: alpine:latest\n    command: [\"/bin/sh\"]\n")
 	case "full":
-		data = []byte(`koto: 1
+		buildData = []byte(`# Image build only: koto build -f firecracker-build.yml .
+# networking.firewall here is the baseline baked into the image.
+koto: 1
+name: my-sandbox
+images:
+  app:
+    from: alpine:3.20
+    format: squashfs
+    packages: [ca-certificates, curl, tini]
+    symlinks:
+      /init: /sbin/tini
+    cmd: ["/bin/sh"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out:
+          - "1.1.1.1/32:443"
+        allow_in: []
+`)
+		runData = []byte(`# Run VM only: koto apply -f firecracker.yml (build the image first).
+# networking.firewall here is the host-operator mutable allowlist.
+koto: 1
 name: my-sandbox
 
 defaults:
@@ -73,7 +78,12 @@ defaults:
   jailer: true
   seccomp: advanced
   isolate_localhost: true
-  egress: nat
+  networking:
+    firewall:
+      mode: allowlist
+      allow_out:
+        - "1.1.1.1/32:443"
+      allow_in: []
   tmpfs:
     - /tmp:size=64M,mode=1777
 
@@ -83,24 +93,17 @@ networks:
     subnet: 172.20.0.0/24
     gateway: 172.20.0.1
     isolate_localhost: true
-    outbound: restricted
-    outbound_allow:
-      - "1.1.1.1/32:443"
-    inbound: deny
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out:
+          - "1.1.1.1/32:443"
+        allow_in: []
 
 volumes:
   workspace:
     size: 1G
     format: ext4
-
-images:
-  app:
-    from: alpine:3.20
-    format: squashfs
-    packages: [ca-certificates, curl, tini]
-    symlinks:
-      /init: /sbin/tini
-    cmd: ["/bin/sh"]
 
 services:
   app:
@@ -109,30 +112,60 @@ services:
     volumes:
       - workspace:/workspace
 `)
-	case "compose":
-		data = []byte("services:\n  app:\n    image: alpine:latest\n    command: [\"/bin/sh\"]\n")
-	default:
-		data = []byte(`name: my-sandbox
+	default: // simple/default pair
+		buildData = []byte(`# Image build only: koto build -f firecracker-build.yml -t my-sandbox:latest .
+# networking.firewall here is the baseline baked into the image:
+# deny = no inbound/outbound at all (not even DNS/apt/pip).
+# To allow exactly what the VM may reach instead:
+#   networking:
+#     firewall:
+#       mode: allowlist
+#       allow_out: ["pypi.org:443"]
+#       allow_in: []
+name: my-sandbox
 tag: latest
 from: alpine:3.20
 format: squashfs
-packages: [ca-certificates, tini]
+packages: [ca-certificates, curl, tini]
 symlinks:
   /init: /sbin/tini
+workdir: /workspace
 cmd: ["/bin/sh"]
-
+networking:
+  firewall:
+    mode: deny
+`)
+		runData = []byte(`# Run VM only: koto run -f firecracker.yml
+# (build first: koto build -f firecracker-build.yml -t my-sandbox:latest .)
+# networking.firewall here is the host-operator mutable allowlist;
+# the baked baseline from the build file still applies.
+name: my-sandbox
+image: my-sandbox:latest
 cpus: 1
 memory: 256MiB
 cpu_template: None
 tmpfs:
   - /tmp:size=64M,mode=1777
+# Jailer is on by default for new VMs when a usable binary is present;
+# true requires it (fail if unavailable), false opts out.
+jailer: true
+seccomp: advanced
 isolate_localhost: true
+networking:
+  firewall:
+    mode: deny
 `)
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if buildData != nil {
+		if err := os.WriteFile(image.CanonicalBuildConfigName, buildData, 0o600); err != nil {
+			return errs.Fail(errs.ExitFailed, "%v", err)
+		}
+		util.Outf("%s", image.CanonicalBuildConfigName)
+	}
+	if err := os.WriteFile(image.CanonicalConfigName, runData, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	util.Outf("%s", path)
+	util.Outf("%s", image.CanonicalConfigName)
 	return nil
 }
 

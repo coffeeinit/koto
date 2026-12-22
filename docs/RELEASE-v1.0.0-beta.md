@@ -16,7 +16,7 @@ no daemon, no Dockerfiles.
 - **Images:** pure-Go OCI pull with dedup blob cache, per-layer retry,
   already-up-to-date cached check; squashfs (default, read-only +
   overlay/tmpfs writable paths) or ext4 rootfs, `--format` explicit.
-- **Builds:** YAML-only `koto.yml` (combined build+runtime or separate
+- **Builds:** YAML-only `firecracker.yml` (combined build+runtime or separate
   build/runner files), GitHub URL builds, and koto's own **packer**
   zero-config builder for JS/React, PHP/composer, Python — direct
   ext4/squashfs output. No Railpack, no BuildKit, no Dockerfile builds.
@@ -49,7 +49,7 @@ Verify downloads against `SHA256SUMS` in the release assets.
 - Live KVM verification is in progress on the owner's host; see
   [BETA-CHECKLIST.md](BETA-CHECKLIST.md) for proven vs pending items.
 - Packer builder-microVM isolation and jailed boot: implemented,
-  KVM proof pending. `koto.yml` steps run in a root chroot —
+  KVM proof pending. `firecracker.yml` steps run in a root chroot —
   trusted recipes only.
 - Remote `koto upgrade` download deferred until a signed release
   channel exists (`--check`/`--from` work).

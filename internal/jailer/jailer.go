@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -27,24 +28,29 @@ type Hooks struct {
 
 // Spec stores Firecracker jailer sandbox configuration for a microVM.
 type Spec struct {
-	Enabled       bool   `json:"Enabled"`
-	ChrootBaseDir string `json:"ChrootBaseDir,omitempty"`
-	UID           int    `json:"UID,omitempty"`
-	GID           int    `json:"GID,omitempty"`
-	NumaNode      int    `json:"NumaNode,omitempty"`
-	NetNS         string `json:"NetNS,omitempty"`
-	NewPidNS      bool   `json:"NewPidNS,omitempty"`
-	Daemonize     bool   `json:"Daemonize,omitempty"`
-	CgroupVersion string `json:"CgroupVersion,omitempty"` // "2" (default) or "1"
-	CPUQuotaUS    int    `json:"CPUQuotaUS,omitempty"`    // cgroup cpu.max quota per 100ms period
-	MemoryMiB     int    `json:"MemoryMiB,omitempty"`     // cgroup memory.max
-	PidsMax       int    `json:"PidsMax,omitempty"`       // cgroup pids.max
-	CPUSet        string `json:"CPUSet,omitempty"`        // cgroup cpuset.cpus
-	CPUWeight     int    `json:"CPUWeight,omitempty"`     // cgroup cpu.weight 1..10000
-	NoFile        int    `json:"NoFile,omitempty"`        // --resource-limit nofile
-	FSizeMiB      int    `json:"FSizeMiB,omitempty"`      // --resource-limit fsize
-	ParentCgroup  string `json:"ParentCgroup,omitempty"`  // --parent-cgroup
-	CPUSetMems    string `json:"CPUSetMems,omitempty"`    // cgroup cpuset.mems (NUMA)
+	Enabled       bool              `json:"Enabled"`
+	ID            string            `json:"ID,omitempty"`        // --id (default: VM name)
+	ExecFile      string            `json:"ExecFile,omitempty"`  // --exec-file (default: firecracker binary)
+	ExtraArgs     []string          `json:"ExtraArgs,omitempty"` // allowlist-validated extra jailer argv
+	ChrootBaseDir string            `json:"ChrootBaseDir,omitempty"`
+	UID           int               `json:"UID,omitempty"`
+	GID           int               `json:"GID,omitempty"`
+	NumaNode      int               `json:"NumaNode,omitempty"`
+	NetNS         string            `json:"NetNS,omitempty"`
+	NewPidNS      bool              `json:"NewPidNS,omitempty"`
+	Daemonize     bool              `json:"Daemonize,omitempty"`
+	CgroupVersion string            `json:"CgroupVersion,omitempty"` // "2" (default) or "1"
+	CPUQuotaUS    int               `json:"CPUQuotaUS,omitempty"`    // cgroup cpu.max quota per 100ms period
+	MemoryMiB     int               `json:"MemoryMiB,omitempty"`     // cgroup memory.max
+	PidsMax       int               `json:"PidsMax,omitempty"`       // cgroup pids.max
+	CPUSet        string            `json:"CPUSet,omitempty"`        // cgroup cpuset.cpus
+	CPUWeight     int               `json:"CPUWeight,omitempty"`     // cgroup cpu.weight 1..10000
+	NoFile        int               `json:"NoFile,omitempty"`        // --resource-limit nofile
+	FSizeMiB      int               `json:"FSizeMiB,omitempty"`      // --resource-limit fsize
+	FSizeBytes    int64             `json:"FSizeBytes,omitempty"`    // --resource-limit fsize, exact bytes (wins over FSizeMiB)
+	ParentCgroup  string            `json:"ParentCgroup,omitempty"`  // --parent-cgroup
+	CPUSetMems    string            `json:"CPUSetMems,omitempty"`    // cgroup cpuset.mems (NUMA)
+	Cgroups       map[string]string `json:"Cgroups,omitempty"`       // extra --cgroup file=value pairs (firecracker.yml firecracker.jailer.cgroups)
 }
 
 // DefaultSpec returns a hardened jailer Spec with cgroup v2 and pid namespace defaults.
@@ -134,9 +140,17 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 	if cgVer == "" {
 		cgVer = "2"
 	}
+	id := s.ID
+	if id == "" {
+		id = vmName
+	}
+	execFile := s.ExecFile
+	if execFile == "" {
+		execFile = fcPath
+	}
 	args := []string{
-		"--id", vmName,
-		"--exec-file", fcPath,
+		"--id", id,
+		"--exec-file", execFile,
 		"--uid", strconv.Itoa(uid),
 		"--gid", strconv.Itoa(gid),
 		"--chroot-base-dir", base,
@@ -184,12 +198,61 @@ func BuildJailerArgs(fcPath, vmName, apiSockName string, s Spec, fcExtraArgs []s
 	if s.NoFile > 0 {
 		args = append(args, "--resource-limit", fmt.Sprintf("no-file=%d", s.NoFile))
 	}
-	if s.FSizeMiB > 0 {
+	if s.FSizeBytes > 0 {
+		args = append(args, "--resource-limit", fmt.Sprintf("fsize=%d", s.FSizeBytes))
+	} else if s.FSizeMiB > 0 {
 		args = append(args, "--resource-limit", fmt.Sprintf("fsize=%d", int64(s.FSizeMiB)*1024*1024))
 	}
+	if len(s.Cgroups) > 0 {
+		files := make([]string, 0, len(s.Cgroups))
+		for f := range s.Cgroups {
+			files = append(files, f)
+		}
+		sort.Strings(files)
+		for _, f := range files {
+			args = append(args, "--cgroup", f+"="+s.Cgroups[f])
+		}
+	}
+	args = append(args, s.ExtraArgs...)
 	args = append(args, "--", "--api-sock", apiSockName)
 	args = append(args, fcExtraArgs...)
 	return args
+}
+
+// ExtraArgAllowlist is the set of jailer flags firecracker.yml
+// jailer.extra_args may pass. Identity/isolation flags (--id,
+// --exec-file, --uid, --gid, --chroot-base-dir) are owned by their
+// dedicated fields and cannot be smuggled through extra_args; "--"
+// would inject Firecracker argv and is rejected too.
+var ExtraArgAllowlist = map[string]bool{
+	"--cgroup": true, "--resource-limit": true,
+	"--parent-cgroup": true, "--netns": true,
+	"--cgroup-version": true, "--new-pid-ns": true, "--daemonize": true,
+}
+
+// ValidateExtraArgs checks extra jailer argv against the allowlist.
+// Value flags must be "--flag=value" or "--flag value" pairs.
+func ValidateExtraArgs(args []string) error {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "--") {
+			return errs.Fail(errs.ExitUsage, "jailer extra_args: %q is not an allowlisted jailer flag (allowed: --cgroup, --resource-limit, --parent-cgroup, --netns, --cgroup-version, --new-pid-ns, --daemonize)", a)
+		}
+		name, _, hasEq := strings.Cut(a, "=")
+		if !ExtraArgAllowlist[name] {
+			return errs.Fail(errs.ExitUsage, "jailer extra_args: %q is not allowlisted (allowed: --cgroup, --resource-limit, --parent-cgroup, --netns, --cgroup-version, --new-pid-ns, --daemonize); use the dedicated jailer fields for id/exec_file/uid/gid/chroot_base_dir", name)
+		}
+		if name == "--new-pid-ns" || name == "--daemonize" {
+			continue
+		}
+		if !hasEq {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") {
+				return errs.Fail(errs.ExitUsage, "jailer extra_args: %s needs a value", name)
+			}
+			i++
+		}
+	}
+	return nil
 }
 
 // StageIntoChroot links or copies host files into <chroot>/root/<base> for jailed Firecracker access.

@@ -1,0 +1,18 @@
+# Image build only: koto build -f firecracker-build.yml -t go-proxy:latest .
+# networking.firewall here = baseline baked into the image.
+# Go agent: module proxy + checksum DB only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: go-proxy
+tag: latest
+from: distroless/static
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "proxy.golang.org:443"
+      - "sum.golang.org:443"
+    allow_in: []

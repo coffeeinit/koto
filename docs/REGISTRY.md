@@ -20,7 +20,7 @@ blob HEAD/GET/DELETE + monolithic/chunked uploads under
 
 ## Push a built image, pull it on a node
 
-    koto build github.com/owner/repo        # or local dir / koto.yml
+    koto build github.com/owner/repo        # or local dir / firecracker.yml
     koto push myapp:latest                  # -> localhost:5000/myapp:latest
     koto registry search myapp              # catalog search on default registry
     koto pull localhost:5000/myapp:latest   # on any node that can reach it

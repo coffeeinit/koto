@@ -61,14 +61,16 @@ func consoleCmd(rest []string) error {
 }
 
 // supervisorCmd is internal. Detached VMs run "koto supervisor NAME" or "koto supervisor NAME restore LABEL".
+// No args (or a bad shape) is a usage error; it never supervises an
+// empty name. help/--help/-h are answered centrally in dispatch.
 func supervisorCmd(rest []string) error {
-	if len(rest) == 1 {
+	if len(rest) == 1 && rest[0] != "" {
 		return supervisor.Supervise(rest[0], "", false)
 	}
 	if len(rest) == 3 && rest[1] == "restore" {
 		return supervisor.Supervise(rest[0], rest[2], false)
 	}
-	return errs.Fail(errs.ExitUsage, "internal: supervisor NAME [restore LABEL]")
+	return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["supervisor"])
 }
 
 // checkpointGroup implements koto checkpoint create|restore|ls as aliases of snapshot commands.
@@ -116,17 +118,67 @@ func checkpointGroup(rest []string) error {
 	return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
 }
 
+// firecrackerVersionJSON is the stable --json shape for
+// koto firecracker version|info (UI-ready; fields never rename).
+type firecrackerVersionJSON struct {
+	Name          string `json:"name"`
+	Version       string `json:"version"`
+	TargetVersion string `json:"target_version"`
+	Installed     bool   `json:"installed"`
+	Binary        string `json:"binary"`
+}
+
+func printFirecrackerVersionJSON() error {
+	bin, _ := exec.LookPath("firecracker")
+	ver := fc.Version()
+	b, err := json.MarshalIndent(firecrackerVersionJSON{
+		Name: "firecracker", Version: ver, TargetVersion: fc.TargetVersion,
+		Installed: bin != "" && ver != "", Binary: bin,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
+// splitJSONFlag extracts --json anywhere in args; unknown --flags are
+// a usage error naming usage, positionals are returned in order.
+func splitJSONFlag(args []string, usage string) (pos []string, asJSON bool, err error) {
+	for _, a := range args {
+		switch {
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			return nil, false, errs.Fail(errs.ExitUsage, "%s", usage)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	return pos, asJSON, nil
+}
+
 // firecrackerGroup implements koto firecracker <version|info|start|stop|describe-snapshot|seccomp>.
 func firecrackerGroup(rest []string) error {
 	if len(rest) == 0 {
 		util.Outf("%s", fc.Version())
 		return nil
 	}
+	if len(rest) == 1 && rest[0] == "--json" {
+		return printFirecrackerVersionJSON()
+	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "version":
-		if len(args) == 1 {
-			v, err := vm.Load(args[0])
+		pos, asJSON, err := splitJSONFlag(args, cli.UsageByCmd["firecracker"])
+		if err != nil {
+			return err
+		}
+		if len(pos) > 1 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["firecracker"])
+		}
+		if len(pos) == 1 {
+			v, err := vm.Load(pos[0])
 			if err != nil {
 				return err
 			}
@@ -134,12 +186,29 @@ func firecrackerGroup(rest []string) error {
 			if err != nil {
 				return err
 			}
+			// The API already answers JSON; --json prints it as-is.
 			fmt.Print(string(data))
+			if !strings.HasSuffix(string(data), "\n") {
+				fmt.Println()
+			}
 			return nil
+		}
+		if asJSON {
+			return printFirecrackerVersionJSON()
 		}
 		util.Outf("%s", fc.Version())
 		return nil
 	case "info":
+		pos, asJSON, err := splitJSONFlag(args, cli.UsageByCmd["firecracker"])
+		if err != nil {
+			return err
+		}
+		if len(pos) > 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["firecracker"])
+		}
+		if asJSON {
+			return printFirecrackerVersionJSON()
+		}
 		util.Outf("Firecracker %s", fc.Version())
 		return nil
 	case "start":
@@ -206,23 +275,72 @@ func cpuTemplateGroup(rest []string) error {
 		"T2A":  "AMD Milan/Genoa uniform CPUID profile",
 		"V1N1": "ARM Neoverse N1 uniform profile",
 	}
+	// Stable --json shape for list/show (UI-ready).
+	type cpuTemplateJSON struct {
+		Name        string          `json:"name"`
+		Description string          `json:"description,omitempty"`
+		Builtin     bool            `json:"builtin"`
+		Config      json.RawMessage `json:"config,omitempty"`
+	}
 	switch rest[0] {
 	case "list":
+		pos, asJSON, err := splitJSONFlag(rest[1:], cli.UsageCpuTemplate)
+		if err != nil {
+			return err
+		}
+		if len(pos) > 0 {
+			return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplate)
+		}
+		if asJSON {
+			out := []cpuTemplateJSON{}
+			for _, t := range fc.ValidCPUTemplates {
+				out = append(out, cpuTemplateJSON{Name: t, Description: descs[t], Builtin: true})
+			}
+			b, err := json.MarshalIndent(out, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
+		}
 		for _, t := range fc.ValidCPUTemplates {
 			util.Outf("%-6s  %s", t, descs[t])
 		}
 		return nil
 	case "show":
-		if len(rest) != 2 {
+		pos, asJSON, err := splitJSONFlag(rest[1:], cli.UsageCpuTemplateShow)
+		if err != nil {
+			return err
+		}
+		if len(pos) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageCpuTemplateShow)
 		}
-		if desc, ok := descs[rest[1]]; ok {
-			util.Outf("%s: %s (Firecracker built-in machine-config cpu_template)", rest[1], desc)
+		if desc, ok := descs[pos[0]]; ok {
+			if asJSON {
+				b, err := json.MarshalIndent(cpuTemplateJSON{Name: pos[0], Description: desc, Builtin: true}, "", "  ")
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(b))
+				return nil
+			}
+			util.Outf("%s: %s (Firecracker built-in machine-config cpu_template)", pos[0], desc)
 			return nil
 		}
-		data, err := os.ReadFile(rest[1])
+		data, err := os.ReadFile(pos[0])
 		if err != nil {
-			return errs.NotFound("CPU template", rest[1])
+			return errs.NotFound("CPU template", pos[0])
+		}
+		if asJSON {
+			if !json.Valid(data) {
+				return errs.Fail(errs.ExitUsage, "invalid CPU template json: %s", pos[0])
+			}
+			b, err := json.MarshalIndent(cpuTemplateJSON{Name: pos[0], Builtin: false, Config: json.RawMessage(data)}, "", "  ")
+			if err != nil {
+				return err
+			}
+			fmt.Println(string(b))
+			return nil
 		}
 		fmt.Print(string(data))
 		return nil

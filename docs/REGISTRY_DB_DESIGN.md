@@ -63,9 +63,9 @@ Whether you back `koto-registry` with your own B-tree/LSM KV engine, PostgreSQL,
 cd koto-registry
 go run . -listen :5000 -data ./registry-data
 
-# Terminal 2: register it in Koto, search catalog, build from koto.yml, push/pull images
+# Terminal 2: register it in Koto, search catalog, build from firecracker.yml, push/pull images
 koto registry add local http://127.0.0.1:5000
-koto build -f koto.yml -t 127.0.0.1:5000/sandboxes/py-sandbox:latest .
+koto build -f firecracker.yml -t 127.0.0.1:5000/sandboxes/py-sandbox:latest .
 koto push 127.0.0.1:5000/sandboxes/py-sandbox:latest
 koto registry search py-sandbox
 koto run 127.0.0.1:5000/sandboxes/py-sandbox:latest

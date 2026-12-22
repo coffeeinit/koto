@@ -22,6 +22,7 @@ func NetworkHooks() network.Hooks {
 		RateLimit: func(rest []string) error {
 			return NetworkInterfaceCmd(append([]string{"rate-limit"}, rest...))
 		},
+		FirewallOverride: FirewallOverrideCmd,
 	}
 }
 

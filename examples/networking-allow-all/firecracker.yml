@@ -1,0 +1,7 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t net-allow-all:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: net-allow-all
+image: net-allow-all:latest
+networking:
+  firewall:
+    mode: allow-all

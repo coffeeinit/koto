@@ -96,9 +96,9 @@ fetch binaries; download a release tarball and use `--from`.
 
 ```bash
 koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default
-koto init --simple                 # writes a starter koto.yml
-koto build -f koto.yml -t py-sandbox:latest .
-koto run -d --name py-test -f koto.yml py-sandbox:latest
+koto init --simple                 # writes a starter firecracker.yml
+koto build -f firecracker.yml -t py-sandbox:latest .
+koto run -d --name py-test -f firecracker.yml py-sandbox:latest
 koto exec py-test python3 --version
 koto logs py-test
 koto stop py-test && koto rm py-test
@@ -133,7 +133,7 @@ squashfs/raw volumes) are managed by the CLI on the host. New VMs run Firecracke
 cgroups v2 and seccomp (default `advanced`). When the binary is
 missing/unusable, creation warns and falls back to unjailed
 Firecracker (`koto doctor` reports the same warning); pass
-`--no-jailer` (or `jailer: false` in koto.yml) to opt out per VM.
+`--no-jailer` (or `jailer: false` in firecracker.yml) to opt out per VM.
 Existing VMs keep the jailer setting stored on their record.
 
 Secure defaults: guests cannot reach host localhost, and **no host
@@ -143,11 +143,11 @@ ports are published unless you pass `-p HOST:GUEST`**.
 
 | Docker | koto | Notes |
 |---|---|---|
-| `docker pull/run/ps/exec/logs/cp/stats/top/inspect` | `koto pull/run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `koto.yml` or pulls via pure-Go OCI v2 client |
-| `docker build -t img .` (Dockerfile) | `koto build -f koto.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
+| `docker pull/run/ps/exec/logs/cp/stats/top/inspect` | `koto pull/run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `firecracker.yml` or pulls via pure-Go OCI v2 client |
+| `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
 | `docker images/tag/rmi/save/load/push` | `koto images/tag/rmi/save/load/push` | OCI Distribution v2, no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |
-| `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `koto.yml` (`koto: 1` multi-service) |
+| `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `firecracker.yml` (`koto: 1` multi-service) |
 | `docker start/stop/kill/pause/rm/rename/wait/update` | same names in koto | stop = graceful signal, kill = stop Firecracker process, rm never deletes persistent volumes by default |
 | Container = shared host kernel | microVM = **own guest kernel + KVM boundary** | Stronger isolation, slower start, needs `/dev/kvm` + vmlinux |
 | dockerd daemon | **no daemon** | CLI ↔ per-VM Unix sockets |

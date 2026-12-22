@@ -168,7 +168,7 @@ func ImageGroup(rest []string, deps Deps) error {
 			return err
 		}
 		if img.SourceDigest == "" {
-			return errs.Fail(errs.ExitUsage, "image %s was built locally (no registry source); rebuild with: koto build -f koto.yml -t %s .", args[0], img.Ref())
+			return errs.Fail(errs.ExitUsage, "image %s was built locally (no registry source); rebuild with: koto build -f firecracker.yml -t %s .", args[0], img.Ref())
 		}
 		util.Outf("rebuilding %s from %s (force re-pull, layers deduped)", img.Ref(), img.Ref().Registry)
 		return PullCmd([]string{"--force", img.Ref().String()})

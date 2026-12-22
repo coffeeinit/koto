@@ -42,7 +42,7 @@ func PSCmd(rest []string) error {
 			"Name": v.Name, "Image": v.Image, "State": v.State,
 			"CPUs": v.CPUs, "Memory": fmt.Sprintf("%dMiB", v.MemoryMiB),
 			"Ports": v.PortsString(), "IP": v.IP, "Labels": v.Labels,
-			"CreatedAt": v.CreatedAt,
+			"CreatedAt": v.CreatedAt, "networking": v.NetworkingViewOf(),
 		})
 	}
 	cols := []cli.Column{
@@ -224,8 +224,9 @@ func InspectCmd(rest []string) error {
 			}
 			objs = append(objs, struct {
 				*KotoVM
-				GuestIP string `json:"GuestIP"`
-			}{v, v.IP})
+				GuestIP    string         `json:"GuestIP"`
+				Networking NetworkingView `json:"networking"`
+			}{v, v.IP, v.NetworkingViewOf()})
 			continue
 		}
 		if vol, err := volume.Load(name); err == nil {

@@ -1,0 +1,9 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t net-allowlist:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: net-allowlist
+image: net-allowlist:latest
+networking:
+  firewall:
+    mode: allowlist
+    allow_out: ["pypi.org:443", "files.pythonhosted.org:443"]
+    allow_in: ["10.0.0.0/8:8080"]

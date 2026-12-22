@@ -1,5 +1,5 @@
 // Package image holds image records, image references, builds, push and pull,
-// rootfs packing, the koto.yml reader, and the registry commands.
+// rootfs packing, the firecracker.yml reader, and the registry commands.
 package image
 
 import (

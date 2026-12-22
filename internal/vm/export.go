@@ -183,6 +183,9 @@ func CloneCmd(rest []string) error {
 	dst.CreatedAt = util.NowStamp()
 	dst.MAC = MacFor(dst.Name)
 	dst.IP = ""
+	// A clone is a new VM: it starts from the baked baseline, not
+	// the source's host-operator firewall override.
+	dst.FirewallOverride = nil
 	var created []string
 	fail := func(e error) error {
 		for _, name := range created {

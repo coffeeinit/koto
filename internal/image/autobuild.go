@@ -18,10 +18,10 @@ import (
 
 // Build source detection (local dir or cloned GitHub repo). Own packer
 // only — NO Railpack, NO BuildKit, no external builder binaries:
-//  1. koto.yml / koto.yaml — native deterministic recipe
+//  1. firecracker-build.yml / firecracker.yaml — native deterministic recipe
 //  2. packer providers     — JS/React, PHP/composer, Python
-//  3. Dockerfile only      — unsupported, error suggesting koto.yml/packer
-//  4. nothing              — clear error suggesting koto.yml
+//  3. Dockerfile only      — unsupported, error suggesting firecracker-build.yml/packer
+//  4. nothing              — clear error suggesting firecracker-build.yml
 //
 // --builder auto|koto|packer forces one path.
 
@@ -35,7 +35,7 @@ const (
 )
 
 func detectBuildSource(dir string) (buildSourceKind, string) {
-	for _, cand := range []string{"koto.yml", "koto.yaml"} {
+	for _, cand := range BuildConfigFileCandidates {
 		if util.FileExists(filepath.Join(dir, cand)) {
 			return sourceKoto, cand
 		}
@@ -58,7 +58,7 @@ func normalizeBuilder(s string) (string, error) {
 	case "koto", "packer":
 		return strings.ToLower(s), nil
 	case "dockerfile", "railpack", "buildkit":
-		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or koto.yml; no Railpack/BuildKit", s)
+		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or firecracker-build.yml; no Railpack/BuildKit", s)
 	default:
 		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto|packer)", s)
 	}
@@ -83,7 +83,7 @@ func defaultBuildTag(tag, repoDefaultName, contextDir string) string {
 }
 
 func dockerfileUnsupported(detail string) error {
-	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a koto.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
+	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a firecracker-build.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
 }
 
 // saveRootfsBundle packs bundle/rootfs DIRECTLY to ext4/squashfs.
@@ -268,7 +268,7 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	} else {
 		plan = packer.Detect(contextDir)
 		if plan == nil {
-			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a koto.yml recipe", contextDir)
+			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a firecracker-build.yml recipe", contextDir)
 		}
 	}
 	if err := state.EnsureHome(); err != nil {

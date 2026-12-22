@@ -34,9 +34,10 @@ func dispatch(argv []string) error {
 		return nil
 	}
 	cmd, rest := argv[0], argv[1:]
-	// Every command answers --help/-h the Docker way: print its help
-	// from the central help file and exit 0, whatever the handler does.
-	if len(rest) > 0 && (rest[0] == "--help" || rest[0] == "-h") {
+	// Every command/group answers --help/-h/help the Docker way: print
+	// its help from the central help file and exit 0, whatever the
+	// handler does (some group handlers silently swallowed "help").
+	if len(rest) > 0 && (rest[0] == "--help" || rest[0] == "-h" || rest[0] == "help") {
 		if u, ok := cli.UsageByCmd[cmd]; ok {
 			fmt.Print(u)
 			if len(u) == 0 || u[len(u)-1] != '\n' {
@@ -50,7 +51,7 @@ func dispatch(argv []string) error {
 	// groups, so workload args (run/exec IMAGE --help) are untouched.
 	switch cmd {
 	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
-		"volume", "image", "registry", "compose", "jailer", "system",
+		"volume", "image", "registry", "compose", "jailer", "system", "build",
 		"kernel", "agent", "port", "cpu-template", "manifest", "node",
 		"preset", "profile", "security", "os":
 		for _, a := range rest {
@@ -75,7 +76,8 @@ func dispatch(argv []string) error {
 		return cli.CmdHelp(rest)
 	case "version", "--version":
 		return host.VersionCmd(rest)
-	case "info":
+	case "info", "status":
+		// status is the UI-friendly alias of system status/info.
 		return host.InfoCmd(rest)
 	case "doctor":
 		return host.DoctorCmd(rest)

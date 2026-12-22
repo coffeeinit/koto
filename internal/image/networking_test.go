@@ -10,7 +10,7 @@ import (
 func loadYML(t *testing.T, body string) (*KotoYML, error) {
 	t.Helper()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "koto.yml")
+	path := filepath.Join(dir, "recipe.yml") // neutral name: mixed bodies
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -81,29 +81,36 @@ func TestNetworkingServiceAndDefaults(t *testing.T) {
 
 func TestExamplesParse(t *testing.T) {
 	root := filepath.Join("..", "..", "examples")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		t.Skip(err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+	// Every example file parses strictly as its kind: build files
+	// (firecracker-build.yml) and run files (firecracker.yml).
+	parsed := 0
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
 		}
-		path := filepath.Join(root, e.Name(), "koto.yml")
-		if _, err := os.Stat(path); err != nil {
-			continue
+		base := filepath.Base(path)
+		if base != "firecracker.yml" && base != "firecracker-build.yml" {
+			return nil
 		}
+		parsed++
 		if _, err := LoadKotoYML(path); err != nil {
-			t.Errorf("example %s: %v", e.Name(), err)
+			t.Errorf("example %s: %v", path, err)
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// ai-agents per-agent files
+	if parsed < 40 {
+		t.Fatalf("only %d example files parsed, want build+run pairs", parsed)
+	}
+	// ai-agents per-agent build files bake allowlist.
 	agents, _ := os.ReadDir(filepath.Join(root, "ai-agents"))
 	for _, e := range agents {
 		if !e.IsDir() {
 			continue
 		}
-		path := filepath.Join(root, "ai-agents", e.Name(), "koto.yml")
+		path := filepath.Join(root, "ai-agents", e.Name(), "firecracker-build.yml")
 		y, err := LoadKotoYML(path)
 		if err != nil {
 			t.Errorf("agent example %s: %v", e.Name(), err)

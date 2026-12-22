@@ -9,7 +9,7 @@ Run it: `make commands-check`.
 Koto is a CLI for Firecracker microVMs, like Docker CLI for
 containers. Firecracker is the VMM; koto calls its API directly
 (api.sock + jailer). The one addition: networking mode allowlist
-in koto.yml, baked into the image, enforced by host TAP/bridge/
+in firecracker.yml, baked into the image, enforced by host TAP/bridge/
 nft/DNS. The Firecracker API column names the direct FC call(s)
 each VM-touching command maps to; "host CLI only" = image/rootfs/
 host setup convenience, no FC call. Reference audit:

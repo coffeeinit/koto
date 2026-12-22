@@ -6,12 +6,12 @@ Single-host beta. KVM verification pending. Not GA.
 ## In beta
 
 - Docker-style CLI for Firecracker v1.19.0 microVMs; YAML-only
-  `koto.yml`, no Dockerfile; BuildKit-style build output.
+  `firecracker.yml`, no Dockerfile; BuildKit-style build output.
 - **Deny-default networking baked into every image** (in + out).
   One schema: `networking: {mode: deny|allowlist|allow-all,
   allow_out, allow_in}`; travels with save/load, OCI export/import,
   registry push/pull; tamper-evident PolicyDigest; immutable at
-  runtime (change = edit koto.yml, rebuild). Host nft + DNS
+  runtime (change = edit firecracker.yml, rebuild). Host nft + DNS
   enforcement outside the guest.
 - Distroless bases, `profile: ai-agent` (jailer fail-closed,
   seccomp, TTL, no published ports), per-agent example images.
@@ -27,7 +27,7 @@ implemented+tested, 90 implemented-untested (smoke-probed),
 82 blocked-no-KVM, 2 stub-notbuilt (`vm vsock listen`, remote
 `upgrade`), 0 missing. See `docs/COMMANDS.md`; guard:
 `make commands-check`. Canonical `networking: {mode:
-deny|allowlist|allow-all, allow_out, allow_in}` in koto.yml
+deny|allowlist|allow-all, allow_out, allow_in}` in firecracker.yml
 mode baked into image, immutable at runtime; + `org.koto.networking.mode` label.
 Koto is a CLI layer over Firecracker + host Linux networking,
 not a new VMM/firewall primitive.

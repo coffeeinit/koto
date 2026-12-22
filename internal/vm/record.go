@@ -118,12 +118,13 @@ type SerialConfig struct {
 
 // MMDSConfig stores MMDS settings persisted on the VM record.
 type MMDSConfig struct {
-	Enabled        bool     `json:"Enabled,omitempty"`
-	Version        string   `json:"Version,omitempty"` // V1|V2
-	IPv4Address    string   `json:"IPv4Address,omitempty"`
-	Interfaces     []string `json:"Interfaces,omitempty"`
-	ImdsCompat     bool     `json:"ImdsCompat,omitempty"`
-	DisableHostGet bool     `json:"DisableHostGet,omitempty"`
+	Enabled        bool           `json:"Enabled,omitempty"`
+	Version        string         `json:"Version,omitempty"` // V1|V2
+	IPv4Address    string         `json:"IPv4Address,omitempty"`
+	Interfaces     []string       `json:"Interfaces,omitempty"`
+	ImdsCompat     bool           `json:"ImdsCompat,omitempty"`
+	DisableHostGet bool           `json:"DisableHostGet,omitempty"`
+	Data           map[string]any `json:"Data,omitempty"` // seeded via PUT /mmds at boot
 }
 
 // EnclaveConfig stores Firecracker enclave configuration (v1.19.0).
@@ -219,18 +220,26 @@ type KotoVM struct {
 	EgressAllow      []string              `json:"EgressAllow,omitempty"`
 	EgressDeny       []string              `json:"EgressDeny,omitempty"`
 	InboundAllow     []string              `json:"InboundAllow,omitempty"`
-	Profile          string                `json:"Profile,omitempty"` // e.g. ai-agent
-	TTLSeconds       int                   `json:"TTLSeconds,omitempty"`
-	IsolateLocalhost *bool                 `json:"IsolateLocalhost,omitempty"`
-	Restart          string                `json:"Restart"`
-	AutoRemove       bool                  `json:"AutoRemove,omitempty"`
-	PID              int                   `json:"PID,omitempty"`   // supervisor pid
-	FCPID            int                   `json:"FCPID,omitempty"` // firecracker pid
-	ExitCode         *int                  `json:"ExitCode,omitempty"`
-	StopRequested    bool                  `json:"StopRequested,omitempty"`
-	CreatedAt        string                `json:"CreatedAt"`
-	StartedAt        string                `json:"StartedAt,omitempty"`
-	FinishedAt       string                `json:"FinishedAt,omitempty"`
+	// BakedFirewall* is the image networking.firewall baseline
+	// captured at create (from Egress/EgressAllow/InboundAllow).
+	// FirewallOverride is the host-operator live override; nil means
+	// the baked baseline is effective. See vm/firewall_override.go.
+	BakedFirewallMode     string                    `json:"BakedFirewallMode,omitempty"`
+	BakedFirewallAllowOut []string                  `json:"BakedFirewallAllowOut,omitempty"`
+	BakedFirewallAllowIn  []string                  `json:"BakedFirewallAllowIn,omitempty"`
+	FirewallOverride      *network.FirewallOverride `json:"FirewallOverride,omitempty"`
+	Profile               string                    `json:"Profile,omitempty"` // e.g. ai-agent
+	TTLSeconds            int                       `json:"TTLSeconds,omitempty"`
+	IsolateLocalhost      *bool                     `json:"IsolateLocalhost,omitempty"`
+	Restart               string                    `json:"Restart"`
+	AutoRemove            bool                      `json:"AutoRemove,omitempty"`
+	PID                   int                       `json:"PID,omitempty"`   // supervisor pid
+	FCPID                 int                       `json:"FCPID,omitempty"` // firecracker pid
+	ExitCode              *int                      `json:"ExitCode,omitempty"`
+	StopRequested         bool                      `json:"StopRequested,omitempty"`
+	CreatedAt             string                    `json:"CreatedAt"`
+	StartedAt             string                    `json:"StartedAt,omitempty"`
+	FinishedAt            string                    `json:"FinishedAt,omitempty"`
 }
 
 // Dir returns the folder of one VM.
@@ -396,9 +405,15 @@ func (v *KotoVM) Refresh() {
 	}
 }
 
-// Save writes vm.json, stamping the current schema version.
+// Save writes vm.json (0600 via WriteJSON), stamping the current
+// schema version. The baked firewall baseline is captured here, on
+// first save, so every creation path (run/create/clone/apply/
+// compose) records it and a later host override can always reset to
+// the original. Egress/EgressAllow/InboundAllow are never mutated
+// by an override, so capture can never absorb override state.
 func Save(v *KotoVM) error {
 	v.SchemaVersion = RecordSchemaVersion
+	v.CaptureBakedFirewall()
 	return util.WriteJSON(JSONPath(v.Name), v)
 }
 

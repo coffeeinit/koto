@@ -126,6 +126,9 @@ type Hooks struct {
 	VMs       func() []VMStatus
 	Connect   func(netName, vmName string, connect bool) error
 	RateLimit func(rest []string) error
+	// FirewallOverride implements the host-operator per-VM firewall
+	// commands: rest is allow|mode|reset ... (see FirewallCmd).
+	FirewallOverride func(rest []string) error
 }
 
 // Bridge names are used by the host. "default" keeps the historical name.

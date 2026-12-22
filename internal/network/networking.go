@@ -1,11 +1,19 @@
 package network
 
-// Canonical koto.yml networking schema:
+// Canonical firecracker.yml networking schema (the firewall allowlist):
 //
 //	networking:
-//	  mode: deny        # deny | allowlist | allow-all
-//	  allow_out: ["pypi.org:443"]
-//	  allow_in: ["10.0.0.0/8:8080"]
+//	  firewall:
+//	    mode: allowlist   # deny | allowlist | allow-all
+//	    allow_out: ["pypi.org:443"]
+//	    allow_in: ["10.0.0.0/8:8080"]
+//
+// The flat form networking: {mode, allow_out, allow_in} is a
+// deprecated alias for networking.firewall, accepted with a warning
+// (Networking.Deprecated) so existing files keep working. One
+// internal model either way: Networking{Mode, AllowOut, AllowIn}.
+// The baked image policy is the baseline; a host-operator mutable
+// live override is separate from this schema.
 //
 // Koto does not implement its own networking primitive. Firecracker
 // provides the microVM net interface (TAP backend); host Linux
@@ -28,11 +36,14 @@ const (
 	NetworkingAllowAll  = "allow-all"
 )
 
-// Networking is the parsed networking: block.
+// Networking is the parsed networking.firewall block.
 type Networking struct {
 	Mode     string
 	AllowOut []string
 	AllowIn  []string
+	// Deprecated is true when the flat networking: {mode, allow_out,
+	// allow_in} alias was used instead of networking.firewall.
+	Deprecated bool
 }
 
 // Egress maps the mode onto the internal egress vocabulary.
@@ -63,7 +74,7 @@ func ModeFor(egress string, allowOut, allowIn []string) string {
 
 // LegacyNetworkingError is the migration error for the removed
 // pre-networking schema. One simple way only: networking:.
-const LegacyNetworkingError = "legacy networking fields (firewall:/egress:/outbound:/inbound:) are removed; migrate to networking: {mode: deny|allowlist|allow-all, allow_out: [...], allow_in: [...]} and rebuild the image"
+const LegacyNetworkingError = "legacy networking fields (firewall:/egress:/outbound:/inbound:) are removed; migrate to networking: {firewall: {mode: deny|allowlist|allow-all, allow_out: [...], allow_in: [...]}} and rebuild the image"
 
 // LegacyNetworkingKeys reports whether a YAML map uses the removed
 // firewall:/egress*/outbound*/inbound* networking fields.
@@ -88,16 +99,46 @@ func ParseNetworkingBlock(nw map[string]any, legacy bool) (Networking, error) {
 	if legacy {
 		return Networking{}, fmt.Errorf("%s", LegacyNetworkingError)
 	}
+	// Canonical: networking.firewall {mode, allow_out, allow_in}.
+	// Deprecated alias: the same keys flat under networking:.
+	fw := yamlx.Map(nw["firewall"])
+	flat := false
+	for _, k := range []string{"mode", "allow_out", "allow_in"} {
+		if _, ok := nw[k]; ok {
+			flat = true
+		}
+	}
+	if flat && len(fw) > 0 {
+		return Networking{}, fmt.Errorf("networking: use either networking.firewall or the deprecated flat networking keys, not both")
+	}
+	src := fw
+	if flat {
+		src = nw
+	}
 	n := Networking{
-		Mode:     strings.ToLower(yamlx.Str(nw["mode"])),
-		AllowOut: yamlx.StrList(nw["allow_out"]),
-		AllowIn:  yamlx.StrList(nw["allow_in"]),
+		Mode:       strings.ToLower(yamlx.Str(src["mode"])),
+		AllowOut:   yamlx.StrList(src["allow_out"]),
+		AllowIn:    yamlx.StrList(src["allow_in"]),
+		Deprecated: flat,
 	}
 	for k := range nw {
 		switch k {
+		case "firewall", "mode", "allow_out", "allow_in":
+		default:
+			if strings.HasPrefix(k, "x-") {
+				continue
+			}
+			return Networking{}, fmt.Errorf("networking: unknown key %q (firewall)", k)
+		}
+	}
+	for k := range fw {
+		switch k {
 		case "mode", "allow_out", "allow_in":
 		default:
-			return Networking{}, fmt.Errorf("networking: unknown key %q (mode|allow_out|allow_in)", k)
+			if strings.HasPrefix(k, "x-") {
+				continue
+			}
+			return Networking{}, fmt.Errorf("networking.firewall: unknown key %q (mode|allow_out|allow_in)", k)
 		}
 	}
 	if n.Mode == "" {
@@ -142,10 +183,10 @@ func NetworkingSummary(mode string, allowOut, allowIn []string) string {
 		}
 		return s + "; metadata/LAN/loopback still blocked)"
 	case NetworkingAllowlist:
-		return fmt.Sprintf("networking: allowlist (allow_out: %s; allow_in: %s; everything else deny, incl. DNS/apt/apk/pip)",
+		return fmt.Sprintf("networking: allowlist (firewall allowlist; allow_out: %s; allow_in: %s; everything else deny, incl. DNS/apt/apk/pip)",
 			joinOrNone(allowOut), joinOrNone(allowIn))
 	default:
-		return "networking: deny (in: deny, out: deny — no access incl. apt/apk/pip/npm/DNS until networking allow_out is baked)"
+		return "networking: deny (firewall deny; in: deny, out: deny — no access incl. apt/apk/pip/npm/DNS until a firewall allowlist is baked)"
 	}
 }
 

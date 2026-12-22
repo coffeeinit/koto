@@ -115,20 +115,10 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		// Per-VM firewall, rebuilt on every start (reboot-safe), plus
 		// network firewall chain re-apply. Siblings cannot rewrite it.
-		iso := true
-		if v.IsolateLocalhost != nil {
-			iso = *v.IsolateLocalhost
-		}
-		pol := network.VMFirewallPolicy{
-			VMName: v.Name, GuestIP: v.IP, Gateway: n.Gateway, Bridge: n.Bridge,
-			Outbound: v.Egress, AllowOut: append(append([]string{}, n.OutboundAllow...), v.EgressAllow...),
-			AllowIn: append(append([]string{}, n.InboundAllow...), v.InboundAllow...),
-			DenyOut: v.EgressDeny, InboundDefault: network.EffectiveInboundDefault(n),
-			IsolateLocalhost: iso,
-		}
-		if pol.Outbound == "" {
-			pol.Outbound = network.EffectiveOutbound(n)
-		}
+		// Effective policy = host-operator override if present, else
+		// the baked image baseline on the record; koto.yml edits
+		// after create are never read here.
+		pol := vm.VMFirewallPolicyFor(v, n)
 		if err := network.ApplyVMFirewall(pol); err != nil {
 			return err
 		}
@@ -284,8 +274,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		dnsServers = v.DNS
 	} else if n, err := network.Load(v.Network); err == nil {
 		eff := effectiveVMNetwork(v, n)
-		allowAll := append(append([]string{}, n.OutboundAllow...), v.EgressAllow...)
-		entries, _ := network.ValidateAllowEntries(allowAll)
+		entries, _ := network.ValidateAllowEntries(vm.VMFirewallPolicyFor(v, n).AllowOut)
 		if network.HasDomainEntries(entries) {
 			// Guest DNS forced to the host-side filter on the gateway.
 			dnsServers = []string{n.Gateway}
@@ -935,6 +924,14 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}); err != nil {
 			return err
 		}
+		// Seed mmds.data (koto.yml firecracker.mmds.data /
+		// metadata.mmds.data) before InstanceStart so the guest
+		// sees it from first boot.
+		if len(v.MMDS.Data) > 0 {
+			if err := client.PutMMDS(v.MMDS.Data); err != nil {
+				return err
+			}
+		}
 	}
 	// PUT /metrics always: emit_id/properties only exist on this
 	// call, even when a custom --metrics-path named the file as a
@@ -1077,6 +1074,20 @@ func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
 		return nil
 	}
 	eff := *n
+	if v.FirewallOverride != nil {
+		// Host override decides host setup too (NAT on/off, DNS):
+		// baked/network allows must not widen past it.
+		pol := vm.VMFirewallPolicyFor(v, n)
+		eff.Outbound = pol.Outbound
+		eff.NATDisabled = pol.Outbound == "none"
+		eff.OutboundAllow = pol.AllowOut
+		eff.InboundAllow = pol.AllowIn
+		eff.InboundDefault = "deny"
+		if v.IsolateLocalhost != nil {
+			eff.IsolateLocalhost = *v.IsolateLocalhost
+		}
+		return &eff
+	}
 	if v.Egress != "" {
 		eff.Outbound = v.Egress
 		eff.NATDisabled = v.Egress == "none"

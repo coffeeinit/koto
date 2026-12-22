@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// BuildStep is one ordered microVM rootfs build instruction compiled from koto.yml.
+// BuildStep is one ordered microVM rootfs build instruction compiled from firecracker.yml.
 type BuildStep struct {
 	Number      int
 	Instruction string // FROM, RUN, COPY, SYMLINK, ENV, LABEL, WORKDIR, USER, EXPOSE, ENTRYPOINT, CMD, STOPSIGNAL
@@ -59,17 +60,25 @@ func ParseBuildSteps(lines []string) []BuildStep {
 	return steps
 }
 
-// StepsFromYMLImage compiles a declarative koto.yml images.<name> spec into ordered microVM build steps.
+// StepsFromYMLImage compiles a declarative firecracker.yml images.<name> spec into ordered microVM build steps.
 func StepsFromYMLImage(yi YMLImage) []BuildStep {
+	sub := func(v string) string { return SubstituteBuildArgs(v, yi.Args) }
 	var raw []string
 	if yi.From != "" {
-		raw = append(raw, "FROM "+yi.From)
+		raw = append(raw, "FROM "+sub(yi.From))
 	}
 	if len(yi.Packages) > 0 {
-		raw = append(raw, "RUN apk add --no-cache "+strings.Join(yi.Packages, " "))
+		raw = append(raw, "RUN apk add --no-cache "+sub(strings.Join(yi.Packages, " ")))
 	}
 	for _, cp := range yi.Copy {
-		raw = append(raw, "COPY "+cp.Src+" "+cp.Dst)
+		step := "COPY "
+		if cp.Mode != "" {
+			step += "--chmod=" + cp.Mode + " "
+		}
+		if cp.Chown != "" {
+			step += "--chown=" + cp.Chown + " "
+		}
+		raw = append(raw, step+sub(cp.Src)+" "+sub(cp.Dst))
 	}
 	if len(yi.Symlinks) > 0 {
 		links := make([]string, 0, len(yi.Symlinks))
@@ -82,9 +91,20 @@ func StepsFromYMLImage(yi YMLImage) []BuildStep {
 		}
 	}
 	for _, cmd := range yi.Run {
-		raw = append(raw, "RUN "+cmd)
+		raw = append(raw, "RUN "+sub(cmd))
 	}
-	raw = append(raw, yi.Steps...)
+	for _, st := range yi.Steps {
+		raw = append(raw, sub(st))
+	}
+	if len(yi.Volumes) > 0 {
+		raw = append(raw, "VOLUME "+strings.Join(yi.Volumes, " "))
+	}
+	if yi.Healthcheck != "" {
+		raw = append(raw, "HEALTHCHECK "+yi.Healthcheck)
+	}
+	if len(yi.Exposed) > 0 {
+		raw = append(raw, "EXPOSE "+strings.Join(yi.Exposed, " "))
+	}
 	if len(yi.Env) > 0 {
 		ek := make([]string, 0, len(yi.Env))
 		for k := range yi.Env {
@@ -92,7 +112,7 @@ func StepsFromYMLImage(yi YMLImage) []BuildStep {
 		}
 		sort.Strings(ek)
 		for _, k := range ek {
-			raw = append(raw, fmt.Sprintf("ENV %s=%s", k, yi.Env[k]))
+			raw = append(raw, fmt.Sprintf("ENV %s=%s", k, sub(yi.Env[k])))
 		}
 	}
 	if len(yi.Labels) > 0 {
@@ -125,7 +145,7 @@ func StepsFromYMLImage(yi YMLImage) []BuildStep {
 	return ParseBuildSteps(raw)
 }
 
-// StepsFromLegacyYML converts a legacy single-image `version: 1` koto.yml into ordered microVM BuildSteps.
+// StepsFromLegacyYML converts a legacy single-image `version: 1` firecracker.yml into ordered microVM BuildSteps.
 func StepsFromLegacyYML(y *KotoYML) []BuildStep {
 	if y == nil || y.SourceImage == "" {
 		return nil
@@ -247,11 +267,11 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 
 	ymlName := filepath.Base(srcName)
 	if ymlName == "." || ymlName == "/" || ymlName == "" {
-		ymlName = "koto.yml"
+		ymlName = CanonicalConfigName
 	}
 	_, ignoreErr := os.Stat(filepath.Join(contextDir, ".kotoignore"))
 	hasIgnore := ignoreErr == nil
-	internalTotal := 3 // load definition, transferring koto.yml, transferring context
+	internalTotal := 3 // load definition, transferring firecracker.yml, transferring context
 	if hasIgnore {
 		internalTotal++
 	}
@@ -272,7 +292,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	rep.internal(fmt.Sprintf("transferring context: %s", formatTransferSize(ctxSize)), time.Since(tCtx))
 	fwSummary := opts.FirewallSummary
 	if fwSummary == "" {
-		fwSummary = "networking: deny (in: deny, out: deny) — nothing goes out unless networking allow_out lists it in koto.yml"
+		fwSummary = "networking: deny (in: deny, out: deny) — nothing goes out unless networking allow_out lists it in firecracker.yml"
 	}
 	rep.plain("networking", fwSummary, 0)
 	for _, st := range steps {
@@ -281,7 +301,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			// execute in a chroot on the host kernel with host
 			// network + host DNS. The baked policy governs the
 			// running VM only. Trusted recipes only at build time.
-			rep.plain("warning", "build steps (packages/run) run in a host chroot with HOST network — not firewalled; baked policy applies to the running VM. Trusted koto.yml only", 0)
+			rep.plain("warning", "build steps (packages/run) run in a host chroot with HOST network — not firewalled; baked policy applies to the running VM. Trusted firecracker.yml only", 0)
 			break
 		}
 	}
@@ -333,8 +353,14 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		case "COPY", "ADD":
 			parts := strings.Fields(st.Args)
 			var srcList []string
+			var chmodMode, chownSpec string
 			for _, p := range parts {
-				if !strings.HasPrefix(p, "--") {
+				switch {
+				case strings.HasPrefix(p, "--chmod="):
+					chmodMode = strings.TrimPrefix(p, "--chmod=")
+				case strings.HasPrefix(p, "--chown="):
+					chownSpec = strings.TrimPrefix(p, "--chown=")
+				case !strings.HasPrefix(p, "--"):
 					srcList = append(srcList, p)
 				}
 			}
@@ -365,6 +391,26 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 					}
 				}
 			}
+			if chmodMode != "" {
+				mode, merr := strconv.ParseUint(chmodMode, 8, 32)
+				if merr != nil {
+					return errs.Fail(errs.ExitBuild, "copy --chmod=%s: not octal", chmodMode)
+				}
+				if err := os.Chmod(dstAbs, os.FileMode(mode)); err != nil {
+					return errs.Fail(errs.ExitBuild, "copy chmod: %v", err)
+				}
+			}
+			if chownSpec != "" {
+				uidS, gidS, _ := strings.Cut(chownSpec, ":")
+				uid, uerr := strconv.Atoi(uidS)
+				gid, gerr := strconv.Atoi(gidS)
+				if uerr != nil || gerr != nil {
+					return errs.Fail(errs.ExitBuild, "copy --chown=%s: want uid:gid numbers", chownSpec)
+				}
+				if err := os.Chown(dstAbs, uid, gid); err != nil {
+					return errs.Fail(errs.ExitBuild, "copy chown: %v", err)
+				}
+			}
 		case "RUN":
 			shellCmd := st.Args
 			if strings.HasPrefix(shellCmd, "[") {
@@ -375,7 +421,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			}
 
 			if os.Geteuid() != 0 {
-				return errs.Fail(errs.ExitHost, "koto.yml run/packages steps execute inside chroot rootfs and require root privileges (re-run with sudo)")
+				return errs.Fail(errs.ExitHost, "firecracker.yml run/packages steps execute inside chroot rootfs and require root privileges (re-run with sudo)")
 			}
 
 			// Prepare DNS configuration for the build chroot.
@@ -472,12 +518,16 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 			ic.StopSignal = st.Args
 		case "EXPOSE":
 			ic.Exposed = append(ic.Exposed, strings.Fields(st.Args)...)
+		case "VOLUME":
+			ic.Volumes = append(ic.Volumes, strings.Fields(st.Args)...)
+		case "HEALTHCHECK":
+			ic.Healthcheck = st.Args
 		case "ENTRYPOINT":
 			ic.Entrypoint = parseStepCommand(st.Args)
 		case "CMD":
 			ic.Cmd = parseStepCommand(st.Args)
 		default:
-			return errs.Fail(errs.ExitBuild, "unknown build step %q in %s (supported: FROM COPY ADD RUN SYMLINK ENV LABEL WORKDIR USER STOPSIGNAL EXPOSE ENTRYPOINT CMD)", st.Raw, srcName)
+			return errs.Fail(errs.ExitBuild, "unknown build step %q in %s (supported: FROM COPY ADD RUN SYMLINK ENV LABEL WORKDIR USER STOPSIGNAL EXPOSE VOLUME HEALTHCHECK ENTRYPOINT CMD)", st.Raw, srcName)
 		}
 		rep.buildStep(st.Number, totalSteps, st.Raw, time.Since(stepStart), stepCached)
 		history = append(history, HistoryStep{Step: st.Raw, Size: util.DirSize(rootDir)})
@@ -563,7 +613,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	if err := SaveImage(img); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	state.EmitEvent("image", img.Ref().String(), "build", "koto.yml")
+	state.EmitEvent("image", img.Ref().String(), "build", "firecracker.yml")
 	rep.plain("isolation", pol.IsolationSummary(), 0)
 	rep.plain("export", fmt.Sprintf("exporting to image (%s, %s)", fsFormat, util.HumanSize(size)), 0)
 	rep.plain("export", fmt.Sprintf("naming to %s (%s)", img.Ref().String(), util.ShortDigest(digest)), 0)

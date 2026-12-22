@@ -101,7 +101,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Int("balloon-stats-interval", &balloonStatsInterval)
 	fs.Str("mem-hotplug", &memHotplugStr)
 
-	// Security & Isolation flags (CLI parity when no koto.yml is referenced)
+	// Security & Isolation flags (CLI parity when no firecracker.yml is referenced)
 	// The jailer is on by default for new VMs when a usable jailer binary
 	// is present; --jailer requests it explicitly (fail closed when
 	// unavailable) and --no-jailer opts out.
@@ -160,26 +160,32 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err != nil {
 		return err
 	}
-	// Jailer choice from the CLI alone, captured before koto.yml hydration
+	// Jailer choice from the CLI alone, captured before firecracker.yml hydration
 	// fills unset values: jailer-only flags imply an explicit request, and
 	// --jailer=false is an explicit opt-out like --no-jailer.
 	cliJailerImplied := jailerUID > 0 || jailerGID > 0 || cgroupCPU > 0 || cgroupMem != "" || cpuset != "" || cpuShares > 0
 	cliJailerOff := noJailer || (fs.Seen("jailer") && !useJailer)
+	// CLI-set values firecracker.yml hydration must not override, captured
+	// before the profile fills unset variables below.
+	cliOpts := YMLHydrateOpts{
+		KeepBalloon: balloonStr != "", KeepHotplug: memHotplugStr != "",
+		KeepEntropy: entropy, KeepBootArgs: len(kernelArgs) > 0,
+		KeepCPUConfig: cpuConfigPath != "" || cpuTemplate != "", KeepSeccompFilter: seccompFilter != "",
+		KeepRxLimiter: netRxLimit != "", KeepTxLimiter: netTxLimit != "",
+		KeepRootLimiter: diskBW != "" || diskIOPS != "",
+		KeepJailerUID:   jailerUID > 0, KeepJailerGID: jailerGID > 0,
+		KeepCgroupMem: cgroupMem != "", KeepCgroupCPU: cgroupCPU > 0,
+	}
 
-	// Optional koto.yml loading: -f hydrates unset parameters. A cwd
-	// koto.yml is only auto-loaded when NO image argument was given
+	// Optional firecracker.yml loading: -f hydrates unset parameters. A cwd
+	// firecracker.yml is only auto-loaded when NO image argument was given
 	// (project run); otherwise an unrelated recipe in the cwd would
 	// hijack e.g. `koto run nginx:alpine` with its cmd/workdir
 	// (nginx entrypoint + /bin/sh exited 0, nothing listening).
 	var loadedYML *image.KotoYML
 	resolvedYMLPath := ymlFile
 	if resolvedYMLPath == "" && len(args) == 0 {
-		for _, cand := range []string{"koto.yml", "koto.yaml"} {
-			if util.FileExists(cand) {
-				resolvedYMLPath = cand
-				break
-			}
-		}
+		resolvedYMLPath = image.FindConfigFile("")
 	}
 	if resolvedYMLPath != "" {
 		if y, yerr := image.LoadKotoYML(resolvedYMLPath); yerr == nil {
@@ -195,7 +201,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		imageArg = args[0]
 		userCmd = args[1:]
 	} else if ymlFile != "" && loadedYML != nil {
-		// Allow `koto run -f koto.yml` when koto.yml defines an image or single service.
+		// Allow `koto run -f firecracker.yml` when firecracker.yml defines an image or single service.
 		if prof, ok := loadedYML.ResolveRunProfile(""); ok && prof.Image != "" {
 			imageArg = prof.Image
 		} else if len(loadedYML.Images) == 1 {
@@ -214,10 +220,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 
-	// Hydrate unset VM/network/security options from koto.yml when available (CLI flags win).
+	// Hydrate unset VM/network/security options from firecracker.yml when available (CLI flags win).
 	var ymlKernel string
 	var isolateLocalhostPtr *bool
-	var ymlJailerChoice *bool // nil: koto.yml says nothing about the jailer
+	var ymlJailerChoice *bool // nil: firecracker.yml says nothing about the jailer
+	var ymlProf *image.YMLService
 	if loadedYML != nil {
 		prof, ok := loadedYML.ResolveRunProfile(imageArg)
 		if !ok && len(loadedYML.Images) > 0 {
@@ -230,6 +237,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			}
 		}
 		if ok {
+			ymlProf = &prof
 			if cpus == 0 && prof.CPUs > 0 {
 				cpus = prof.CPUs
 			}
@@ -312,11 +320,23 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			if seccompMode == "" && prof.Seccomp != "" {
 				seccompMode = prof.Seccomp
 			}
+			if seccompFilter == "" && prof.SeccompFilter != "" {
+				seccompFilter = prof.SeccompFilter
+			}
+			if entrypointStr == "" && len(prof.Entrypoint) > 0 {
+				entrypointStr = strings.Join(prof.Entrypoint, " ")
+			}
+			if ip == "" && prof.IP != "" {
+				ip = prof.IP
+			}
+			if !autoRemove && prof.AutoRemove {
+				autoRemove = true
+			}
 			if prof.Jailer != nil {
 				enabled := prof.Jailer.Enabled
 				ymlJailerChoice = &enabled
 				// Inherit jailer parameters only when the jailer may end
-				// up on; a CLI opt-out (--no-jailer) wins over koto.yml.
+				// up on; a CLI opt-out (--no-jailer) wins over firecracker.yml.
 				if enabled && !cliJailerOff {
 					if jailerUID == 0 && prof.Jailer.UID > 0 {
 						jailerUID = prof.Jailer.UID
@@ -363,7 +383,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return errs.Fail(errs.ExitUsage, "--no-jailer cannot be combined with --jailer-uid, --jailer-gid, --cgroup-cpu, --cgroup-mem, --cpuset or --cpu-shares (they need the jailer)")
 	}
 	// Decide jailer enablement for this new VM: CLI choice wins over
-	// koto.yml, which wins over the default (on when a usable jailer
+	// firecracker.yml, which wins over the default (on when a usable jailer
 	// binary is present, warned fallback when it is not). Resolved here
 	// so an explicit request fails before any image pull/build; the
 	// fallback warning is printed once the VM record exists.
@@ -513,7 +533,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return errs.Fail(errs.ExitUsage, "invalid --cpuset %q (want e.g. 0,2-3)", cpuset)
 	}
 
-	// Resolve built-in CPU template or custom /cpu-config template (via file or koto.yml cpu_templates)
+	// Resolve built-in CPU template or custom /cpu-config template (via file or firecracker.yml cpu_templates)
 	var customCPU *fc.CpuConfig
 	if cpuConfigPath != "" {
 		if loadedYML != nil {
@@ -577,7 +597,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		ttlSeconds = 1800
 	}
 	// Networking is baked into the image and immutable at runtime.
-	// One simple way: edit networking: in koto.yml, rebuild the image.
+	// One simple way: edit networking: in firecracker.yml, rebuild the image.
 	// Any run/compose/apply attempt to change mode or lists (widen,
 	// narrow, or mode change) is an error; identical values inherit.
 	pol := img.Config.Policy
@@ -586,7 +606,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	bakedErr := func() error {
 		return errs.Fail(errs.ExitUsage,
-			"networking is baked into image %s (mode %s); edit koto.yml networking and rebuild image",
+			"networking is baked into image %s (mode %s); edit firecracker.yml networking and rebuild image",
 			img.Ref().String(), pol.Mode())
 	}
 	if firewallWiden || fs.Seen("egress") || fs.Seen("egress-deny") || len(egressDeny) > 0 {
@@ -621,7 +641,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return err
 	}
 	// Published ports only when the baked image permits them
-	// (allow_in entry for the guest port, or exposed: in koto.yml).
+	// (allow_in entry for the guest port, or exposed: in firecracker.yml).
 	for _, ps := range ports {
 		pm, perr := network.ParsePort(ps)
 		if perr != nil {
@@ -642,7 +662,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		if !permitted {
 			return errs.Fail(errs.ExitUsage,
-				"published port %s not permitted by image %s baked networking (mode %s); add allow_in/expose for guest port %s in koto.yml networking and rebuild image",
+				"published port %s not permitted by image %s baked networking (mode %s); add allow_in/expose for guest port %s in firecracker.yml networking and rebuild image",
 				ps, img.Ref().String(), pol.Mode(), guest)
 		}
 	}
@@ -705,7 +725,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 	}
 
-	// Build the jailer spec when resolved on (explicitly, via koto.yml,
+	// Build the jailer spec when resolved on (explicitly, via firecracker.yml,
 	// or by default with a usable jailer binary). The spec is stored on
 	// the new VM record, so later starts honour this decision even if
 	// the host's jailer availability changes.
@@ -897,11 +917,17 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 
 	kernelPath := img.Kernel
 	if ymlKernel != "" && loadedYML != nil {
+		found := false
 		for _, k := range loadedYML.Kernels {
 			if k.Name == ymlKernel && k.Path != "" {
 				kernelPath = k.Path
+				found = true
 				break
 			}
+		}
+		if !found && strings.Contains(ymlKernel, "/") {
+			// kernel: /path/to/vmlinux (not a kernels: name), as in apply.
+			kernelPath = ymlKernel
 		}
 	}
 
@@ -929,6 +955,18 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		DiskSize: diskSize, LogMaxSize: logMaxSize, LogKeep: logKeep,
 		RootRateLimiter: rootLimiter, RxRateLimiter: rxLimiter, TxRateLimiter: txLimiter,
 		CreatedAt: util.NowStamp(), MAC: MacFor(name),
+	}
+	// Hydrate the record from firecracker.yml (legacy blocks + firecracker:
+	// block + drives/pmem/passthrough/boot) exactly as apply does;
+	// CLI flags captured in cliOpts win.
+	if ymlProf != nil {
+		if err := ApplyYMLService(v, *ymlProf, cliOpts); err != nil {
+			return err
+		}
+		// The jailer spec pointer is shared with jailSpec; if
+		// hydration replaced it, keep the local in sync for the
+		// UID allocation and sidecar sync below.
+		jailSpec = v.Jailer
 	}
 	// Creation lock serialises IP allocation, jailer-UID allocation
 	// and record creation across koto processes (replicas included).
@@ -1118,6 +1156,429 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		util.Outf("%s", name)
 	}
 	return nil
+}
+
+// YMLHydrateOpts marks record fields a CLI flag already set, so
+// firecracker.yml hydration does not override them (CLI flags win). Apply
+// passes only CreateJailerIfEnabled: it has no CLI flags of its own,
+// and the correct service must win over whatever profile run -f
+// resolved by image name.
+type YMLHydrateOpts struct {
+	KeepBalloon       bool // --balloon
+	KeepHotplug       bool // --mem-hotplug
+	KeepEntropy       bool // --entropy
+	KeepBootArgs      bool // --kernel-arg
+	KeepCPUConfig     bool // --cpu-config / --cpu-template resolving to a custom config
+	KeepSeccompFilter bool // --seccomp-filter
+	KeepRxLimiter     bool // --net-rx-limit
+	KeepTxLimiter     bool // --net-tx-limit
+	KeepRootLimiter   bool // --disk-bw/--disk-iops
+	KeepJailerUID     bool // --jailer-uid
+	KeepJailerGID     bool // --jailer-gid
+	KeepCgroupMem     bool // --cgroup-mem
+	KeepCgroupCPU     bool // --cgroup-cpu
+	// CreateJailerIfEnabled lets hydration create the jailer spec
+	// when the service enables it but the record has none (apply:
+	// run -f may have resolved a different service's profile). Run
+	// leaves it false: its jailer decision (incl. fail-closed probe
+	// and --no-jailer) is already made before hydration.
+	CreateJailerIfEnabled bool
+}
+
+// SyncJailerSpec makes the persisted jailer sidecar match v's record
+// after post-create hydration (apply).
+func SyncJailerSpec(name string, spec *jailer.Spec) { syncJailerSpec(name, spec) }
+
+// ApplyYMLService hydrates a VM record from a parsed firecracker.yml service:
+// the legacy shortcut blocks and the canonical firecracker: block
+// (already folded together by the parser), plus drives/pmem/
+// passthrough/boot/init/protected/locked/annotations. Both
+// `koto run -f` and `koto apply` call it, so the two paths cannot
+// drift. Fields the service does not set are left alone; fields it
+// sets replace the record's, except where opts say a CLI flag won.
+// Machine sizing (cpus/memory/smt/template/huge_pages/track_dirty/
+// pcie) is folded into the flat service fields by the parser and
+// applied by the existing flag hydration before the record exists.
+func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
+	if v == nil {
+		return nil
+	}
+	if s.Protected {
+		v.Protected = true
+	}
+	if s.Locked {
+		v.Locked = true
+	}
+	if len(s.Annotations) > 0 {
+		v.Annotations = s.Annotations
+	}
+	if len(s.Labels) > 0 {
+		if v.Labels == nil {
+			v.Labels = map[string]string{}
+		}
+		for k, val := range s.Labels {
+			if _, ok := v.Labels[k]; !ok {
+				v.Labels[k] = val
+			}
+		}
+	}
+	if s.InitPath != "" {
+		v.InitPath = s.InitPath
+	}
+	if s.Initrd != "" {
+		v.Initrd = s.Initrd
+	}
+	if s.BootArgs != "" && !opts.KeepBootArgs {
+		v.BootArgs = s.BootArgs
+	}
+	if len(s.Drives) > 0 {
+		// Replace drive mounts (a prior hydration may have used a
+		// different service); volume/host mounts stay.
+		kept := v.Mounts[:0]
+		for _, m := range v.Mounts {
+			if m.DriveID == "" {
+				kept = append(kept, m)
+			}
+		}
+		v.Mounts = kept
+		for _, d := range s.Drives {
+			v.Mounts = append(v.Mounts, VMMount{
+				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
+				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
+				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
+				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
+				RateLimiter: d.RateLimiter, Topology: d.Topology, IsRoot: d.IsRoot,
+				Socket: d.Socket,
+			})
+		}
+	}
+	if len(s.Pmem) > 0 {
+		v.Pmem = nil
+		for _, p := range s.Pmem {
+			v.Pmem = append(v.Pmem, VMPmemConfig{
+				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly,
+				RootDevice: p.RootDev, RateLimiter: p.RateLimiter,
+			})
+		}
+	}
+	if len(s.Passthrough) > 0 {
+		v.Passthrough = nil
+		for _, pt := range s.Passthrough {
+			v.Passthrough = append(v.Passthrough, VMPassthroughConfig{
+				ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
+				PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
+				MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
+			})
+		}
+	}
+	f := s.Firecracker
+	if f == nil {
+		applyYMLJailer(v, s.Jailer, opts)
+		return nil
+	}
+	if f.Machine != nil {
+		if f.Machine.MemBackendType != "" {
+			v.MemBackendType = f.Machine.MemBackendType
+		}
+		if f.Machine.MemBackendPath != "" {
+			v.MemBackendPath = f.Machine.MemBackendPath
+		}
+	}
+	if f.Boot != nil && f.Boot.KernelImagePath != "" {
+		// A path, unlike the legacy kernel: name (resolved by the
+		// caller against kernels:), so it can replace the image kernel.
+		if strings.Contains(f.Boot.KernelImagePath, "/") {
+			v.Kernel = f.Boot.KernelImagePath
+		}
+	}
+	if f.CPUConfig != nil && !opts.KeepCPUConfig {
+		v.CustomCPUConfig = f.CPUConfig
+		v.CPUTemplate = ""
+	}
+	if f.Balloon != nil && f.Balloon.AmountMiB != nil && !opts.KeepBalloon {
+		amount := *f.Balloon.AmountMiB
+		if amount > v.MemoryMiB && v.MemoryMiB > 0 {
+			return errs.Fail(errs.ExitUsage,
+				"invalid balloon amount_mib %d (larger than memory %dMiB)", amount, v.MemoryMiB)
+		}
+		b := &BalloonConfig{TargetMiB: amount, DeflateOnOOM: true, StatsPollingIntervalS: 1}
+		if f.Balloon.DeflateOnOOM != nil {
+			b.DeflateOnOOM = *f.Balloon.DeflateOnOOM
+		}
+		if f.Balloon.StatsPollingIntervalS != nil {
+			b.StatsPollingIntervalS = *f.Balloon.StatsPollingIntervalS
+		}
+		if f.Balloon.FreePageReporting != nil {
+			b.FreePageReporting = *f.Balloon.FreePageReporting
+		}
+		if f.Balloon.FreePageHinting != nil {
+			b.FreePageHinting = *f.Balloon.FreePageHinting
+		}
+		v.Balloon = b
+	}
+	if f.MemoryHotplug != nil && !opts.KeepHotplug &&
+		(f.MemoryHotplug.TotalSizeMiB > 0 || f.MemoryHotplug.Enabled != nil) {
+		if f.MemoryHotplug.Enabled != nil && !*f.MemoryHotplug.Enabled {
+			v.MemoryHotplug = nil
+		} else if f.MemoryHotplug.TotalSizeMiB > 0 {
+			v.MemoryHotplug = &MemoryHotplugConfig{
+				TotalSizeMiB:     f.MemoryHotplug.TotalSizeMiB,
+				SlotSizeMiB:      f.MemoryHotplug.SlotSizeMiB,
+				BlockSizeMiB:     f.MemoryHotplug.BlockSizeMiB,
+				RequestedSizeMiB: f.MemoryHotplug.RequestedSizeMiB,
+			}
+		}
+	}
+	if f.Entropy != nil && !opts.KeepEntropy {
+		enabled := f.Entropy.RateLimiter != nil
+		if f.Entropy.Enabled != nil {
+			enabled = *f.Entropy.Enabled
+		}
+		v.Entropy = &EntropyConfig{Enabled: enabled, RateLimiter: f.Entropy.RateLimiter}
+	} else if f.Entropy != nil && f.Entropy.RateLimiter != nil && v.Entropy != nil {
+		// CLI --entropy won on enablement; the yml rate limiter still applies.
+		v.Entropy.RateLimiter = f.Entropy.RateLimiter
+	}
+	if f.Serial != nil {
+		v.Serial = &SerialConfig{OutPath: f.Serial.OutPath, RateLimiter: f.Serial.RateLimiter}
+	}
+	if f.Logger != nil {
+		l := &LoggerConfig{LogPath: f.Logger.LogPath, Level: f.Logger.Level, Module: f.Logger.Module}
+		if f.Logger.ShowLevel != nil {
+			l.ShowLevel = *f.Logger.ShowLevel
+		}
+		if f.Logger.ShowLogOrigin != nil {
+			l.ShowLogOrigin = *f.Logger.ShowLogOrigin
+		}
+		v.Logger = l
+	}
+	if f.Metrics != nil {
+		m := &MetricsConfig{MetricsPath: f.Metrics.MetricsPath, Properties: f.Metrics.Properties}
+		if f.Metrics.EmitID != nil {
+			m.EmitID = *f.Metrics.EmitID
+		}
+		v.Metrics = m
+	}
+	if f.MMDS != nil {
+		if v.MMDS == nil {
+			v.MMDS = &MMDSConfig{Enabled: true, Version: "V2",
+				IPv4Address: "169.254.169.254", DisableHostGet: true}
+			if v.Network != "none" && v.Network != "" {
+				v.MMDS.Interfaces = []string{"eth0"}
+			}
+		}
+		v.MMDS.Enabled = true
+		if f.MMDS.Version != "" {
+			v.MMDS.Version = f.MMDS.Version
+		}
+		if f.MMDS.IPv4Address != "" {
+			v.MMDS.IPv4Address = f.MMDS.IPv4Address
+		}
+		if len(f.MMDS.NetworkInterfaces) > 0 {
+			v.MMDS.Interfaces = f.MMDS.NetworkInterfaces
+		}
+		if f.MMDS.ImdsCompat != nil {
+			v.MMDS.ImdsCompat = *f.MMDS.ImdsCompat
+		}
+		if f.MMDS.DisableHostGet != nil {
+			v.MMDS.DisableHostGet = *f.MMDS.DisableHostGet
+		}
+		if len(f.MMDS.Data) > 0 {
+			v.MMDS.Data = f.MMDS.Data
+		}
+	}
+	if f.Vsock != nil {
+		if f.Vsock.GuestCID > 0 {
+			v.VsockCID = f.Vsock.GuestCID
+		}
+		if f.Vsock.UDSPath != "" {
+			v.VsockPath = f.Vsock.UDSPath
+		}
+		if f.Vsock.VsockID != "" {
+			v.VsockID = f.Vsock.VsockID
+		}
+		if f.Vsock.DmbSizeMiB > 0 {
+			v.VsockDmbMiB = f.Vsock.DmbSizeMiB
+		}
+		if f.Vsock.Disabled != nil {
+			v.VsockDisabled = *f.Vsock.Disabled
+		}
+	}
+	if f.Enclave != nil {
+		e := &EnclaveConfig{Config: f.Enclave.Config}
+		if f.Enclave.Enabled != nil {
+			e.Enabled = *f.Enclave.Enabled
+		}
+		v.Enclave = e
+	}
+	if f.NetworkInterface != nil {
+		ni := f.NetworkInterface
+		if ni.GuestMAC != "" {
+			v.MAC = ni.GuestMAC
+		}
+		if ni.MTU > 0 {
+			v.Eth0MTU = ni.MTU
+		}
+		if ni.DmbSizeMiB > 0 {
+			v.Eth0DmbSizeMiB = ni.DmbSizeMiB
+		}
+		if ni.RxRateLimit != nil && !opts.KeepRxLimiter {
+			v.RxRateLimiter = ni.RxRateLimit
+		}
+		if ni.TxRateLimit != nil && !opts.KeepTxLimiter {
+			v.TxRateLimiter = ni.TxRateLimit
+		}
+	}
+	if f.RootDrive != nil && f.RootDrive.RateLimiter != nil && !opts.KeepRootLimiter {
+		v.RootRateLimiter = f.RootDrive.RateLimiter
+	}
+	if f.Seccomp != nil && f.Seccomp.FilterPath != "" && !opts.KeepSeccompFilter {
+		v.SeccompFilter = f.Seccomp.FilterPath
+	}
+	if f.Process != nil {
+		// Firecracker process flags from firecracker.yml land on the
+		// record's StartOptions, same as `koto firecracker start`.
+		if v.Firecracker == nil {
+			v.Firecracker = &fc.StartOptions{}
+		}
+		o, pr := v.Firecracker, f.Process
+		if pr.APISock != "" {
+			o.APISock = pr.APISock
+		}
+		if pr.ConfigFile != "" {
+			o.ConfigFile = pr.ConfigFile
+		}
+		if pr.SeccompFilter != "" && !opts.KeepSeccompFilter {
+			v.SeccompFilter = pr.SeccompFilter
+		}
+		if pr.EnablePCI != nil {
+			o.EnablePCI = *pr.EnablePCI
+		}
+		if pr.LogPath != "" {
+			o.LogPath = pr.LogPath
+		}
+		if pr.MetricsPath != "" {
+			o.MetricsPath = pr.MetricsPath
+		}
+		if pr.Level != "" {
+			if lvl, err := fc.NormalizeLogLevel(pr.Level); err == nil {
+				o.Level = lvl
+			}
+		}
+		if pr.ShowLevel != nil {
+			o.ShowLevel = *pr.ShowLevel
+		}
+		if pr.ShowLogOrigin != nil {
+			o.ShowLogOrigin = *pr.ShowLogOrigin
+		}
+		if pr.BootTimer != nil {
+			o.BootTimer = *pr.BootTimer
+		}
+		if pr.HTTPAPIMaxPayloadSize > 0 {
+			o.HTTPAPIMaxPayloadSize = pr.HTTPAPIMaxPayloadSize
+		}
+		if pr.MMDSSizeLimit > 0 {
+			o.MMDSSizeLimit = pr.MMDSSizeLimit
+		}
+		if pr.NoAPI != nil {
+			o.NoAPI = *pr.NoAPI
+		}
+		if pr.Metadata != "" {
+			o.Metadata = pr.Metadata
+		}
+		if o.IsZero() {
+			v.Firecracker = nil
+		}
+	}
+	applyYMLJailer(v, s.Jailer, opts)
+	return nil
+}
+
+// applyYMLJailer merges the parsed jailer block into the record's
+// jailer spec. It never resurrects a jailer the caller decided
+// against, except in apply (CreateJailerIfEnabled).
+func applyYMLJailer(v *KotoVM, j *image.YMLJailer, opts YMLHydrateOpts) {
+	if j == nil {
+		return
+	}
+	if v.Jailer == nil {
+		if !j.Enabled || !opts.CreateJailerIfEnabled {
+			return
+		}
+		sp := jailer.DefaultSpec()
+		v.Jailer = &sp
+	}
+	if !j.Enabled {
+		if opts.CreateJailerIfEnabled {
+			// Apply: the service explicitly opted out; run -f may
+			// have jailed it via a different service's profile.
+			v.Jailer = nil
+		}
+		return
+	}
+	sp := v.Jailer
+	sp.Enabled = true
+	if j.ID != "" {
+		sp.ID = j.ID
+	}
+	if j.ExecFile != "" {
+		sp.ExecFile = j.ExecFile
+	}
+	if len(j.ExtraArgs) > 0 {
+		sp.ExtraArgs = j.ExtraArgs
+	}
+	// uid: auto leaves the per-VM allocated/default uid in place.
+	if j.UID > 0 && !j.UIDAuto && !opts.KeepJailerUID {
+		sp.UID = j.UID
+	}
+	if j.GID > 0 && !opts.KeepJailerGID {
+		sp.GID = j.GID
+	}
+	if j.ChrootDir != "" {
+		sp.ChrootBaseDir = j.ChrootDir
+	}
+	if j.NetNS != "" {
+		sp.NetNS = j.NetNS
+	}
+	if j.PIDNS {
+		sp.NewPidNS = true
+	}
+	if j.NewPidNS != nil {
+		sp.NewPidNS = *j.NewPidNS
+	}
+	if j.Daemonize != nil {
+		sp.Daemonize = *j.Daemonize
+	}
+	if j.CgroupVersion != "" {
+		sp.CgroupVersion = j.CgroupVersion
+	}
+	if j.ParentCgroup != "" {
+		sp.ParentCgroup = j.ParentCgroup
+	}
+	if j.NoFile > 0 {
+		sp.NoFile = j.NoFile
+	}
+	if j.FSizeBytes > 0 {
+		sp.FSizeBytes = j.FSizeBytes
+	}
+	if len(j.Cgroups) > 0 {
+		if sp.Cgroups == nil {
+			sp.Cgroups = map[string]string{}
+		}
+		for k, val := range j.Cgroups {
+			sp.Cgroups[k] = val
+		}
+	}
+	if j.CgroupMem != "" && !opts.KeepCgroupMem {
+		if mib, err := util.ParseMemory(j.CgroupMem); err == nil {
+			sp.MemoryMiB = mib
+		}
+	}
+	if j.CgroupCPU != "" && !opts.KeepCgroupCPU {
+		if n, err := strconv.Atoi(j.CgroupCPU); err == nil {
+			sp.CPUQuotaUS = n
+		}
+	}
 }
 
 // usedIPs returns the addresses that VMs on one network already hold.

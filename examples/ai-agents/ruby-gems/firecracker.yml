@@ -1,0 +1,15 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t ruby-gems:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: ruby-gems
+image: ruby-gems:latest
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "rubygems.org:443"
+      - "index.rubygems.org:443"
+    allow_in: []

@@ -1,4 +1,4 @@
-// Package yamlx parses the block-style YAML subset used by koto.yml and compose files.
+// Package yamlx parses the block-style YAML subset used by firecracker.yml and compose files.
 // It supports nested maps, lists of scalars, lists of maps, inline [a, b] lists,
 // inline {} empty maps, quoted strings and comments.
 package yamlx

@@ -1,0 +1,4 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t hello-distroless:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: hello-distroless
+image: hello-distroless:latest

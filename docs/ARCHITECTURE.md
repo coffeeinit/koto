@@ -11,8 +11,8 @@ Koto is a minimalist, single-binary microVM orchestrator written in pure Go with
    - Every VM owns `<KOTO_HOME>/vms/<name>/api.sock` and `vsock.sock` (symlinked into `<KOTO_HOME>/jailer/firecracker/<vm>/root` when the jailer is active — the default for new VMs with a usable `jailer` binary, unless `--no-jailer`/`jailer: false` opts out).
    - Typed Swagger/OpenAPI structs in `internal/fc/` talk directly to `/machine-config`, `/cpu-config`, `/boot-source`, `/drives/{id}`, `/pmem/{id}`, `/device-passthrough/{id}`, `/network-interfaces/{id}`, `/hotplug/memory`, `/balloon`, `/mmds`, `/enclave`, `/vsock`, `/actions`, and `/snapshot/*`.
 3. **YAML-Only MicroVM Image Builder & Exclusive OCI/Docker Converter**:
-   - `koto build` executes `koto.yml` (`from`, `packages`, `copy`, `symlinks`, `run`, `steps`) from a local directory or remote GitHub/Git URL (`#ref:subdir`), installs `/koto-init`, preserves any user `/init` symlink (e.g., `/sbin/tini`), and packs `rootfs.squashfs` (`zstd|gzip|xz|lz4`) or `rootfs.ext4`.
-   - `koto convert` reads `koto.yml` directly or converts exclusive OCI layouts/archives (`oci-dir:`, `oci-archive:`, `oci://`) and Docker `docker save` archives (`docker-archive:`, `docker://`) into bootable Firecracker rootfs images without a Docker daemon.
+   - `koto build` executes `firecracker.yml` (`from`, `packages`, `copy`, `symlinks`, `run`, `steps`) from a local directory or remote GitHub/Git URL (`#ref:subdir`), installs `/koto-init`, preserves any user `/init` symlink (e.g., `/sbin/tini`), and packs `rootfs.squashfs` (`zstd|gzip|xz|lz4`) or `rootfs.ext4`.
+   - `koto convert` reads `firecracker.yml` directly or converts exclusive OCI layouts/archives (`oci-dir:`, `oci-archive:`, `oci://`) and Docker `docker save` archives (`docker-archive:`, `docker://`) into bootable Firecracker rootfs images without a Docker daemon.
 4. **Secure Defaults (Isolation First)**:
    - **Host Localhost Isolation**: `nftables` `koto_host_isolation` hooks on `inet filter` drop guest traffic to `127.0.0.0/8` and `fib daddr type local` by default. Global `net.ipv4.conf.all.route_localnet` is never enabled.
    - **Zero Implicit Port Exposure**: No host ports are published unless explicitly passed via `-p` or `ports:`.
@@ -27,7 +27,7 @@ Koto is a minimalist, single-binary microVM orchestrator written in pure Go with
 - `internal/supervisor/` — VM supervision, jailer chroot staging, seccomp wiring, and restart policy loop
 - `internal/network/` — Bridge/TAP lifecycle, IPAM, `nftables` localhost isolation, port DNAT, and ingress/egress rules
 - `internal/jailer/`, `internal/security/` — Jailer config/cgroups/rlimits and seccomp filter validation/profiles
-- `internal/image/` — `koto.yml` parser/validator, rootfs builder, OCI Distribution v2 client, OCI/Docker converter, and GitHub context fetcher
+- `internal/image/` — `firecracker.yml` parser/validator, rootfs builder, OCI Distribution v2 client, OCI/Docker converter, and GitHub context fetcher
 - `internal/volume/` — `ext4`, `squashfs`, and `raw` block volumes with `--seed` & `--label` support
 - `../koto-registry/` — Companion OCI Distribution v2 server with pluggable `engine.StorageEngine` interface over an embedded WAL/CAS store
 

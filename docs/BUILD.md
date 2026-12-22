@@ -15,7 +15,7 @@ output (`format`, `read_only`, `writable_paths`, `warning` fields).
 | Use when | normal services, immutable deploys, many VMs per image | app must write anywhere persistently, package installs at runtime |
 
 Override tmpfs sizes/paths per VM with `--tmpfs PATH:size=…,mode=…`
-(koto.yml `tmpfs:` too); user mounts win over the defaults. If the
+(firecracker.yml `tmpfs:` too); user mounts win over the defaults. If the
 guest kernel lacks overlayfs, init falls back to the tmpfs paths and
 logs it instead of failing the boot; a requested persistent overlay
 that cannot mount is fatal (no silent data loss).
@@ -28,17 +28,17 @@ devtmpfs provides `/dev`). Unknown tar entry types fail with an
 actionable error instead of being silently dropped. Squashfs packing
 uses `-mkfs-time 0` for reproducible image timestamps.
 
-## Builders: koto.yml native + own packer only
+## Builders: firecracker-build.yml native + own packer only
 
 **No Railpack, no BuildKit, no Dockerfile builds, no external builder
 binaries.** Detection (local dir or cloned GitHub repo):
 
-1. **koto.yml** — native, deterministic recipe.
+1. **firecracker-build.yml** — native, deterministic recipe.
 2. **packer** (`internal/packer`, see `docs/PACKER.md`) — only three
    no-compile providers: **JS/React** (`package.json`, npm/pnpm/yarn/bun
    by lockfile), **PHP** (`composer.json`), **Python**
    (`requirements.txt`/`pyproject.toml`).
-3. Dockerfile-only / other stacks → clear error suggesting koto.yml.
+3. Dockerfile-only / other stacks → clear error suggesting firecracker-build.yml.
 
 Force with `--builder auto|koto|packer`; `--plan packer-plan.json`
 accepts plan JSON. Install/build exec steps run inside a builder
@@ -49,7 +49,7 @@ koto (NAT egress, localhost isolated, no published ports); without
 KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled root
 chroot on the host kernel (trusted code only, progress line says so).
 `KOTO_BUILDER_VM=1` requires the microVM. A builder-VM failure never
-silently downgrades to chroot. `koto.yml` run/packages steps still
+silently downgrades to chroot. `firecracker-build.yml` run/packages steps still
 use the chroot. Resulting rootfs is packed
 **directly** to ext4/squashfs, no OCI round-trip.
 
@@ -72,10 +72,10 @@ use the chroot. Resulting rootfs is packed
 
 ## Build sources
 
-Local directory (context = koto.yml directory):
+Local directory (context = firecracker-build.yml directory):
 
-    koto build -f ./koto.yml [-t NAME:TAG] [--format ext4|squashfs] [--json]
-    koto run -f ./koto.yml IMAGE
+    koto build -f ./firecracker-build.yml [-t NAME:TAG] [--format ext4|squashfs] [--json]
+    koto run -f ./firecracker.yml IMAGE
 
 `copy:`/`files:` entries resolve inside the context; paths escaping
 it are rejected. `.kotoignore` in the context root excludes paths
@@ -84,7 +84,7 @@ always excluded.
 
 GitHub / git URL (shallow clone, clone removed after build,
 credentials in URLs are redacted from logs/errors and never stored).
-Repos without koto.yml build via packer auto-detect (JS/PHP/Python):
+Repos without firecracker-build.yml build via packer auto-detect (JS/PHP/Python):
 
     koto build github.com/owner/repo[@ref][#subdir] [--json]
     koto build https://github.com/owner/repo.git#branch:subdir
@@ -111,7 +111,7 @@ needs a daemon. `internal/packer` is the reusable zero-dep package.
 Copy a static binary (Go/Rust/Zig `CGO_ENABLED=0` style) and set
 `cmd: ["/app"]`; koto adds guest dirs (`/proc /sys /dev /tmp /run
 /etc`) and `/koto-init` (PID 1) at pack time. Example:
-`examples/scratch-static/koto.yml`. Scratch OCI images pulled from a
+`examples/scratch-static/firecracker-build.yml`. Scratch OCI images pulled from a
 registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
 
 ## Sharing images: koto-native vs standard OCI
@@ -123,7 +123,7 @@ registry (only `/app`, no `bin/`/`usr/`) are accepted the same way.
   (rootfs files layer + OCI config, `/koto-init` removed): Docker,
   GHCR and any OCI client can pull/run it; `koto pull` of the same
   ref repacks it as a microVM rootfs. GitHub-built images (packer /
-  koto.yml) push the same way after `koto build github.com/owner/repo`.
+  firecracker-build.yml) push the same way after `koto build github.com/owner/repo`.
 - `koto save IMAGE -o f.tar` (koto tar) / `--format oci` (OCI layout
   tar); `koto load f.tar` auto-detects koto / OCI / Docker save.
 - `koto manifest inspect REF`, `koto manifest create REF MANIFEST...`
@@ -144,15 +144,15 @@ lines; `koto images` shows a NETWORKING column; `koto image inspect`
 shows the full policy.
 
 Run-time inherits the baked networking with no flags. Networking
-is immutable at runtime: flags, run `-f koto.yml`, compose, apply
+is immutable at runtime: flags, run `-f firecracker.yml`, compose, apply
 and node-agent cannot change mode or lists (widen, narrow, or mode
 change all error). User flow: edit the site/IP list under
-`networking:` in koto.yml -> `koto build -t name:tag .` -> new image
+`networking:` in firecracker-build.yml -> `koto build -t name:tag .` -> new image
 PolicyDigest -> run anywhere, host enforces. Published ports need
 baked `allow_in`/`expose:`.
 Pulled foreign OCI images with no baked policy default to deny both
 ways; distroless/scratch builds bake deny-default even without a
-`networking:` block. Example: `examples/ai-agent/koto.yml`.
+`networking:` block. Example: `examples/ai-agent/firecracker-build.yml`.
 
 ## Networking is mandatory — no baked allow = no access
 
@@ -163,7 +163,7 @@ ways; distroless/scratch builds bake deny-default even without a
 | `allow-all` | Explicit user decision: all outbound open inbound deny unless baked `allow_in`/`expose:`, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
 
 User flow (one simple way): edit the site/IP list under
-`networking:` in koto.yml -> `koto build -t name:tag .` -> new image
+`networking:` in firecracker-build.yml -> `koto build -t name:tag .` -> new image
 with new PolicyDigest -> run anywhere, host enforces. Networking is
 immutable at runtime: run/compose/apply/node-agent cannot change
 mode or lists (widen, narrow, or mode change all error with rebuild

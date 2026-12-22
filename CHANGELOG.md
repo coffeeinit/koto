@@ -2,6 +2,32 @@
 
 ## v1.0.0-beta.2 — proposed, not tagged (deny-default + scale)
 
+### CLI-complete: two files, full FC schema, mutable firewall allowlist
+- Two canonical files: `firecracker-build.yml` (image build, koto
+  Docker-like layer; Firecracker itself has no build/YAML) and
+  `firecracker.yml` (run VM, Firecracker config schema same-to-same
+  vs swagger: machine-config, boot-source, drives,
+  network-interfaces, vsock, balloon, entropy, mmds-config+data,
+  logger, metrics, cpu-config, pmem, memory-hotplug, serial,
+  enclave, device-passthrough) + full jailer section + networks
+  plumbing. `koto.yml` legacy alias, deprecation warning, content
+  carries over as-is. Unknown keys error in both files.
+- Build detail: args/build-args substitution + --build-arg,
+  healthcheck/volumes/exposed/stopsignal/labels stored in image
+  config, copy mode/chown. No build/image command removed.
+- Firewall allowlist (sole koto addition, AI env): canonical
+  `networking.firewall.{mode,allow_out,allow_in}`; baked baseline
+  in image; host operator may mutate live per-VM
+  (`koto network firewall allow|mode|reset`), audited, reset
+  restores baked; guest/AI can never mutate.
+- UI-ready JSON: status, port ls/inspect, build cache ls,
+  cpu-template list/show, firecracker version/info, network audit
+  (allowed/blocked/change), inspect/ps networking
+  baked/host_override/effective. Group help complete.
+- Docs: FIRECRACKER-YML.md, FIRECRACKER-BUILD-YML.md,
+  REFERENCES.md (dummie), SECURITY.md perfect-block checklist.
+
+
 ### v1 command-loop closure + canonical networking:
 - Audited every command in `docs/koto-cli-docker-v1-release.md`
   against the CLI: **385 leaf/alias commands** — 211

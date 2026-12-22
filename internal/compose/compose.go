@@ -108,7 +108,7 @@ func Group(rest []string, c vm.Cmds) error {
 		selected = args
 	}
 	if file == "" {
-		for _, cand := range []string{"compose.yaml", "compose.yml", "koto-compose.yml"} {
+		for _, cand := range []string{"compose.yaml", "compose.yml", "koto-compose.yml", "firecracker.yml", "firecracker.yaml", "koto.yml", "koto.yaml"} {
 			if util.FileExists(cand) {
 				file = cand
 				break
@@ -117,10 +117,11 @@ func Group(rest []string, c vm.Cmds) error {
 	}
 	needsFile := verb == "up" || verb == "config" || verb == "build" || verb == "pull"
 	if file == "" && (needsFile || project == "") {
-		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml or koto-compose.yml); use -f FILE")
+		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml, koto-compose.yml or firecracker.yml; koto.yml legacy alias); use -f FILE")
 	}
 	var cf *composeFile
 	if file != "" {
+		image.WarnLegacyConfigName(file)
 		cf, err = loadComposeFile(file)
 		if err != nil {
 			return err

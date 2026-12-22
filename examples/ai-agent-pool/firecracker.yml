@@ -1,0 +1,42 @@
+# 100 AI agents as a MIX of per-type images (see ../ai-agents):
+# 40 python-pypi + 30 rust-crates + 30 node-npm. Replicas scale
+# within one type/policy; types never share an allowlist.
+# Build the images first: koto build -f examples/ai-agents/firecracker-build.yml examples/ai-agents
+# Then: koto apply -f examples/ai-agent-pool/firecracker.yml
+# Capacity: 100 x 512MiB = 50GiB guest RAM, 100 x 2 = 200 vCPUs.
+# Check first: koto host capacity  (admission rejects past budget)
+koto: 1
+name: pool
+networks:
+  agents:
+    driver: nat
+    subnet: 172.31.0.0/16
+    gateway: 172.31.0.1
+    networking:
+      firewall:
+        mode: deny
+services:
+  py:
+    image: python-pypi:latest
+    replicas: 40
+    profile: ai-agent
+    ttl: 30m
+    cpus: 2
+    memory: 512M
+    networks: [agents]
+  rust:
+    image: rust-crates:latest
+    replicas: 30
+    profile: ai-agent
+    ttl: 30m
+    cpus: 2
+    memory: 512M
+    networks: [agents]
+  node:
+    image: node-npm:latest
+    replicas: 30
+    profile: ai-agent
+    ttl: 30m
+    cpus: 2
+    memory: 512M
+    networks: [agents]

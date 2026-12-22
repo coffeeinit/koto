@@ -1,5 +1,5 @@
-// Package apply implements declarative koto.yml (koto: 1) orchestration:
-// koto apply -f koto.yml, koto diff -f koto.yml, koto delete -f koto.yml, and koto get.
+// Package apply implements declarative firecracker.yml (koto: 1) orchestration:
+// koto apply -f firecracker.yml, koto diff -f firecracker.yml, koto delete -f firecracker.yml, and koto get.
 package apply
 
 import (
@@ -26,12 +26,10 @@ func resolveManifestFile(file string) (string, error) {
 		}
 		return file, nil
 	}
-	for _, cand := range []string{"koto.yml", "koto.yaml"} {
-		if util.FileExists(cand) {
-			return cand, nil
-		}
+	if found := image.FindConfigFile(""); found != "" {
+		return found, nil
 	}
-	return "", errs.Fail(errs.ExitUsage, "no koto.yml found in current directory; pass -f FILE")
+	return "", errs.Fail(errs.ExitUsage, "no firecracker.yml found in current directory (koto.yml legacy alias also accepted); pass -f FILE")
 }
 
 func projectPrefix(y *image.KotoYML, file string) string {
@@ -192,7 +190,7 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		}
 	}
 
-	// 4. Images (pure koto.yml recipes or OCI convert)
+	// 4. Images (pure firecracker.yml recipes or OCI convert)
 	for _, img := range y.Images {
 		hasYMLRecipe := len(img.Packages) > 0 || len(img.Copy) > 0 || len(img.Symlinks) > 0 || len(img.Run) > 0 || len(img.Steps) > 0
 		if img.From != "" && img.Context == "" && !hasYMLRecipe {
@@ -311,21 +309,11 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			if s.StopTimeout > 0 {
 				rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
 			}
-			if s.BootArgs != "" {
-				rargs = append(rargs, "--kernel-arg", s.BootArgs)
-			}
-			if s.BalloonTarget != "" {
-				rargs = append(rargs, "--balloon", s.BalloonTarget)
-			}
-			if s.MemHotplugTotal != "" {
-				rargs = append(rargs, "--mem-hotplug", s.MemHotplugTotal)
-			}
-			if s.EntropyEnabled {
-				rargs = append(rargs, "--entropy")
-			}
-			if s.MMDSVersion != "" {
-				rargs = append(rargs, "--mmds")
-			}
+			// Boot args, balloon, memory hotplug, entropy, MMDS,
+			// enclave, drives, pmem, passthrough and the whole
+			// firecracker: block are hydrated onto the record by
+			// vm.ApplyYMLService below — the same helper run -f
+			// uses, so apply and run cannot drift.
 			if s.Jailer != nil && !s.Jailer.Enabled {
 				// Explicit opt-out: without this, the new-VM jailer default
 				// would override jailer: false.
@@ -416,46 +404,13 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 					vrec.Kernel = s.Kernel
 				}
 			}
-			vrec.InitPath = s.InitPath
-			vrec.Initrd = s.Initrd
-			vrec.Protected = s.Protected
-			vrec.Locked = s.Locked
-			if len(s.Annotations) > 0 {
-				vrec.Annotations = s.Annotations
-			}
-			if s.EnclaveEnabled {
-				vrec.Enclave = &vm.EnclaveConfig{Enabled: true}
-			}
-			if s.MMDSVersion != "" {
-				if vrec.MMDS == nil {
-					vrec.MMDS = &vm.MMDSConfig{Enabled: true}
-				}
-				vrec.MMDS.Version = s.MMDSVersion
-				vrec.MMDS.DisableHostGet = s.MMDSDisableHost
-			}
-			for _, d := range s.Drives {
-				vrec.Mounts = append(vrec.Mounts, vm.VMMount{
-					DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
-					RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
-					NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
-					ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
-				})
-			}
-			for _, p := range s.Pmem {
-				vrec.Pmem = append(vrec.Pmem, vm.VMPmemConfig{
-					ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly, RootDevice: p.RootDev,
-				})
-			}
-			for _, pt := range s.Passthrough {
-				vrec.Passthrough = append(vrec.Passthrough, vm.VMPassthroughConfig{
-					ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
-					PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
-					MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
-				})
+			if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true}); err != nil {
+				return err
 			}
 			if err := vm.Save(vrec); err != nil {
 				return errs.Fail(errs.ExitFailed, "%v", err)
 			}
+			vm.SyncJailerSpec(vrec.Name, vrec.Jailer)
 			if err := c.StartVM(vrec, false); err != nil {
 				return err
 			}
@@ -510,12 +465,7 @@ func DiffCmd(rest []string, c vm.Cmds) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageDiff51Bf)
 	}
 	if file == "" {
-		for _, cand := range []string{"koto.yml", "koto.yaml"} {
-			if util.FileExists(cand) {
-				file = cand
-				break
-			}
-		}
+		file = image.FindConfigFile("")
 	}
 	if file == "" {
 		return compose.DiffCmd(rest, c)

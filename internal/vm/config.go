@@ -27,6 +27,34 @@ func printJSON(v any) error {
 	return nil
 }
 
+// requireDevice is the device-API matrix pre-check: several
+// Firecracker endpoints only work when the device was configured
+// before boot (balloon, virtio-mem, entropy, serial, MMDS, vsock);
+// calling them on a live VM without that device is an opaque FC 400.
+// Fail first, naming the missing device and the fix. Stopped VMs are
+// fine: the set commands configure the device for next boot.
+func requireDevice(v *KotoVM, device, endpoint string, configured bool) error {
+	if isLive(v) && !configured {
+		return errs.Fail(errs.ExitFailed,
+			"vm %s has no %s device configured; %s requires it (Firecracker would return 400) — stop the VM, configure %s in firecracker.yml (or the set command while stopped), then start it",
+			v.Name, device, endpoint, device)
+	}
+	return nil
+}
+
+// requireHotplugPorts guards live device hotplug add/delete
+// (drives, network interfaces, pmem, device-passthrough): Firecracker
+// needs machine-config pcie_hotplug_ports > 0 (and --enable-pci) at
+// boot, otherwise the hotplug call is a 400.
+func requireHotplugPorts(v *KotoVM, action string) error {
+	if isLive(v) && v.PCIeHotplugPorts <= 0 {
+		return errs.Fail(errs.ExitFailed,
+			"vm %s: %s on a running VM requires machine-config pcie_hotplug_ports > 0 (currently 0; Firecracker would return 400) — stop the VM, set firecracker.machine_config.pcie_hotplug_ports (and firecracker.enable_pci: true) in firecracker.yml, then start it",
+			v.Name, action)
+	}
+	return nil
+}
+
 // rlJSON renders a rate limiter compactly for ls lines ("null" when unset).
 func rlJSON(rl *fc.RateLimiter) string {
 	if rl == nil {
@@ -660,6 +688,9 @@ func BalloonCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		if err := requireDevice(v, "balloon", "balloon hinting", v.Balloon != nil); err != nil {
+			return err
+		}
 		client := fc.NewClient(APIPath(v.Name))
 		switch sub {
 		case "status":
@@ -713,6 +744,9 @@ func BalloonCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		if err := requireDevice(v, "balloon", "PUT /balloon (free_page_reporting)", v.Balloon != nil); err != nil {
+			return err
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -735,6 +769,11 @@ func BalloonCmd(rest []string) error {
 		return err
 	}
 	client := fc.NewClient(APIPath(v.Name))
+	if verb == "show" || verb == "resize" || verb == "set" || verb == "statistics" || verb == "stats" {
+		if err := requireDevice(v, "balloon", "/balloon", v.Balloon != nil); err != nil {
+			return err
+		}
+	}
 	if verb == "show" {
 		if v.State == "running" || v.State == "paused" {
 			data, err := client.GetBalloon()
@@ -914,6 +953,11 @@ func EntropyCmd(rest []string) error {
 		if len(args) != 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmEntropySet)
 		}
+		if !disable {
+			if err := requireDevice(v, "entropy", "PUT /entropy", v.Entropy != nil && v.Entropy.Enabled); err != nil {
+				return err
+			}
+		}
 		if disable {
 			orig, err := cloneVM(v)
 			if err != nil {
@@ -1033,6 +1077,9 @@ func SerialCmd(rest []string) error {
 			"rate_limiter":    bucket,
 		})
 	case "set":
+		if err := requireDevice(v, "serial", "PUT /serial", v.Serial != nil); err != nil {
+			return err
+		}
 		var outPath, bwStr, bwBurstStr string
 		var bwRefill, opsSize, opsRefill int
 		var opsBurstStr string
@@ -1128,6 +1175,9 @@ func HotplugCmd(rest []string) error {
 		return err
 	}
 	client := fc.NewClient(APIPath(v.Name))
+	if err := requireDevice(v, "memory_hotplug (virtio-mem)", "/hotplug/memory", v.MemoryHotplug != nil); err != nil {
+		return err
+	}
 	switch rest[0] {
 	case "show":
 		if isLive(v) {
@@ -1217,22 +1267,7 @@ func HotplugCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmHotplugMemoryResize)
 		}
 		if v.MemoryHotplug == nil {
-			if !isLive(v) {
-				return errs.Fail(errs.ExitFailed, "vm %s has no hotplug memory configured; set it first: koto vm hotplug-memory set %s --total-size MiB", v.Name, v.Name)
-			}
-			// Populate the record from the live status so the
-			// requested size persists with its bounds.
-			data, err := client.GetHotplugMemory()
-			if err != nil {
-				return err
-			}
-			var st fc.MemoryHotplugStatus
-			if err := json.Unmarshal(data, &st); err != nil {
-				return errs.Fail(errs.ExitFailed, "hotplug status: %v", err)
-			}
-			v.MemoryHotplug = &MemoryHotplugConfig{
-				TotalSizeMiB: st.TotalSizeMiB, SlotSizeMiB: st.SlotSizeMiB, BlockSizeMiB: st.BlockSizeMiB,
-			}
+			return errs.Fail(errs.ExitFailed, "vm %s has no memory_hotplug (virtio-mem) device configured; set it first: koto vm hotplug-memory set %s --total-size MiB", v.Name, v.Name)
 		}
 		if v.MemoryHotplug.TotalSizeMiB > 0 && requested > v.MemoryHotplug.TotalSizeMiB {
 			return errs.Fail(errs.ExitUsage, "requested-size %d exceeds total-size %d", requested, v.MemoryHotplug.TotalSizeMiB)
@@ -1415,6 +1450,9 @@ func PmemCmd(rest []string) error {
 		if len(args) != 0 || id == "" || pathOnHost == "" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemAdd93Eb)
 		}
+		if err := requireHotplugPorts(v, "pmem add (hotplug)"); err != nil {
+			return err
+		}
 		for _, existing := range v.Pmem {
 			if existing.ID == id {
 				return errs.Fail(errs.ExitFailed, "pmem %q already exists on vm %s", id, v.Name)
@@ -1466,6 +1504,9 @@ func PmemCmd(rest []string) error {
 		}
 		if !found {
 			return errs.NotFound("pmem", id)
+		}
+		if err := requireHotplugPorts(v, "pmem rm (hot-unplug)"); err != nil {
+			return err
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
@@ -1519,6 +1560,9 @@ func DevicePassthroughCmd(rest []string) error {
 		}
 		if len(args) != 0 || id == "" || pciAddr == "" {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughAdd4757)
+		}
+		if err := requireHotplugPorts(v, "device-passthrough add (hotplug)"); err != nil {
+			return err
 		}
 		for _, existing := range v.Passthrough {
 			if existing.ID == id {
@@ -1574,6 +1618,9 @@ func DevicePassthroughCmd(rest []string) error {
 		}
 		if !found {
 			return errs.NotFound("device-passthrough", id)
+		}
+		if err := requireHotplugPorts(v, "device-passthrough rm (hot-unplug)"); err != nil {
+			return err
 		}
 		orig, err := cloneVM(v)
 		if err != nil {
@@ -1704,6 +1751,9 @@ func MMDSCmd(rest []string) error {
 				"disable_host_get": m.DisableHostGet, "enabled": m.Enabled,
 			})
 		case "set":
+			if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
+				return err
+			}
 			var ver, ipv4 string
 			var imdsCompat, disableHostGet bool
 			var ifaces []string
@@ -1774,6 +1824,9 @@ func MMDSCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
+			return err
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1811,6 +1864,9 @@ func MMDSCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
 	case "enable":
+		if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
+			return err
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1838,6 +1894,9 @@ func MMDSCmd(rest []string) error {
 		util.Outf("%s", v.Name)
 		return nil
 	case "disable":
+		if err := requireDevice(v, "mmds", "PUT /mmds", v.MMDS != nil && v.MMDS.Enabled); err != nil {
+			return err
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1861,6 +1920,9 @@ func MMDSCmd(rest []string) error {
 		util.Outf("%s", v.Name)
 		return nil
 	case "set", "patch":
+		if err := requireDevice(v, "mmds", "/mmds", v.MMDS != nil && v.MMDS.Enabled); err != nil {
+			return err
+		}
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
@@ -2289,6 +2351,9 @@ func NetworkInterfaceCmd(rest []string) error {
 			util.Outf("%s", id)
 			return nil
 		}
+		if err := requireHotplugPorts(v, "network-interface add (hotplug)"); err != nil {
+			return err
+		}
 		for _, e := range v.ExtraInterfaces {
 			if e.ID == id {
 				return errs.Fail(errs.ExitFailed, "interface %q already exists on vm %s", id, v.Name)
@@ -2318,6 +2383,9 @@ func NetworkInterfaceCmd(rest []string) error {
 		ifaceID := "eth0"
 		if len(args) > 0 {
 			ifaceID = args[0]
+		}
+		if err := requireHotplugPorts(v, "network-interface rm (hot-unplug)"); err != nil {
+			return err
 		}
 		kept := make([]VMInterface, 0, len(v.ExtraInterfaces))
 		for _, e := range v.ExtraInterfaces {
@@ -2488,6 +2556,9 @@ func VsockCmd(rest []string, c Cmds) error {
 	case "connect":
 		if len(rest) < 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockConnect)
+		}
+		if v.VsockDisabled {
+			return errs.Fail(errs.ExitFailed, "vm %s has no vsock device configured (vsock disabled); stop the VM and enable it (firecracker.vsock in firecracker.yml, or koto vm vsock set %s) before connecting", v.Name, v.Name)
 		}
 		return vsockConnect(v, rest[2])
 	default:

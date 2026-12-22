@@ -1,0 +1,20 @@
+# Image build only: koto build -f firecracker-build.yml -t git-github:latest .
+# networking.firewall here = baseline baked into the image.
+# Git agent: GitHub web/API/archive/object hosts only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: git-github
+tag: latest
+from: distroless/static
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "github.com:443"
+      - "api.github.com:443"
+      - "codeload.github.com:443"
+      - "objects.githubusercontent.com:443"
+    allow_in: []

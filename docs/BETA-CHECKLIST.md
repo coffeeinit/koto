@@ -14,7 +14,7 @@ see `docs/FIRECRACKER-API-COVERAGE.md`).
       already-up-to-date cached check, `--force`
 - [x] Packer (own builder, JS/PHP/Python): plan validation, cache
       hit honoured, `--no-cache`, composer provisioning
-- [x] Compose parsing/flags, koto.yml combined + separate, GitHub URL build
+- [x] Compose parsing/flags, firecracker.yml combined + separate, GitHub URL build
 - [x] JSON read paths + NDJSON pull/build progress, structured errors
       (`KOTO_JSON_ERRORS=1`), exit codes 0/1/2/3/4/5
 - [x] install.sh: pinned Firecracker/jailer/vmlinux sha256, progress,
@@ -47,7 +47,7 @@ Share only the summary tail + FAILED lines.
   microVM on KVM hosts (labelled chroot fallback without KVM or with
   `KOTO_BUILDER_VM=0`; no silent downgrade) — implemented, KVM proof
   still pending above, so treat untrusted-repo builds as unproven
-  until that item is green. `koto.yml` run/packages steps still run
+  until that item is green. `firecracker.yml` run/packages steps still run
   in a **root chroot on the host kernel** — trusted recipes only.
 - Jailer is **default-on for new VMs** when a usable `jailer` binary is
   present (warned fallback to unjailed Firecracker when it is not;

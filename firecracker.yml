@@ -1,0 +1,18 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t my-sandbox:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: my-sandbox
+image: my-sandbox:latest
+workdir: /workspace
+cpus: 1
+memory: 256MiB
+cpu_template: None
+tmpfs:
+  - /tmp:size=64M,mode=1777
+  # squashfs defaults also add /run, /var/log, /var/tmp automatically
+isolate_localhost: true
+# Explicit user decision: outbound open (allow-all), inbound deny.
+networking:
+  firewall:
+    mode: allow-all
+    allow_out: []
+    allow_in: []

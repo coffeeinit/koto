@@ -156,10 +156,10 @@ func internalLine(msg string, elapsed time.Duration) string {
 	return fmt.Sprintf("=> [internal] %s %s", msg, formatElapsed(elapsed))
 }
 
-// stageStepLine is one koto.yml step, e.g.
+// stageStepLine is one firecracker.yml step, e.g.
 // "=> [stage-0 2/7] RUN apk add --no-cache curl 1.3s". CACHED is only
 // ever passed for a truly reused base image, never for RUN/COPY steps
-// (koto.yml has no step cache).
+// (firecracker.yml has no step cache).
 func stageStepLine(step, total int, raw string, elapsed time.Duration, cached bool) string {
 	if cached {
 		return fmt.Sprintf("=> CACHED %s %s", raw, formatElapsed(elapsed))

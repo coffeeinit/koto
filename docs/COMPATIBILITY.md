@@ -55,7 +55,7 @@ Nothing is removed in 1.x.
   fields); it must not rename/remove fields or change their meaning.
   A schema bump inside 1.x is only for additive fields, and the
   previous 1.x binary must still read the record.
-- `koto.yml` / compose files: unknown keys are errors (strict), so
+- `firecracker.yml` / compose files: unknown keys are errors (strict), so
   new keys in 1.1 are additive and old files keep parsing.
 - Snapshot format follows Firecracker (1.19.0 → snapshot `13.0.0`);
   restore refuses a mismatched snapshot format explicitly.

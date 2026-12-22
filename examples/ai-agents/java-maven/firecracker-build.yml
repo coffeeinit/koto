@@ -1,0 +1,18 @@
+# Image build only: koto build -f firecracker-build.yml -t java-maven:latest .
+# networking.firewall here = baseline baked into the image.
+# Java agent: Maven Central only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: java-maven
+tag: latest
+from: distroless/java21
+format: squashfs
+cmd: ["java","-version"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "repo.maven.apache.org:443"
+      - "repo1.maven.org:443"
+    allow_in: []

@@ -58,7 +58,7 @@ Tune with `KOTO_MAX_VMS`, `KOTO_CPU_OVERCOMMIT`,
   headroom, deny vs OPEN counts, DNS refused counter).
 - Replicas in run/create/apply/compose with delta scale up/down.
 - Per-agent example images + combined multi-image build
-  (`koto build -f examples/ai-agents/koto.yml .`).
+  (`koto build -f examples/ai-agents/firecracker.yml .`).
 - Node-agent heartbeat carries capacity (allocatable/allocated
   vCPU, memory, VM counts, max VMs).
 - Scheduler/central is future/optional, not core CLI and not a

@@ -13,16 +13,17 @@ import (
 
 // ImageConfig is the runtime config stored with an image.
 type ImageConfig struct {
-	Env        []string          `json:"Env,omitempty"`
-	Cmd        []string          `json:"Cmd,omitempty"`
-	Entrypoint []string          `json:"Entrypoint,omitempty"`
-	User       string            `json:"User,omitempty"`
-	WorkingDir string            `json:"WorkingDir,omitempty"`
-	Exposed    []string          `json:"Exposed,omitempty"`
-	StopSignal string            `json:"StopSignal,omitempty"`
-	Volumes    []string          `json:"Volumes,omitempty"`
-	Labels     map[string]string `json:"Labels,omitempty"`
-	Policy     *ImagePolicy      `json:"Policy,omitempty"` // baked firewall/isolation policy
+	Env         []string          `json:"Env,omitempty"`
+	Cmd         []string          `json:"Cmd,omitempty"`
+	Entrypoint  []string          `json:"Entrypoint,omitempty"`
+	User        string            `json:"User,omitempty"`
+	WorkingDir  string            `json:"WorkingDir,omitempty"`
+	Exposed     []string          `json:"Exposed,omitempty"`
+	StopSignal  string            `json:"StopSignal,omitempty"`
+	Volumes     []string          `json:"Volumes,omitempty"`
+	Healthcheck string            `json:"Healthcheck,omitempty"`
+	Labels      map[string]string `json:"Labels,omitempty"`
+	Policy      *ImagePolicy      `json:"Policy,omitempty"` // baked firewall/isolation policy
 }
 
 // HistoryStep is one build step and its size.
@@ -196,7 +197,7 @@ func ResolveImage(s string) (*Image, error) {
 func SaveImage(img *Image) error {
 	img.SchemaVersion = ImageSchemaVersion
 	// Deny by default IN THE IMAGE ITSELF: every creation path
-	// (koto.yml build, packer, OCI pull, convert, load) funnels
+	// (firecracker.yml build, packer, OCI pull, convert, load) funnels
 	// through SaveImage, so an image with no policy gets an
 	// explicit deny policy stamped here — never a silent open
 	// image, never a runtime-only default. Source labels carrying

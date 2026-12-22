@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://koto.run/schema/koto.yml.json",
-  "title": "koto.yml",
+  "$id": "https://koto.run/schema/firecracker.yml.json",
+  "title": "firecracker.yml",
   "description": "Desired-state schema for `koto apply`. Targets Firecracker 1.19.0. Read-only/imperative Firecracker resources are NOT accepted here — see koto.state.schema.json.",
   "type": "object",
   "additionalProperties": false,
@@ -1021,7 +1021,7 @@
     },
 
     "actions": {
-      "description": "DOC-ONLY — imperative PUT /actions. NOT valid in koto.yml. Use `koto vm action <vm> <FlushMetrics|InstanceStart|SendCtrlAltDel>`.",
+      "description": "DOC-ONLY — imperative PUT /actions. NOT valid in firecracker.yml. Use `koto vm action <vm> <FlushMetrics|InstanceStart|SendCtrlAltDel>`.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -1032,19 +1032,19 @@
     },
 
     "vmState": {
-      "description": "DOC-ONLY — imperative PATCH /vm. NOT valid in koto.yml. Vm.state enum is Paused|Resumed (InstanceInfo.state has Running|Not started). Use `koto vm pause`/`unpause`.",
+      "description": "DOC-ONLY — imperative PATCH /vm. NOT valid in firecracker.yml. Vm.state enum is Paused|Resumed (InstanceInfo.state has Running|Not started). Use `koto vm pause`/`unpause`.",
       "enum": ["Paused", "Resumed"]
     },
 
     "unplugParams": {
-      "description": "DOC-ONLY — imperative DELETE /drives/{id}, /pmem/{id}, /network-interfaces/{id}, /device-passthrough/{id}. NOT valid in koto.yml.",
+      "description": "DOC-ONLY — imperative DELETE /drives/{id}, /pmem/{id}, /network-interfaces/{id}, /device-passthrough/{id}. NOT valid in firecracker.yml.",
       "type": "object",
       "additionalProperties": false,
       "properties": { "force": { "type": "boolean" } }
     },
 
     "runtimeState": {
-      "description": "DOC-ONLY — read-only snapshot from `koto status --json` / koto.state.schema.json. NOT valid in koto.yml. Shapes match GET /, /version, /vm/config, /balloon/statistics, /balloon/hinting/status, /hotplug/memory.",
+      "description": "DOC-ONLY — read-only snapshot from `koto status --json` / koto.state.schema.json. NOT valid in firecracker.yml. Shapes match GET /, /version, /vm/config, /balloon/statistics, /balloon/hinting/status, /hotplug/memory.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

@@ -852,6 +852,12 @@ func DriveCmd(rest []string) error {
 		if socket != "" && ro {
 			return errs.Fail(errs.ExitUsage, "--read-only has no meaning for a socket (vhost-user) drive; is_read_only is omitted on the wire")
 		}
+		if err := requireHotplugPorts(v, "drive attach (hotplug)"); err != nil {
+			return err
+		}
+		if numQueues > 0 && v.CPUs > 0 && numQueues > v.CPUs {
+			return errs.Fail(errs.ExitUsage, "invalid --num-queues %d: exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", numQueues, v.CPUs)
+		}
 		for _, m := range v.Mounts {
 			if m.DriveID == id {
 				return errs.Fail(errs.ExitFailed, "drive %s already attached to vm %s", id, v.Name)
@@ -894,6 +900,9 @@ func DriveCmd(rest []string) error {
 			return err
 		}
 		driveID := args[1]
+		if err := requireHotplugPorts(v, "drive detach (hot-unplug)"); err != nil {
+			return err
+		}
 		if v.State == "running" || v.State == "paused" {
 			if err := fc.NewClient(APIPath(v.Name)).DeleteDrive(driveID, force); err != nil {
 				return err

@@ -65,7 +65,7 @@ func TestDetectBuildSourceOrder(t *testing.T) {
 func TestBuildNoSourceSuggestsKotoYML(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	err := Build([]string{t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), "koto.yml") {
+	if err == nil || !strings.Contains(err.Error(), "firecracker-build.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
 	err := Build([]string{dir})
-	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "koto.yml") {
+	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "firecracker-build.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }

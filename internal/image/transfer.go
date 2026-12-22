@@ -456,7 +456,7 @@ type convertOptions struct {
 }
 
 // ConvertCmd implements `koto convert` for exclusive OCI images (oci-layout, oci-archive, oci://),
-// Docker images (docker save tar, docker-archive:, docker://), registry refs, or koto.yml / GitHub repos.
+// Docker images (docker save tar, docker-archive:, docker://), registry refs, or firecracker.yml / GitHub repos.
 func ConvertCmd(rest []string) error {
 	var ymlFile string
 	var opts convertOptions
@@ -511,21 +511,15 @@ func ConvertCmd(rest []string) error {
 		if ymlFile != "" && !filepath.IsAbs(ymlFile) {
 			ymlFile = filepath.Join(ctxDir, ymlFile)
 		} else if ymlFile == "" {
-			for _, cand := range []string{"koto.yml", "koto.yaml"} {
-				p := filepath.Join(ctxDir, cand)
-				if util.FileExists(p) {
-					ymlFile = p
-					break
-				}
-			}
+			ymlFile = FindBuildConfigFile(ctxDir)
 		}
 		if ymlFile == "" || !util.FileExists(ymlFile) {
-			return errs.Fail(errs.ExitNotFound, "no koto.yml found in git context %s", src)
+			return errs.Fail(errs.ExitNotFound, "no firecracker-build.yml found in git context %s", src)
 		}
 		return convertFromKotoYML(ymlFile, "", repoDefault, opts)
 	}
 
-	// Allow passing a .yml/.yaml path positionally (`koto convert koto.yml`).
+	// Allow passing a .yml/.yaml path positionally (`koto convert firecracker.yml`).
 	if src != "" && (strings.HasSuffix(strings.ToLower(src), ".yml") || strings.HasSuffix(strings.ToLower(src), ".yaml")) && util.FileExists(src) {
 		if ymlFile == "" {
 			ymlFile = src
@@ -533,15 +527,10 @@ func ConvertCmd(rest []string) error {
 		}
 	}
 
-	// If no positional SRC is given, read `-f koto.yml` or default `./koto.yml`.
+	// If no positional SRC is given, read `-f firecracker.yml` or default `./firecracker.yml`.
 	if src == "" {
 		if ymlFile == "" {
-			for _, cand := range []string{"koto.yml", "koto.yaml"} {
-				if util.FileExists(cand) {
-					ymlFile = cand
-					break
-				}
-			}
+			ymlFile = FindBuildConfigFile("")
 		}
 		if ymlFile == "" || !util.FileExists(ymlFile) {
 			return errs.Fail(errs.ExitUsage, cli.UsageConvert58A7)
@@ -549,7 +538,7 @@ func ConvertCmd(rest []string) error {
 		return convertFromKotoYML(ymlFile, "", "", opts)
 	}
 
-	// SRC + optional `-f koto.yml`: hydrate defaults/metadata/strip from koto.yml when provided.
+	// SRC + optional `-f firecracker.yml`: hydrate defaults/metadata/strip from firecracker.yml when provided.
 	if ymlFile != "" {
 		return convertFromKotoYML(ymlFile, src, "", opts)
 	}
@@ -613,7 +602,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 	} else if match, ok := findYMLImage(y, cliOpts.TargetTag); ok {
 		selected = append(selected, match)
 	} else {
-		return errs.NotFound("koto.yml image", cliOpts.TargetTag)
+		return errs.NotFound("firecracker.yml image", cliOpts.TargetTag)
 	}
 
 	for _, yi := range selected {
@@ -625,7 +614,7 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			return errs.Fail(errs.ExitUsage, "image %s in %s has no from: source to convert", yi.Name, ymlPath)
 		}
 		if len(yi.Packages) > 0 || len(yi.Copy) > 0 || len(yi.Symlinks) > 0 || len(yi.Run) > 0 || len(yi.Steps) > 0 {
-			perOpts.progress.stage("convert", "progress", "converting + applying koto.yml build layers for "+yi.Name+" from "+ymlPath+"...")
+			perOpts.progress.stage("convert", "progress", "converting + applying firecracker.yml build layers for "+yi.Name+" from "+ymlPath+"...")
 			ctxDir := filepath.Dir(ymlPath)
 			if yi.Context != "" {
 				if filepath.IsAbs(yi.Context) {

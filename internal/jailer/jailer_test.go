@@ -116,3 +116,44 @@ func TestRemoveSpecClearsStaleConfig(t *testing.T) {
 		t.Fatalf("RemoveSpec absent: %v", err)
 	}
 }
+
+func TestBuildJailerArgsExactFullSpec(t *testing.T) {
+	spec := Spec{
+		Enabled: true, ID: "app-vm", ExecFile: "/opt/fc/firecracker",
+		UID: 10001, GID: 10002, ChrootBaseDir: "/srv/jailer",
+		CgroupVersion: "2", ParentCgroup: "koto", NetNS: "/var/run/netns/app",
+		NewPidNS: true, Daemonize: true,
+		Cgroups:    map[string]string{"memory.max": "536870912", "pids.max": "512"},
+		NoFile:     4096,
+		FSizeBytes: 2 << 30,
+		ExtraArgs:  []string{"--cgroup", "cpu.weight=200"},
+	}
+	got := BuildJailerArgs("/usr/local/bin/firecracker", "ignored-name", "/run/api.sock", spec, []string{"--enable-pci"})
+	want := []string{
+		"--id", "app-vm",
+		"--exec-file", "/opt/fc/firecracker",
+		"--uid", "10001", "--gid", "10002",
+		"--chroot-base-dir", "/srv/jailer",
+		"--cgroup-version", "2",
+		"--parent-cgroup", "koto",
+		"--netns", "/var/run/netns/app",
+		"--new-pid-ns", "--daemonize",
+		"--resource-limit", "no-file=4096",
+		"--resource-limit", "fsize=2147483648",
+		"--cgroup", "memory.max=536870912",
+		"--cgroup", "pids.max=512",
+		"--cgroup", "cpu.weight=200",
+		"--", "--api-sock", "/run/api.sock", "--enable-pci",
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("argv mismatch:\n got %q\nwant %q", got, want)
+	}
+	for _, bad := range [][]string{{"--uid=0"}, {"--id", "x"}, {"--", "--api-sock", "/x"}, {"--cgroup"}} {
+		if err := ValidateExtraArgs(bad); err == nil {
+			t.Errorf("extra_args %v accepted", bad)
+		}
+	}
+	if err := ValidateExtraArgs([]string{"--cgroup=cpu.weight=200", "--daemonize"}); err != nil {
+		t.Errorf("allowlisted extra_args rejected: %v", err)
+	}
+}
