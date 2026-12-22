@@ -217,30 +217,39 @@ type YMLService struct {
 }
 
 // YMLFirecracker is the canonical firecracker: block: raw Firecracker
-// config with snake_case keys mirroring the swagger. Pointer fields
+// config mirroring the swagger FullVmConfiguration. The hyphenated
+// FullVmConfiguration keys (machine-config, boot-source, cpu-config,
+// memory-hotplug, mmds-config, network-interfaces, drives, pmem,
+// device-passthrough) are canonical; the underscore spellings
+// (machine_config, boot_source, cpu_config, memory_hotplug, mmds,
+// network_interface) are accepted aliases. Pointer fields
 // distinguish "unset" (inherit/default) from an explicit false/0.
 // The legacy shortcut blocks (balloon:, memory_hotplug:, entropy:,
 // enclave:, metadata.mmds:, boot:) are folded into this struct at
 // parse time, with firecracker: winning on conflict, so hydration has
 // exactly one source. Per-service, also under defaults: (inherited).
 type YMLFirecracker struct {
-	Machine          *YMLFCMachine
-	Boot             *YMLFCBoot
-	CPUConfig        *fc.CpuConfig // inline cpu_config: map (PUT /cpu-config)
-	Balloon          *YMLFCBalloon
-	MemoryHotplug    *YMLFCHotplug
-	Entropy          *YMLFCEntropy
-	Serial           *YMLFCSerial
-	Logger           *YMLFCLogger
-	Metrics          *YMLFCMetrics
-	MMDS             *YMLFCMMDS
-	Vsock            *YMLFCVsock
-	Enclave          *YMLFCEnclave
-	NetworkInterface *YMLFCNetIface // eth0
-	RootDrive        *YMLFCRootDrive
-	Jailer           *YMLJailer
-	Seccomp          *YMLFCSeccomp
-	Process          *YMLFCProcess
+	Machine           *YMLFCMachine
+	Boot              *YMLFCBoot
+	CPUConfig         *fc.CpuConfig // inline cpu_config: map (PUT /cpu-config)
+	Balloon           *YMLFCBalloon
+	MemoryHotplug     *YMLFCHotplug
+	Entropy           *YMLFCEntropy
+	Serial            *YMLFCSerial
+	Logger            *YMLFCLogger
+	Metrics           *YMLFCMetrics
+	MMDS              *YMLFCMMDS
+	Vsock             *YMLFCVsock
+	Enclave           *YMLFCEnclave
+	NetworkInterface  *YMLFCNetIface   // eth0 (singular network_interface, or the eth0 network-interfaces[] entry)
+	NetworkInterfaces []YMLFCNetIface  // network-interfaces[] verbatim (eth0 + extras)
+	Drives            []YMLDrive       // firecracker.drives[] — folded into service Drives
+	Pmem              []YMLPmem        // firecracker.pmem[] — folded into service Pmem
+	Passthrough       []YMLPassthrough // firecracker.device-passthrough[] — folded into service Passthrough
+	RootDrive         *YMLFCRootDrive
+	Jailer            *YMLJailer
+	Seccomp           *YMLFCSeccomp
+	Process           *YMLFCProcess
 }
 
 // YMLFCProcess mirrors the Firecracker process flags (argv, not API):
@@ -356,8 +365,15 @@ type YMLFCEnclave struct {
 	Config  map[string]any
 }
 
-// YMLFCNetIface mirrors network_interface for eth0 (PUT /network-interfaces/eth0).
+// YMLFCNetIface mirrors swagger NetworkInterface
+// (PUT /network-interfaces/{iface_id}). The singular
+// network_interface block is eth0 (iface_id, when set, must be
+// eth0; host_dev_name overrides koto's generated TAP name);
+// network-interfaces[] entries with another iface_id become extra
+// interfaces and must name their host_dev_name (user-managed TAP).
 type YMLFCNetIface struct {
+	IfaceID     string
+	HostDevName string
 	GuestMAC    string
 	MTU         int
 	DmbSizeMiB  int
@@ -938,6 +954,41 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	overlayFirecracker(fcCfg, parseFirecrackerBlock(yamlx.Map(defaults["firecracker"])))
 	overlayFirecracker(fcCfg, legacyFirecracker(sm))
 	overlayFirecracker(fcCfg, parseFirecrackerBlock(yamlx.Map(sm["firecracker"])))
+	// The eth0 entry of network-interfaces[] is the primary
+	// interface: fold it into NetworkInterface (the singular
+	// network_interface block wins field-by-field) so eth0 has one
+	// source. Extra entries stay in NetworkInterfaces and are
+	// applied as extra interfaces at hydration.
+	for _, ni := range fcCfg.NetworkInterfaces {
+		if ni.IfaceID != "" && ni.IfaceID != "eth0" {
+			continue
+		}
+		if fcCfg.NetworkInterface == nil {
+			eth0 := ni
+			fcCfg.NetworkInterface = &eth0
+		} else {
+			n := fcCfg.NetworkInterface
+			if n.HostDevName == "" {
+				n.HostDevName = ni.HostDevName
+			}
+			if n.GuestMAC == "" {
+				n.GuestMAC = ni.GuestMAC
+			}
+			if n.MTU == 0 {
+				n.MTU = ni.MTU
+			}
+			if n.DmbSizeMiB == 0 {
+				n.DmbSizeMiB = ni.DmbSizeMiB
+			}
+			if n.RxRateLimit == nil {
+				n.RxRateLimit = ni.RxRateLimit
+			}
+			if n.TxRateLimit == nil {
+				n.TxRateLimit = ni.TxRateLimit
+			}
+		}
+		break
+	}
 	if !firecrackerEmpty(fcCfg) {
 		s.Firecracker = fcCfg
 	}
@@ -1025,7 +1076,28 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 			s.Jailer = &merged
 		}
 	}
-	for _, item := range yamlx.List(sm["drives"]) {
+	s.Drives = append(s.Drives, parseDriveList(yamlx.List(sm["drives"]))...)
+	s.Pmem = append(s.Pmem, parsePmemList(yamlx.List(sm["pmem"]))...)
+	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
+		s.Pmem = append(s.Pmem, parsePmemList(yamlx.List(devs["pmem"]))...)
+		s.Passthrough = append(s.Passthrough, parsePassthroughList(yamlx.List(devs["passthrough"]))...)
+	}
+	// firecracker.drives/pmem/device-passthrough fold into the same
+	// service lists the boot path consumes (appended, never dropped;
+	// duplicate ids fail at boot naming the device).
+	if fcCfg != nil {
+		s.Drives = append(s.Drives, fcCfg.Drives...)
+		s.Pmem = append(s.Pmem, fcCfg.Pmem...)
+		s.Passthrough = append(s.Passthrough, fcCfg.Passthrough...)
+	}
+	return s
+}
+
+// parseDriveList reads drives[] entries (service drives: and
+// firecracker.drives: share the swagger Drive shape + koto aliases).
+func parseDriveList(items []any) []YMLDrive {
+	var out []YMLDrive
+	for _, item := range items {
 		dm := yamlx.Map(item)
 		d := YMLDrive{
 			ID:          firstNonEmpty(yamlx.Str(dm["drive_id"]), yamlx.Str(dm["id"])),
@@ -1053,37 +1125,91 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 				OptIOSize:        yamlx.Int(topo["opt_io_size"]),
 			}
 		}
-		s.Drives = append(s.Drives, d)
+		out = append(out, d)
 	}
-	parsePmem := func(items []any) {
-		for _, item := range items {
-			pm := yamlx.Map(item)
-			s.Pmem = append(s.Pmem, YMLPmem{
-				ID:          yamlx.Str(pm["id"]),
-				Path:        firstNonEmpty(yamlx.Str(pm["path"]), yamlx.Str(pm["path_on_host"])),
-				ReadOnly:    yamlx.Bool(pm["read_only"]),
-				RootDev:     yamlx.Bool(pm["root_device"]),
-				RateLimiter: parseRateLimiter(yamlx.Map(pm["rate_limiter"])),
-			})
+	return out
+}
+
+// parsePmemList reads pmem[] entries (service pmem:/devices.pmem:
+// and firecracker.pmem: share the swagger Pmem shape).
+func parsePmemList(items []any) []YMLPmem {
+	var out []YMLPmem
+	for _, item := range items {
+		pm := yamlx.Map(item)
+		out = append(out, YMLPmem{
+			ID:          yamlx.Str(pm["id"]),
+			Path:        firstNonEmpty(yamlx.Str(pm["path"]), yamlx.Str(pm["path_on_host"])),
+			ReadOnly:    yamlx.Bool(pm["read_only"]),
+			RootDev:     yamlx.Bool(pm["root_device"]),
+			RateLimiter: parseRateLimiter(yamlx.Map(pm["rate_limiter"])),
+		})
+	}
+	return out
+}
+
+// parsePassthroughList reads device-passthrough[] entries (service
+// devices.passthrough: and firecracker.device-passthrough: share
+// the swagger DevicePassthrough shape + koto aliases).
+func parsePassthroughList(items []any) []YMLPassthrough {
+	var out []YMLPassthrough
+	for _, item := range items {
+		pt := yamlx.Map(item)
+		out = append(out, YMLPassthrough{
+			ID:         yamlx.Str(pt["id"]),
+			Type:       yamlx.Str(pt["type"]),
+			HostDevice: yamlx.Str(pt["host_device"]),
+			PCIAddress: firstNonEmpty(yamlx.Str(pt["sbdf"]), yamlx.Str(pt["pci_address"])),
+			IOMMUGroup: yamlx.Str(pt["iommu_group"]),
+			MSIVectors: yamlx.Int(pt["msi_vectors"]),
+			BarSizeMiB: yamlx.Int(pt["bar_size_mib"]),
+		})
+	}
+	return out
+}
+
+// parseNetIfaceMap reads one swagger NetworkInterface map.
+func parseNetIfaceMap(ni map[string]any) YMLFCNetIface {
+	return YMLFCNetIface{
+		IfaceID:     yamlx.Str(ni["iface_id"]),
+		HostDevName: yamlx.Str(ni["host_dev_name"]),
+		GuestMAC:    yamlx.Str(ni["guest_mac"]),
+		MTU:         yamlx.Int(ni["mtu"]),
+		DmbSizeMiB:  yamlx.Int(ni["dmb_size_mib"]),
+		RxRateLimit: parseRateLimiter(yamlx.Map(ni["rx_rate_limiter"])),
+		TxRateLimit: parseRateLimiter(yamlx.Map(ni["tx_rate_limiter"])),
+	}
+}
+
+// firecrackerHyphenKeys maps canonical FullVmConfiguration hyphen
+// keys to the internal underscore names the parser reads. The
+// underscore spellings remain accepted aliases; spelling one block
+// both ways in one firecracker: is an error (checkFirecracker).
+var firecrackerHyphenKeys = map[string]string{
+	"machine-config":     "machine_config",
+	"boot-source":        "boot_source",
+	"cpu-config":         "cpu_config",
+	"memory-hotplug":     "memory_hotplug",
+	"mmds-config":        "mmds",
+	"network-interfaces": "network_interfaces",
+	"device-passthrough": "device_passthrough",
+}
+
+// normalizeFirecrackerBlock returns a copy of one firecracker: map
+// with hyphen keys renamed to the internal underscore names. When
+// both spellings are present the hyphen (canonical) one wins here;
+// checkFirecracker reports the clash as an error.
+func normalizeFirecrackerBlock(fm map[string]any) map[string]any {
+	out := make(map[string]any, len(fm))
+	for k, v := range fm {
+		out[k] = v
+	}
+	for hyphen, under := range firecrackerHyphenKeys {
+		if v, ok := fm[hyphen]; ok {
+			out[under] = v
+			delete(out, hyphen)
 		}
 	}
-	parsePmem(yamlx.List(sm["pmem"]))
-	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
-		parsePmem(yamlx.List(devs["pmem"]))
-		for _, item := range yamlx.List(devs["passthrough"]) {
-			pt := yamlx.Map(item)
-			s.Passthrough = append(s.Passthrough, YMLPassthrough{
-				ID:         yamlx.Str(pt["id"]),
-				Type:       yamlx.Str(pt["type"]),
-				HostDevice: yamlx.Str(pt["host_device"]),
-				PCIAddress: firstNonEmpty(yamlx.Str(pt["sbdf"]), yamlx.Str(pt["pci_address"])),
-				IOMMUGroup: yamlx.Str(pt["iommu_group"]),
-				MSIVectors: yamlx.Int(pt["msi_vectors"]),
-				BarSizeMiB: yamlx.Int(pt["bar_size_mib"]),
-			})
-		}
-	}
-	return s
+	return out
 }
 
 func mergeStrMaps(base, over map[string]string) map[string]string {
@@ -1457,12 +1583,28 @@ func cpuConfigValue(v any) any {
 	}
 }
 
+// normalizeLogLevel canonicalizes a logger level case-insensitively
+// to the swagger spelling (Error|Warning|Info|Debug|Trace|Off, the
+// swagger description says the level is case-insensitive). An
+// unrecognized level is returned as-is for validation to reject.
+func normalizeLogLevel(level string) string {
+	if level == "" {
+		return ""
+	}
+	if canonical, err := fc.NormalizeLogLevel(level); err == nil {
+		return canonical
+	}
+	return level
+}
+
 // parseFirecrackerBlock parses one firecracker: map. Unknown keys are
 // rejected by validateUnknownKeys; this only reads known keys.
+// Canonical FullVmConfiguration hyphen keys are normalized first.
 func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 	if len(fm) == 0 {
 		return nil
 	}
+	fm = normalizeFirecrackerBlock(fm)
 	out := &YMLFirecracker{}
 	if mc := yamlx.Map(fm["machine_config"]); len(mc) > 0 {
 		m := &YMLFCMachine{
@@ -1530,7 +1672,7 @@ func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 	if lg := yamlx.Map(fm["logger"]); len(lg) > 0 {
 		out.Logger = &YMLFCLogger{
 			LogPath:       yamlx.Str(lg["log_path"]),
-			Level:         yamlx.Str(lg["level"]),
+			Level:         normalizeLogLevel(yamlx.Str(lg["level"])),
 			ShowLevel:     boolPtr(lg["show_level"]),
 			ShowLogOrigin: boolPtr(lg["show_log_origin"]),
 			Module:        yamlx.Str(lg["module"]),
@@ -1562,14 +1704,15 @@ func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 		out.Enclave = parseEnclaveMap(enc)
 	}
 	if ni := yamlx.Map(fm["network_interface"]); len(ni) > 0 {
-		out.NetworkInterface = &YMLFCNetIface{
-			GuestMAC:    yamlx.Str(ni["guest_mac"]),
-			MTU:         yamlx.Int(ni["mtu"]),
-			DmbSizeMiB:  yamlx.Int(ni["dmb_size_mib"]),
-			RxRateLimit: parseRateLimiter(yamlx.Map(ni["rx_rate_limiter"])),
-			TxRateLimit: parseRateLimiter(yamlx.Map(ni["tx_rate_limiter"])),
-		}
+		parsed := parseNetIfaceMap(ni)
+		out.NetworkInterface = &parsed
 	}
+	for _, item := range yamlx.List(fm["network_interfaces"]) {
+		out.NetworkInterfaces = append(out.NetworkInterfaces, parseNetIfaceMap(yamlx.Map(item)))
+	}
+	out.Drives = parseDriveList(yamlx.List(fm["drives"]))
+	out.Pmem = parsePmemList(yamlx.List(fm["pmem"]))
+	out.Passthrough = parsePassthroughList(yamlx.List(fm["device_passthrough"]))
 	if rd := yamlx.Map(fm["root_drive"]); len(rd) > 0 {
 		out.RootDrive = &YMLFCRootDrive{RateLimiter: parseRateLimiter(yamlx.Map(rd["rate_limiter"]))}
 	}
@@ -1593,7 +1736,7 @@ func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 			EnablePCI:             boolPtr(fm["enable_pci"]),
 			LogPath:               yamlx.Str(fm["log_path"]),
 			MetricsPath:           yamlx.Str(fm["metrics_path"]),
-			Level:                 yamlx.Str(fm["level"]),
+			Level:                 normalizeLogLevel(yamlx.Str(fm["level"])),
 			ShowLevel:             boolPtr(fm["show_level"]),
 			ShowLogOrigin:         boolPtr(fm["show_log_origin"]),
 			BootTimer:             boolPtr(fm["boot_timer"]),
@@ -1617,6 +1760,8 @@ func firecrackerEmpty(f *YMLFirecracker) bool {
 		f.Balloon == nil && f.MemoryHotplug == nil && f.Entropy == nil &&
 		f.Serial == nil && f.Logger == nil && f.Metrics == nil && f.MMDS == nil &&
 		f.Vsock == nil && f.Enclave == nil && f.NetworkInterface == nil &&
+		len(f.NetworkInterfaces) == 0 && len(f.Drives) == 0 &&
+		len(f.Pmem) == 0 && len(f.Passthrough) == 0 &&
 		f.RootDrive == nil && f.Jailer == nil && f.Seccomp == nil && f.Process == nil)
 }
 
@@ -1845,6 +1990,12 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 			dst.NetworkInterface = &YMLFCNetIface{}
 		}
 		n, s := dst.NetworkInterface, src.NetworkInterface
+		if s.IfaceID != "" {
+			n.IfaceID = s.IfaceID
+		}
+		if s.HostDevName != "" {
+			n.HostDevName = s.HostDevName
+		}
 		if s.GuestMAC != "" {
 			n.GuestMAC = s.GuestMAC
 		}
@@ -1860,6 +2011,18 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 		if s.TxRateLimit != nil {
 			n.TxRateLimit = s.TxRateLimit
 		}
+	}
+	if len(src.NetworkInterfaces) > 0 {
+		dst.NetworkInterfaces = src.NetworkInterfaces
+	}
+	if len(src.Drives) > 0 {
+		dst.Drives = src.Drives
+	}
+	if len(src.Pmem) > 0 {
+		dst.Pmem = src.Pmem
+	}
+	if len(src.Passthrough) > 0 {
+		dst.Passthrough = src.Passthrough
 	}
 	if src.RootDrive != nil && src.RootDrive.RateLimiter != nil {
 		dst.RootDrive = &YMLFCRootDrive{RateLimiter: src.RootDrive.RateLimiter}
@@ -1994,8 +2157,10 @@ func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
 // reads. An unknown key is an error naming key + section (a typo must
 // never silently do nothing); x-* extension keys are allowed
 // anywhere. Free-form maps (env, labels, annotations, symlinks,
-// mmds.data, enclave.config, metrics.properties, jailer.cgroups,
-// cpu_config internals beyond the top level) are not key-checked.
+// mmds.data, enclave.config, metrics.properties, jailer.cgroups)
+// are not key-checked; cpu_config internals and enclave
+// numa_nodes[] are strict (swagger shapes, typos must not vanish
+// in the JSON round-trip).
 
 // processKeys are the Firecracker process-flag keys accepted flat in
 // firecracker: (see YMLFCProcess).
@@ -2065,6 +2230,8 @@ var (
 		"iommu_group", "msi_vectors", "bar_size_mib"}
 	cpuConfigKeys = []string{"kvm_capabilities", "cpuid_modifiers", "msr_modifiers",
 		"reg_modifiers", "vcpu_features"}
+	netIfaceKeys = []string{"iface_id", "host_dev_name", "guest_mac", "mtu",
+		"dmb_size_mib", "rx_rate_limiter", "tx_rate_limiter"}
 	rateLimiterKeys = []string{"bandwidth", "ops"}
 	tokenBucketKeys = []string{"size", "refill_time", "one_time_burst"}
 )
@@ -2116,6 +2283,105 @@ func checkNetworking(section string, m map[string]any) []string {
 	return issues
 }
 
+// checkCpuConfig validates one cpu_config map strictly, including
+// the nested swagger modifier shapes: cpuid_modifiers[]
+// {leaf, subleaf, flags, modifiers[{register, bitmap}]},
+// msr_modifiers[]/reg_modifiers[] {addr, bitmap},
+// vcpu_features[] {index, bitmap}, kvm_capabilities[] (strings).
+// register must be the swagger enum eax|ebx|ecx|edx.
+func checkCpuConfig(section string, m map[string]any) []string {
+	issues := checkKeys(section, m, cpuConfigKeys...)
+	for i, item := range yamlx.List(m["cpuid_modifiers"]) {
+		cm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s.cpuid_modifiers[%d]", section, i)
+		issues = append(issues, checkKeys(sec, cm, "leaf", "subleaf", "flags", "modifiers")...)
+		for j, mod := range yamlx.List(cm["modifiers"]) {
+			mm := yamlx.Map(mod)
+			msec := fmt.Sprintf("%s.modifiers[%d]", sec, j)
+			issues = append(issues, checkKeys(msec, mm, "register", "bitmap")...)
+			if reg := yamlx.Str(mm["register"]); reg != "" && !fc.IsValidCpuidRegister(reg) {
+				issues = append(issues, fmt.Sprintf("%s.register %q must be eax|ebx|ecx|edx", msec, reg))
+			}
+		}
+	}
+	for _, listKey := range []string{"msr_modifiers", "reg_modifiers"} {
+		for i, item := range yamlx.List(m[listKey]) {
+			issues = append(issues, checkKeys(
+				fmt.Sprintf("%s.%s[%d]", section, listKey, i),
+				yamlx.Map(item), "addr", "bitmap")...)
+		}
+	}
+	for i, item := range yamlx.List(m["vcpu_features"]) {
+		issues = append(issues, checkKeys(
+			fmt.Sprintf("%s.vcpu_features[%d]", section, i),
+			yamlx.Map(item), "index", "bitmap")...)
+	}
+	return issues
+}
+
+// checkEnclaveNuma validates enclave.numa_nodes[] entries strictly
+// ({parent_numa, vcpu_count, mem_size_mib}), in both the direct
+// swagger spelling and inside the free-form enclave.config map.
+func checkEnclaveNuma(section string, enc map[string]any) []string {
+	var issues []string
+	check := func(sec string, v any) {
+		for i, item := range yamlx.List(v) {
+			issues = append(issues, checkKeys(
+				fmt.Sprintf("%s.numa_nodes[%d]", sec, i),
+				yamlx.Map(item), "parent_numa", "vcpu_count", "mem_size_mib")...)
+		}
+	}
+	check(section, enc["numa_nodes"])
+	if cfg := yamlx.Map(enc["config"]); len(cfg) > 0 {
+		check(section+".config", cfg["numa_nodes"])
+	}
+	return issues
+}
+
+// checkDriveList / checkPmemList / checkPassthroughList validate
+// device list entries wherever they are spelled (service lists and
+// firecracker.drives/pmem/device-passthrough).
+func checkDriveList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		dm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s[%d]", section, i)
+		issues = append(issues, checkKeys(sec, dm, driveKeys...)...)
+		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(dm["rate_limiter"]))...)
+		issues = append(issues, checkKeys(sec+".topology", yamlx.Map(dm["topology"]),
+			"physical_block_exp", "alignment_offset", "min_io_size", "opt_io_size")...)
+	}
+	return issues
+}
+
+func checkPmemList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		pm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s[%d]", section, i)
+		issues = append(issues, checkKeys(sec, pm, pmemKeys...)...)
+		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(pm["rate_limiter"]))...)
+	}
+	return issues
+}
+
+func checkPassthroughList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		issues = append(issues, checkKeys(
+			fmt.Sprintf("%s[%d]", section, i), yamlx.Map(item), passthroughKeys...)...)
+	}
+	return issues
+}
+
+// checkNetIface validates one NetworkInterface map + its limiters.
+func checkNetIface(section string, ni map[string]any) []string {
+	issues := checkKeys(section, ni, netIfaceKeys...)
+	issues = append(issues, checkRateLimiter(section+".rx_rate_limiter", yamlx.Map(ni["rx_rate_limiter"]))...)
+	issues = append(issues, checkRateLimiter(section+".tx_rate_limiter", yamlx.Map(ni["tx_rate_limiter"]))...)
+	return issues
+}
+
 // checkServiceNested validates the nested blocks of a service/defaults/
 // top-level map. section is the display prefix, e.g. "services.web".
 func checkServiceNested(section string, sm map[string]any) []string {
@@ -2129,6 +2395,7 @@ func checkServiceNested(section string, sm map[string]any) []string {
 		issues = append(issues, checkRateLimiter(section+".entropy.rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
 	}
 	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(sm["enclave"]), enclaveKeys...)...)
+	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(sm["enclave"]))...)
 	issues = append(issues, checkKeys(section+".metadata", yamlx.Map(sm["metadata"]), "mmds")...)
 	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
 		issues = append(issues, checkKeys(section+".metadata.mmds", yamlx.Map(md["mmds"]), mmdsKeys...)...)
@@ -2143,33 +2410,12 @@ func checkServiceNested(section string, sm map[string]any) []string {
 	if b := yamlx.Map(sm["build"]); len(b) > 0 {
 		issues = append(issues, checkKeys(section+".build", b, "context")...)
 	}
-	for i, item := range yamlx.List(sm["drives"]) {
-		dm := yamlx.Map(item)
-		sec := fmt.Sprintf("%s.drives[%d]", section, i)
-		issues = append(issues, checkKeys(sec, dm, driveKeys...)...)
-		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(dm["rate_limiter"]))...)
-		issues = append(issues, checkKeys(sec+".topology", yamlx.Map(dm["topology"]),
-			"physical_block_exp", "alignment_offset", "min_io_size", "opt_io_size")...)
-	}
-	for i, item := range yamlx.List(sm["pmem"]) {
-		pm := yamlx.Map(item)
-		sec := fmt.Sprintf("%s.pmem[%d]", section, i)
-		issues = append(issues, checkKeys(sec, pm, pmemKeys...)...)
-		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(pm["rate_limiter"]))...)
-	}
+	issues = append(issues, checkDriveList(section+".drives", yamlx.List(sm["drives"]))...)
+	issues = append(issues, checkPmemList(section+".pmem", yamlx.List(sm["pmem"]))...)
 	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
 		issues = append(issues, checkKeys(section+".devices", devs, "passthrough", "pmem")...)
-		for i, item := range yamlx.List(devs["passthrough"]) {
-			issues = append(issues, checkKeys(
-				fmt.Sprintf("%s.devices.passthrough[%d]", section, i),
-				yamlx.Map(item), passthroughKeys...)...)
-		}
-		for i, item := range yamlx.List(devs["pmem"]) {
-			pm := yamlx.Map(item)
-			sec := fmt.Sprintf("%s.devices.pmem[%d]", section, i)
-			issues = append(issues, checkKeys(sec, pm, pmemKeys...)...)
-			issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(pm["rate_limiter"]))...)
-		}
+		issues = append(issues, checkPassthroughList(section+".devices.passthrough", yamlx.List(devs["passthrough"]))...)
+		issues = append(issues, checkPmemList(section+".devices.pmem", yamlx.List(devs["pmem"]))...)
 	}
 	issues = append(issues, checkFirecracker(section+".firecracker", yamlx.Map(sm["firecracker"]))...)
 	return issues
@@ -2186,28 +2432,66 @@ func checkJailer(section string, v any) []string {
 	return issues
 }
 
+// firecrackerKeys is the strict allowlist for one firecracker:
+// block: canonical FullVmConfiguration hyphen keys, their underscore
+// aliases, koto-only additions (serial, mmds, network_interface,
+// root_drive, jailer, seccomp) and the flat process-flag keys.
+// The swagger drift test asserts every FullVmConfiguration key is
+// in this list.
+var firecrackerKeys = append([]string{
+	// FullVmConfiguration (swagger) — hyphen canonical.
+	"balloon", "drives", "boot-source", "cpu-config", "enclave",
+	"logger", "machine-config", "metrics", "memory-hotplug",
+	"mmds-config", "network-interfaces", "pmem", "vsock", "entropy",
+	"device-passthrough",
+	// Underscore aliases for the hyphen keys.
+	"machine_config", "boot_source", "cpu_config", "memory_hotplug",
+	"mmds", "network_interfaces", "device_passthrough",
+	// Koto-only additions (not in FullVmConfiguration).
+	"serial", "network_interface", "root_drive", "jailer", "seccomp",
+}, processKeys...)
+
 // checkFirecracker validates the canonical firecracker: block.
 func checkFirecracker(section string, fm map[string]any) []string {
 	if len(fm) == 0 {
 		return nil
 	}
 	var issues []string
-	issues = append(issues, checkKeys(section, fm, append([]string{
-		"machine_config", "boot_source", "cpu_config", "balloon",
-		"memory_hotplug", "entropy", "serial", "logger", "metrics",
-		"mmds", "vsock", "enclave", "network_interface", "root_drive",
-		"jailer", "seccomp"}, processKeys...)...)...)
+	issues = append(issues, checkKeys(section, fm, firecrackerKeys...)...)
+	// One block, one spelling: hyphen canonical + underscore alias
+	// together is ambiguous, so it is an error, not a silent merge.
+	for hyphen, under := range firecrackerHyphenKeys {
+		_, hasHyphen := fm[hyphen]
+		_, hasUnder := fm[under]
+		if hasHyphen && hasUnder {
+			issues = append(issues, fmt.Sprintf(
+				"%s: both %q and %q are set; use one spelling (%q is canonical)",
+				section, hyphen, under, hyphen))
+		}
+	}
+	// label names a nested section the way the user spelled it.
+	label := func(under string) string {
+		for hyphen, u := range firecrackerHyphenKeys {
+			if u == under {
+				if _, ok := fm[hyphen]; ok {
+					return section + "." + hyphen
+				}
+			}
+		}
+		return section + "." + under
+	}
+	fm = normalizeFirecrackerBlock(fm)
 	mc := yamlx.Map(fm["machine_config"])
-	issues = append(issues, checkKeys(section+".machine_config", mc,
+	issues = append(issues, checkKeys(label("machine_config"), mc,
 		"vcpu_count", "mem_size_mib", "smt", "cpu_template", "huge_pages",
 		"track_dirty_pages", "pcie_hotplug_ports", "mem_backend")...)
-	issues = append(issues, checkKeys(section+".machine_config.mem_backend",
+	issues = append(issues, checkKeys(label("machine_config")+".mem_backend",
 		yamlx.Map(mc["mem_backend"]), "backend_type", "backend_path")...)
-	issues = append(issues, checkKeys(section+".boot_source", yamlx.Map(fm["boot_source"]),
+	issues = append(issues, checkKeys(label("boot_source"), yamlx.Map(fm["boot_source"]),
 		"kernel_image_path", "boot_args", "initrd_path")...)
-	issues = append(issues, checkKeys(section+".cpu_config", yamlx.Map(fm["cpu_config"]), cpuConfigKeys...)...)
+	issues = append(issues, checkCpuConfig(label("cpu_config"), yamlx.Map(fm["cpu_config"]))...)
 	issues = append(issues, checkKeys(section+".balloon", yamlx.Map(fm["balloon"]), balloonKeys...)...)
-	issues = append(issues, checkKeys(section+".memory_hotplug", yamlx.Map(fm["memory_hotplug"]),
+	issues = append(issues, checkKeys(label("memory_hotplug"), yamlx.Map(fm["memory_hotplug"]),
 		"total_size_mib", "slot_size_mib", "block_size_mib", "requested_size_mib")...)
 	ent := yamlx.Map(fm["entropy"])
 	issues = append(issues, checkKeys(section+".entropy", ent, entropyKeys...)...)
@@ -2223,15 +2507,19 @@ func checkFirecracker(section string, fm map[string]any) []string {
 		"log_path", "level", "show_level", "show_log_origin", "module")...)
 	issues = append(issues, checkKeys(section+".metrics", yamlx.Map(fm["metrics"]),
 		"metrics_path", "emit_id", "properties")...)
-	issues = append(issues, checkKeys(section+".mmds", yamlx.Map(fm["mmds"]), mmdsKeys...)...)
+	issues = append(issues, checkKeys(label("mmds"), yamlx.Map(fm["mmds"]), mmdsKeys...)...)
 	issues = append(issues, checkKeys(section+".vsock", yamlx.Map(fm["vsock"]),
 		"guest_cid", "uds_path", "vsock_id", "dmb_size_mib", "disabled")...)
 	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(fm["enclave"]), enclaveKeys...)...)
-	ni := yamlx.Map(fm["network_interface"])
-	issues = append(issues, checkKeys(section+".network_interface", ni,
-		"guest_mac", "mtu", "dmb_size_mib", "rx_rate_limiter", "tx_rate_limiter")...)
-	issues = append(issues, checkRateLimiter(section+".network_interface.rx_rate_limiter", yamlx.Map(ni["rx_rate_limiter"]))...)
-	issues = append(issues, checkRateLimiter(section+".network_interface.tx_rate_limiter", yamlx.Map(ni["tx_rate_limiter"]))...)
+	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(fm["enclave"]))...)
+	issues = append(issues, checkNetIface(section+".network_interface", yamlx.Map(fm["network_interface"]))...)
+	for i, item := range yamlx.List(fm["network_interfaces"]) {
+		issues = append(issues, checkNetIface(
+			fmt.Sprintf("%s[%d]", label("network_interfaces"), i), yamlx.Map(item))...)
+	}
+	issues = append(issues, checkDriveList(section+".drives", yamlx.List(fm["drives"]))...)
+	issues = append(issues, checkPmemList(section+".pmem", yamlx.List(fm["pmem"]))...)
+	issues = append(issues, checkPassthroughList(label("device_passthrough"), yamlx.List(fm["device_passthrough"]))...)
 	rd := yamlx.Map(fm["root_drive"])
 	issues = append(issues, checkKeys(section+".root_drive", rd, "rate_limiter")...)
 	issues = append(issues, checkRateLimiter(section+".root_drive.rate_limiter", yamlx.Map(rd["rate_limiter"]))...)
@@ -2266,7 +2554,7 @@ func validateUnknownKeys(m map[string]any) []string {
 		issues = append(issues, checkKeys("network", net, "name", "ports")...)
 	}
 	for name, raw := range yamlx.Map(m["cpu_templates"]) {
-		issues = append(issues, checkKeys("cpu_templates."+name, yamlx.Map(raw), cpuConfigKeys...)...)
+		issues = append(issues, checkCpuConfig("cpu_templates."+name, yamlx.Map(raw))...)
 	}
 
 	// defaults: inheritable service keys only.
@@ -2475,7 +2763,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if s.PCIeHotplugPorts < 0 || s.PCIeHotplugPorts > 31 {
 			issues = append(issues, fmt.Sprintf("service %s: pcie_hotplug_ports %d must be 0..31", s.Name, s.PCIeHotplugPorts))
 		}
-		if s.MMDSVersion != "" && s.MMDSVersion != "V1" && s.MMDSVersion != "V2" {
+		if s.MMDSVersion != "" && !fc.InEnum(fc.MmdsVersions, s.MMDSVersion) {
 			issues = append(issues, fmt.Sprintf("service %s: invalid mmds version %q (V1|V2)", s.Name, s.MMDSVersion))
 		}
 		if s.Egress != "" && s.Egress != "nat" && s.Egress != "none" && s.Egress != "restricted" {
@@ -2510,14 +2798,17 @@ func ValidateKotoYML(y *KotoYML) []string {
 			if d.NumQueues > 0 && s.CPUs > 0 && d.NumQueues > s.CPUs {
 				issues = append(issues, fmt.Sprintf("service %s drive %s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", s.Name, d.ID, d.NumQueues, s.CPUs))
 			}
-			if d.IOEngine != "" && d.IOEngine != "Sync" && d.IOEngine != "Async" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid io_engine %q", s.Name, d.ID, d.IOEngine))
+			if d.IOEngine != "" && !fc.InEnum(fc.DriveIOEngines, d.IOEngine) {
+				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid io_engine %q (Sync|Async)", s.Name, d.ID, d.IOEngine))
 			}
-			if d.CacheType != "" && d.CacheType != "Unsafe" && d.CacheType != "Writeback" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid cache_type %q", s.Name, d.ID, d.CacheType))
+			if d.CacheType != "" && !fc.InEnum(fc.DriveCacheTypes, d.CacheType) {
+				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid cache_type %q (Unsafe|Writeback)", s.Name, d.ID, d.CacheType))
 			}
-			if d.ImageFormat != "" && d.ImageFormat != "Raw" && d.ImageFormat != "Vmdk" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid image_format %q", s.Name, d.ID, d.ImageFormat))
+			if d.ImageFormat != "" && !fc.InEnum(fc.DriveImageFormats, d.ImageFormat) {
+				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid image_format %q (Raw|Vmdk)", s.Name, d.ID, d.ImageFormat))
+			}
+			if !validDmbSizeMiB(d.DmbSizeMiB) {
+				issues = append(issues, fmt.Sprintf("service %s drive %s: dmb_size_mib %d must be 0 or an even number 2..256", s.Name, d.ID, d.DmbSizeMiB))
 			}
 		}
 	}
@@ -2535,6 +2826,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 			issues = append(issues, fmt.Sprintf("invalid cpu_template %q", y.DefaultRun.CPUTemplate))
 		}
 	}
+	for name, cfg := range y.CustomCPUTemplates {
+		issues = append(issues, validateCpuConfigRegisters("cpu_templates."+name, &cfg)...)
+	}
 	for _, s := range y.Services {
 		issues = append(issues, validateFirecracker("service "+s.Name, s.Firecracker)...)
 	}
@@ -2546,6 +2840,18 @@ func ValidateKotoYML(y *KotoYML) []string {
 	for _, d := range y.DefaultRun.Drives {
 		if d.NumQueues > 0 && y.DefaultRun.CPUs > 0 && d.NumQueues > y.DefaultRun.CPUs {
 			issues = append(issues, fmt.Sprintf("drive %s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", d.ID, d.NumQueues, y.DefaultRun.CPUs))
+		}
+		if d.IOEngine != "" && !fc.InEnum(fc.DriveIOEngines, d.IOEngine) {
+			issues = append(issues, fmt.Sprintf("drive %s: invalid io_engine %q (Sync|Async)", d.ID, d.IOEngine))
+		}
+		if d.CacheType != "" && !fc.InEnum(fc.DriveCacheTypes, d.CacheType) {
+			issues = append(issues, fmt.Sprintf("drive %s: invalid cache_type %q (Unsafe|Writeback)", d.ID, d.CacheType))
+		}
+		if d.ImageFormat != "" && !fc.InEnum(fc.DriveImageFormats, d.ImageFormat) {
+			issues = append(issues, fmt.Sprintf("drive %s: invalid image_format %q (Raw|Vmdk)", d.ID, d.ImageFormat))
+		}
+		if !validDmbSizeMiB(d.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("drive %s: dmb_size_mib %d must be 0 or an even number 2..256", d.ID, d.DmbSizeMiB))
 		}
 	}
 	return issues
@@ -2609,25 +2915,60 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 	if f.Balloon != nil && f.Balloon.AmountMiB != nil && *f.Balloon.AmountMiB < 0 {
 		issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d must be >= 0", where, *f.Balloon.AmountMiB))
 	}
-	if f.MMDS != nil && f.MMDS.Version != "" && f.MMDS.Version != "V1" && f.MMDS.Version != "V2" {
+	if f.MMDS != nil && f.MMDS.Version != "" && !fc.InEnum(fc.MmdsVersions, f.MMDS.Version) {
 		issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.version %q must be V1|V2", where, f.MMDS.Version))
 	}
-	if f.Vsock != nil && f.Vsock.GuestCID != 0 && f.Vsock.GuestCID < 3 {
-		issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be >= 3", where, f.Vsock.GuestCID))
+	if f.Vsock != nil {
+		if f.Vsock.GuestCID != 0 && f.Vsock.GuestCID < 3 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be >= 3", where, f.Vsock.GuestCID))
+		}
+		if !validDmbSizeMiB(f.Vsock.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.dmb_size_mib %d must be 0 or an even number 2..256", where, f.Vsock.DmbSizeMiB))
+		}
+	}
+	if f.CPUConfig != nil {
+		issues = append(issues, validateCpuConfigRegisters(where+": firecracker.cpu_config", f.CPUConfig)...)
+	}
+	validateNetIface := func(sec string, ni YMLFCNetIface) {
+		if ni.MTU != 0 && (ni.MTU < 68 || ni.MTU > 65535) {
+			issues = append(issues, fmt.Sprintf("%s: %s.mtu %d must be 0 or 68..65535", where, sec, ni.MTU))
+		}
+		if !validDmbSizeMiB(ni.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("%s: %s.dmb_size_mib %d must be 0 or an even number 2..256", where, sec, ni.DmbSizeMiB))
+		}
+		if ni.GuestMAC != "" && !validMAC(ni.GuestMAC) {
+			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is not a MAC address", where, sec, ni.GuestMAC))
+		}
+		if ni.HostDevName != "" && !validHostDevName(ni.HostDevName) {
+			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name %q must be a host interface name (1..15 chars, no / or whitespace)", where, sec, ni.HostDevName))
+		}
 	}
 	if f.NetworkInterface != nil {
-		if f.NetworkInterface.MTU < 0 || f.NetworkInterface.MTU > 65535 {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.network_interface.mtu %d must be 0..65535", where, f.NetworkInterface.MTU))
+		ni := *f.NetworkInterface
+		if ni.IfaceID != "" && ni.IfaceID != "eth0" {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.network_interface.iface_id %q must be eth0 (the singular block is the primary interface; use firecracker.network-interfaces[] for extra interfaces)", where, ni.IfaceID))
 		}
-		if mac := f.NetworkInterface.GuestMAC; mac != "" && !validMAC(mac) {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.network_interface.guest_mac %q is not a MAC address", where, mac))
+		validateNetIface("firecracker.network_interface", ni)
+	}
+	seenIface := map[string]bool{}
+	for i, ni := range f.NetworkInterfaces {
+		sec := fmt.Sprintf("firecracker.network-interfaces[%d]", i)
+		validateNetIface(sec, ni)
+		if ni.IfaceID == "" {
+			issues = append(issues, fmt.Sprintf("%s: %s.iface_id is required (swagger NetworkInterface.iface_id)", where, sec))
+			continue
+		}
+		if seenIface[ni.IfaceID] {
+			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q is duplicated", where, sec, ni.IfaceID))
+		}
+		seenIface[ni.IfaceID] = true
+		if ni.IfaceID != "eth0" && ni.HostDevName == "" {
+			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name is required for extra interface %q (koto owns only the eth0 TAP; extra interfaces attach to a user-managed host TAP)", where, sec, ni.IfaceID))
 		}
 	}
 	if f.Logger != nil && f.Logger.Level != "" {
-		switch f.Logger.Level {
-		case "Error", "Warning", "Info", "Debug", "Trace", "Off":
-		default:
-			issues = append(issues, fmt.Sprintf("%s: firecracker.logger.level %q must be Error|Warning|Info|Debug|Trace|Off", where, f.Logger.Level))
+		if _, err := fc.NormalizeLogLevel(f.Logger.Level); err != nil {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.logger.level %q must be Error|Warning|Info|Debug|Trace|Off (case-insensitive)", where, f.Logger.Level))
 		}
 	}
 	if f.Seccomp != nil && f.Seccomp.Mode != "" {
@@ -2660,6 +3001,47 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		}
 		if pr.LogPath != "" && pr.LogPath == pr.MetricsPath {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.log_path and firecracker.metrics_path must be different files", where))
+		}
+	}
+	return issues
+}
+
+// validDmbSizeMiB checks swagger DmbSizeMib: unset (0) or an even
+// number in 2..256.
+func validDmbSizeMiB(n int) bool {
+	return n == 0 || (n >= 2 && n <= 256 && n%2 == 0)
+}
+
+// validHostDevName checks a host interface (TAP) name: Linux
+// IFNAMSIZ is 16 including the NUL, so at most 15 chars, and no
+// slash or whitespace.
+func validHostDevName(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	for _, c := range s {
+		if c == '/' || c == ' ' || c == '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateCpuConfigRegisters checks the swagger register enum on a
+// parsed cpu_config (the raw-map check in checkCpuConfig covers
+// YAML; this covers cpu_templates: after the JSON round-trip).
+func validateCpuConfigRegisters(where string, cfg *fc.CpuConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	var issues []string
+	for i, leaf := range cfg.CpuidModifiers {
+		for j, mod := range leaf.Modifiers {
+			if mod.Register != "" && !fc.IsValidCpuidRegister(mod.Register) {
+				issues = append(issues, fmt.Sprintf(
+					"%s.cpuid_modifiers[%d].modifiers[%d].register %q must be eax|ebx|ecx|edx",
+					where, i, j, mod.Register))
+			}
 		}
 	}
 	return issues

@@ -210,6 +210,7 @@ type KotoVM struct {
 	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"`   // eth0 tx_rate_limiter
 	Eth0MTU          int                   `json:"Eth0MTU,omitempty"`         // eth0 mtu
 	Eth0DmbSizeMiB   int                   `json:"Eth0DmbSizeMiB,omitempty"`  // eth0 dmb_size_mib
+	Eth0HostDev      string                `json:"Eth0HostDev,omitempty"`     // eth0 host_dev_name override (default: generated TAP name)
 	Logger           *LoggerConfig         `json:"Logger,omitempty"`
 	Metrics          *MetricsConfig        `json:"Metrics,omitempty"`
 	Network          string                `json:"Network"`
@@ -438,9 +439,15 @@ func List() []*KotoVM {
 	return out
 }
 
-// TapName returns the host tap device name for a VM (at most 15 characters).
-// TapName returns a deterministic, unique host TAP name (15 characters max).
-func (v *KotoVM) TapName() string { return TapNameFor(v.Name, 0) }
+// TapName returns the host tap device name for a VM: the explicit
+// eth0 host_dev_name when set, else a deterministic generated name
+// (15 characters max).
+func (v *KotoVM) TapName() string {
+	if v.Eth0HostDev != "" {
+		return v.Eth0HostDev
+	}
+	return TapNameFor(v.Name, 0)
+}
 
 // TapNameFor returns the tap for eth<idx> (0 = primary).
 func TapNameFor(name string, idx int) string {

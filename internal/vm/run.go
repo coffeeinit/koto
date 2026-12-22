@@ -1413,6 +1413,9 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 	}
 	if f.NetworkInterface != nil {
 		ni := f.NetworkInterface
+		if ni.HostDevName != "" {
+			v.Eth0HostDev = ni.HostDevName
+		}
 		if ni.GuestMAC != "" {
 			v.MAC = ni.GuestMAC
 		}
@@ -1427,6 +1430,42 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		}
 		if ni.TxRateLimit != nil && !opts.KeepTxLimiter {
 			v.TxRateLimiter = ni.TxRateLimit
+		}
+	}
+	// Extra network-interfaces[] entries (iface_id != eth0) apply as
+	// extra guest NICs on their user-managed host TAPs; the boot
+	// path PUTs each one. Entries replace same-id extras from a
+	// prior hydration, other extras (e.g. --extra-network) stay.
+	for _, ni := range f.NetworkInterfaces {
+		if ni.IfaceID == "" || ni.IfaceID == "eth0" {
+			continue // eth0 folded into NetworkInterface by the parser
+		}
+		extra := VMInterface{
+			ID: ni.IfaceID, HostDev: ni.HostDevName, MAC: ni.GuestMAC,
+			MTU: ni.MTU, DmbSizeMiB: ni.DmbSizeMiB,
+			RxRateLimiter: ni.RxRateLimit, TxRateLimiter: ni.TxRateLimit,
+		}
+		replaced := false
+		for i := range v.ExtraInterfaces {
+			if v.ExtraInterfaces[i].ID == ni.IfaceID {
+				// Keep koto network plumbing (IP/network) if this
+				// interface was created by --extra-network.
+				extra.Network = v.ExtraInterfaces[i].Network
+				extra.IP = v.ExtraInterfaces[i].IP
+				extra.Prefix = v.ExtraInterfaces[i].Prefix
+				if extra.HostDev == "" {
+					extra.HostDev = v.ExtraInterfaces[i].HostDev
+				}
+				if extra.MAC == "" {
+					extra.MAC = v.ExtraInterfaces[i].MAC
+				}
+				v.ExtraInterfaces[i] = extra
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			v.ExtraInterfaces = append(v.ExtraInterfaces, extra)
 		}
 	}
 	if f.RootDrive != nil && f.RootDrive.RateLimiter != nil && !opts.KeepRootLimiter {

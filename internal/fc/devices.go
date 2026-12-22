@@ -99,7 +99,7 @@ type MmdsConfig struct {
 // Logger maps PUT /logger.
 type Logger struct {
 	LogPath       string `json:"log_path"`
-	Level         string `json:"level,omitempty"` // Error|Warning|Info|Debug|Off
+	Level         string `json:"level,omitempty"` // Error|Warning|Info|Debug|Trace|Off
 	ShowLevel     bool   `json:"show_level"`
 	ShowLogOrigin bool   `json:"show_log_origin"`
 	Module        string `json:"module,omitempty"`

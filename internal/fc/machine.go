@@ -110,7 +110,7 @@ func IsValidCPUTemplate(s string) bool {
 
 // IsValidHugePages reports whether s is a valid Firecracker huge_pages enum.
 func IsValidHugePages(s string) bool {
-	return s == "None" || s == "Transparent" || s == "2M"
+	return InEnum(HugePagesValues, s)
 }
 
 func (c *Client) GetInstanceInfo() (*InstanceInfo, error) {

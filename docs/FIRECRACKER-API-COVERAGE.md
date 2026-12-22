@@ -7,7 +7,15 @@ Source of truth: official `firecracker-microvm/firecracker` repo,
 Every operation has a typed client method in `internal/fc` and a
 functioning CLI command. `internal/fc/swagger_coverage_test.go`
 (`TestSwagger119AllEndpoints`) exercises all 45 against a mock
-`api.sock` and fails if any is missing. `koto vm api raw VM METHOD
+`api.sock` and fails if any is missing. A vendored copy of the
+official swagger (`internal/fc/testdata/firecracker.yaml`,
+Apache-2.0) backs the drift guard
+(`internal/fc/swagger_drift_test.go` +
+`internal/image/swagger_drift_test.go`): all 52 definitions /
+192 properties must match fc JSON tags exactly (or a listed N/A),
+every `FullVmConfiguration` hyphen key must be accepted by the
+`firecracker:` YAML strict list, and every Swagger enum must equal
+its hardcoded validation list. `koto vm api raw VM METHOD
 PATH [--allow-write] [-f file]` remains as an escape hatch, but no
 endpoint depends on it.
 
@@ -132,9 +140,9 @@ unknown keys.
 | `mtu` | PUT /network-interfaces | yes | `vm network-interface add --mtu` |
 | `discard`, `image_format` Raw\|Vmdk, `blk_size`, `num_queues`, topology, socket | PUT /drives | yes | `vm drive attach --discard --image-format --blk-size --num-queues` |
 | serial `rate_limiter` | PUT /serial | yes | `vm serial set --bw-bytes --bw-burst --bw-refill --ops-size --ops-refill` |
-| machine `mem_backend` File\|SharedMemfd | PUT/PATCH /machine-config | yes | `vm machine-config set --mem-backend File:/path\|SharedMemfd:/path` |
+| machine `mem_backend` SharedMemfd only (File\|Uffd are snapshot-load only) | PUT/PATCH /machine-config | yes | `vm machine-config set --mem-backend SharedMemfd:/path` |
 | `pcie_hotplug_ports` 0..31 | PUT/PATCH /machine-config | yes | `run --pcie-hotplug-ports`, `vm machine-config set --pcie-hotplug-ports` |
-| snapshot `mem_backend` SharedMemfd, drive/pmem/network/vsock overrides | PUT /snapshot/load | yes | `snapshot restore --mem-backend --drive-override --pmem-override --network-override --vsock-override` |
+| snapshot `mem_backend` File\|Uffd\|SharedMemfd, `snapshot_type` Full\|Diff, drive/pmem/network/vsock overrides | PUT /snapshot/load, PUT /snapshot/create | yes | `snapshot restore --mem-backend --drive-override --pmem-override --network-override --vsock-override` |
 
 1.20-only: nothing in the audited field list is 1.20-only — every
 field above exists in 1.19.0. If 1.20.0 adds fields, they land here

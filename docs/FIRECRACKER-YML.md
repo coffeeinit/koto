@@ -3,8 +3,11 @@
 > **Plain truth:** Firecracker itself has **no build step and no
 > YAML** — upstream it takes a JSON `--config-file` (or API calls)
 > and a prebuilt ext4 rootfs. This `firecracker.yml` run file is
-> koto's YAML spelling of that Firecracker schema, same-to-same
-> field names vs Swagger. Image building is a separate koto CLI
+> koto's YAML spelling of that Firecracker schema: the
+> `firecracker:` block accepts the Swagger `FullVmConfiguration`
+> hyphen keys same-to-same (`machine-config`, `boot-source`, …),
+> field names verbatim, plus a short honest list of koto-only
+> additions (below). Image building is a separate koto CLI
 > layer (`firecracker-build.yml`, like Docker build), not a
 > Firecracker feature.
 
@@ -31,8 +34,10 @@ Single VM: top-level fields (`name`, `image:` rootfs ref, `cpus`,
 
 Koto is a CLI for Firecracker microVMs, like Docker CLI for
 containers. Every field below maps to a Firecracker API call, a
-jailer flag, or host setup (image/rootfs/TAP/bridge/nft/DNS). The
-one koto addition is `networking.firewall` allowlist.
+jailer flag, or host setup (image/rootfs/TAP/bridge/nft/DNS).
+Koto-only additions (no Swagger counterpart) are listed honestly
+under "Koto-only additions" — the big one is the
+`networking.firewall` allowlist.
 
 ## Why the name `networking:`
 
@@ -58,7 +63,7 @@ rx/tx rate_limiter); FC docs say filtering guest egress traffic
 with host **firewall rules** (nft recommended), ingress/egress.
 FC itself has no allowlist/firewall config — it does not perform
 network traffic filtering. Koto's `networking.firewall` allowlist
-is the one addition, enforced by host nft + DNS filter.
+is a koto addition, enforced by host nft + DNS filter.
 
 | mode | Meaning |
 |---|---|
@@ -71,9 +76,29 @@ pointing here.
 
 ## Firecracker configuration: `firecracker:` block
 
-Raw Firecracker config, snake_case keys mirroring the official
-Swagger (`PUT /machine-config`, `/boot-source`, `/balloon`, …).
-Per service, also under `defaults:` (inherited, service wins).
+Raw Firecracker config mirroring the official Swagger. The
+canonical keys are the `FullVmConfiguration` hyphen keys,
+same-to-same; underscore spellings are accepted aliases (spelling
+one block both ways in one `firecracker:` is an error). Per
+service, also under `defaults:` (inherited, service wins).
+Worked example: `examples/swagger-hyphen/firecracker.yml`.
+
+| Canonical (Swagger `FullVmConfiguration`) | Underscore alias | Notes |
+|---|---|---|
+| `machine-config` | `machine_config` | `cpu_template` ∈ `C3\|T2\|T2S\|T2CL\|T2A\|V1N1\|None` (or a `cpu_templates:` custom name) |
+| `boot-source` | `boot_source` | |
+| `cpu-config` | `cpu_config` | nested modifier keys strict (below) |
+| `balloon` | — (same) | |
+| `memory-hotplug` | `memory_hotplug` | + koto `requested_size_mib` (PATCH size) |
+| `mmds-config` | `mmds` | + koto `data` seed |
+| `network-interfaces` (array) | `network_interfaces`, singular `network_interface` (eth0) | entries carry `iface_id` + `host_dev_name`; eth0 applied, extras applied on their user-managed host TAPs |
+| `drives` (array) | service `drives[]` | folded into the service drive list, applied at boot |
+| `pmem` (array) | service `pmem[]` / `devices.pmem[]` | folded likewise |
+| `device-passthrough` (array) | `device_passthrough`, service `devices.passthrough[]` | folded likewise; warns |
+| `enclave`, `logger`, `metrics`, `vsock`, `entropy` | — (same) | |
+
+The big example below uses the underscore aliases; both spellings
+parse identically.
 
 ```yaml
 services:
@@ -88,7 +113,7 @@ services:
         vcpu_count: 2
         mem_size_mib: 512
         smt: false
-        cpu_template: C3
+        cpu_template: C3          # C3|T2|T2S|T2CL|T2A|V1N1|None (or cpu_templates: custom name)
         huge_pages: "2M"          # None | Transparent | 2M
         track_dirty_pages: true
         pcie_hotplug_ports: 0
@@ -117,7 +142,7 @@ services:
         rate_limiter: {size: 1048576, refill_time: 1000}  # Swagger TokenBucket (single bucket)
       logger:
         log_path: /var/lib/koto/vms/agent/firecracker.log
-        level: Info               # Error|Warning|Info|Debug|Trace|Off
+        level: Info               # Error|Warning|Info|Debug|Trace|Off (case-insensitive, normalized)
         show_level: true
         show_log_origin: false
         module: ""
@@ -146,10 +171,12 @@ services:
         cpu_accounting: false
         hotplug_mode: false
         numa_nodes: []
-      network_interface:          # eth0
+      network_interface:          # eth0 (or network-interfaces: [{iface_id: eth0, ...}, {iface_id: eth1, host_dev_name: tap1}])
+        iface_id: eth0            # singular block is eth0 only
+        host_dev_name: ""         # default: koto-generated TAP name; set to override
         guest_mac: "06:00:AC:10:00:02"
-        mtu: 1500
-        dmb_size_mib: 0
+        mtu: 1500                 # 0 (unset) or 68..65535
+        dmb_size_mib: 0           # 0 or even 2..256 (also vsock/drives)
         rx_rate_limiter: {bandwidth: {size: 12500000, refill_time: 1000}}
         tx_rate_limiter: {bandwidth: {size: 12500000, refill_time: 1000}}
       root_drive:
@@ -191,12 +218,43 @@ services:
 
 Field names above are the Swagger names verbatim (`vcpu_count`,
 `mem_size_mib`, `amount_mib`, `guest_cid`, `serial_out_path`, …).
-Koto-only toggles: `entropy.enabled`, `vsock.disabled`,
-`memory_hotplug.requested_size_mib` (the PATCH size),
-`mmds.data` (seed), `network_interface` = eth0 only (koto owns
-`iface_id`/`host_dev_name` TAP plumbing), `root_drive.rate_limiter`
-convenience. Validations: `vcpu_count`/`cpus` ≤ 64, drive
-`num_queues` ≤ vCPUs, `huge_pages` ∈ None|Transparent|2M.
+Nested shapes are strict too: `cpu-config.cpuid_modifiers[]`
+`{leaf, subleaf, flags, modifiers[{register: eax|ebx|ecx|edx,
+bitmap}]}`, `msr_modifiers[]`/`reg_modifiers[]` `{addr, bitmap}`,
+`vcpu_features[]` `{index, bitmap}`, `kvm_capabilities[]`, and
+`enclave.numa_nodes[]` `{parent_numa, vcpu_count, mem_size_mib}` —
+an unknown nested key is an error, never silently dropped.
+Validations: `vcpu_count`/`cpus` ≤ 64, drive `num_queues` ≤
+vCPUs, `huge_pages` ∈ None|Transparent|2M, `mtu` 0 or 68..65535,
+`dmb_size_mib` (vsock/network/drive) 0 or even 2..256, logger
+`level` case-insensitive normalized to the Swagger spelling
+(incl. `Off`).
+
+### Koto-only additions (no Swagger counterpart)
+
+Honest list — everything else in `firecracker:` is Swagger:
+
+- `networking.firewall` allowlist (`mode`, `allow_out`, `allow_in`)
+  and `networks:` plumbing (driver/subnet/gateway/…) — host
+  nft/DNS/bridge setup; Firecracker has no traffic filtering.
+- `image:` (rootfs reference) and the service fields (`command`,
+  `env`, `ports`, `volumes`, `replicas`, `ttl`, …) — Docker-like
+  run config around the VM.
+- `jailer:` block and `seccomp:` block — jailer/Firecracker argv,
+  not API config.
+- Flat process flags in `firecracker:` (`api_sock`, `config_file`,
+  `seccomp_filter`, `enable_pci`, `log_path`, `metrics_path`,
+  `level`, `show_level`, `show_log_origin`, `boot_timer`,
+  `http_api_max_payload_size`, `mmds_size_limit`, `no_api`,
+  `metadata`) — Firecracker argv, not Swagger.
+- `entropy.enabled`, `vsock.disabled`, `enclave.enabled`/`config`,
+  `mmds.data` (seed), `memory_hotplug.requested_size_mib` (the
+  PATCH size), `root_drive.rate_limiter` convenience,
+  `firecracker.serial` (Swagger has `PUT /serial` but
+  `FullVmConfiguration` omits it), drive `volume`/`mount` and the
+  `id`/`path`/`read_only`/`pci_address` aliases, passthrough
+  extras (`type`, `host_device`, `iommu_group`, `msi_vectors`,
+  `bar_size_mib`).
 
 Device-API matrix: balloon / memory_hotplug / entropy / serial /
 mmds / vsock endpoints require the device configured before boot —
@@ -312,30 +370,37 @@ See [FIRECRACKER-BUILD-YML.md](FIRECRACKER-BUILD-YML.md).
 
 Every in-scope Swagger definition, same-to-same field names.
 `firecracker:` block per service (also `defaults:`, and top-level
-for a single VM); drives/pmem/passthrough are service lists.
+for a single VM) with canonical hyphen keys (underscore aliases in
+parentheses); drives/pmem/passthrough also work as service lists.
+A vendored copy of the official swagger
+(`internal/fc/testdata/firecracker.yaml`, Apache-2.0) plus drift
+tests guard this table: every definition property must have an
+exact fc JSON tag or a listed N/A, every `FullVmConfiguration`
+key must be accepted above, and every Swagger enum must equal its
+validation list.
 
 | Swagger | firecracker.yml | Fields |
 |---|---|---|
-| MachineConfiguration | `firecracker.machine_config` | `vcpu_count` (≤64), `mem_size_mib`, `smt`, `cpu_template`, `huge_pages` (None\|Transparent\|2M), `track_dirty_pages`, `pcie_hotplug_ports` (0..31), `mem_backend {backend_type: SharedMemfd, backend_path}` (warns) |
-| BootSource | `firecracker.boot_source` | `kernel_image_path` (default above), `boot_args` (appended), `initrd_path` |
-| Drive[] | `drives[]` | `drive_id`, `path_on_host`, `is_root_device`, `is_read_only`, `partuuid`, `cache_type`, `discard`, `num_queues` (≤vcpus), `io_engine`, `image_format`, `blk_size`, `topology {physical_block_exp, alignment_offset, min_io_size, opt_io_size}`, `socket`, `dmb_size_mib`, `rate_limiter` (+ koto `volume`/`mount`) |
-| NetworkInterface | `firecracker.network_interface` (eth0) | `guest_mac`, `mtu`, `dmb_size_mib`, `rx_rate_limiter`, `tx_rate_limiter` (koto owns `iface_id`/`host_dev_name` TAP) |
+| MachineConfiguration | `firecracker.machine-config` (`machine_config`) | `vcpu_count` (≤64), `mem_size_mib`, `smt`, `cpu_template` (C3\|T2\|T2S\|T2CL\|T2A\|V1N1\|None), `huge_pages` (None\|Transparent\|2M), `track_dirty_pages`, `pcie_hotplug_ports` (0..31), `mem_backend {backend_type: SharedMemfd, backend_path}` (machine-config is SharedMemfd only; File\|Uffd are snapshot-load; warns) |
+| BootSource | `firecracker.boot-source` (`boot_source`) | `kernel_image_path` (default above), `boot_args` (appended), `initrd_path` |
+| Drive[] | `firecracker.drives[]` / service `drives[]` | `drive_id`, `path_on_host`, `is_root_device`, `is_read_only`, `partuuid`, `cache_type`, `discard`, `num_queues` (≤vcpus), `io_engine`, `image_format`, `blk_size`, `topology {physical_block_exp, alignment_offset, min_io_size, opt_io_size}`, `socket`, `dmb_size_mib`, `rate_limiter` (+ koto `volume`/`mount`) |
+| NetworkInterface | `firecracker.network-interfaces[]` / singular `network_interface` (eth0) | `iface_id`, `host_dev_name`, `guest_mac`, `mtu` (0 or 68..65535), `dmb_size_mib` (0 or even 2..256), `rx_rate_limiter`, `tx_rate_limiter`; eth0 `host_dev_name` overrides koto's TAP name, extra interfaces need their user-managed `host_dev_name` |
 | Vsock | `firecracker.vsock` | `guest_cid`, `uds_path`, `vsock_id`, `dmb_size_mib` (+ koto `disabled`) |
 | Balloon | `firecracker.balloon` | `amount_mib`, `deflate_on_oom`, `stats_polling_interval_s`, `free_page_hinting`, `free_page_reporting` |
 | EntropyDevice | `firecracker.entropy` | `rate_limiter` (+ koto `enabled`) |
-| MmdsConfig + data | `firecracker.mmds` | `version`, `network_interfaces`, `ipv4_address`, `imds_compat`, `disable_host_get` (+ koto `data` seed) |
-| Logger | `firecracker.logger` | `log_path`, `level`, `show_level`, `show_log_origin`, `module` |
+| MmdsConfig + data | `firecracker.mmds-config` (`mmds`) | `version`, `network_interfaces`, `ipv4_address`, `imds_compat`, `disable_host_get` (+ koto `data` seed) |
+| Logger | `firecracker.logger` | `log_path`, `level` (Error\|Warning\|Info\|Debug\|Trace\|Off, case-insensitive), `show_level`, `show_log_origin`, `module` |
 | Metrics | `firecracker.metrics` | `metrics_path`, `emit_id`, `properties` |
-| CpuConfig | `firecracker.cpu_config` | `kvm_capabilities`, `cpuid_modifiers`, `msr_modifiers`, `reg_modifiers`, `vcpu_features` |
-| Pmem[] | `pmem[]` / `devices.pmem[]` | `id`, `path_on_host`, `root_device`, `read_only`, `rate_limiter` |
-| MemoryHotplugConfig | `firecracker.memory_hotplug` | `total_size_mib`, `slot_size_mib`, `block_size_mib` (+ koto `requested_size_mib` PATCH size) |
+| CpuConfig | `firecracker.cpu-config` (`cpu_config`) | `kvm_capabilities`, `cpuid_modifiers[{leaf, subleaf, flags, modifiers[{register: eax\|ebx\|ecx\|edx, bitmap}]}]`, `msr_modifiers[{addr, bitmap}]`, `reg_modifiers[{addr, bitmap}]`, `vcpu_features[{index, bitmap}]` (strict nested keys) |
+| Pmem[] | `firecracker.pmem[]` / `pmem[]` / `devices.pmem[]` | `id`, `path_on_host`, `root_device`, `read_only`, `rate_limiter` |
+| MemoryHotplugConfig | `firecracker.memory-hotplug` (`memory_hotplug`) | `total_size_mib`, `slot_size_mib`, `block_size_mib` (+ koto `requested_size_mib` PATCH size) |
 | SerialDevice | `firecracker.serial` | `serial_out_path`, `rate_limiter` (TokenBucket `{size, refill_time, one_time_burst}`) |
-| EnclaveConfig | `firecracker.enclave` | `cpu_ids`, `debug_mode`, `direct_mode`, `cpu_overcommit`, `cpu_accounting`, `hotplug_mode`, `numa_nodes [{parent_numa, vcpu_count, mem_size_mib}]` |
-| DevicePassthrough[] | `devices.passthrough[]` | `id`, `sbdf` (warns: host PCI device handed to guest) |
+| EnclaveConfig | `firecracker.enclave` | `cpu_ids`, `debug_mode`, `direct_mode`, `cpu_overcommit`, `cpu_accounting`, `hotplug_mode`, `numa_nodes [{parent_numa, vcpu_count, mem_size_mib}]` (strict nested keys) |
+| DevicePassthrough[] | `firecracker.device-passthrough[]` / `devices.passthrough[]` | `id`, `sbdf` (warns: host PCI device handed to guest) |
 | RateLimiter/TokenBucket | everywhere | `{bandwidth: {size, refill_time, one_time_burst}, ops: {...}}` |
 | Process flags (argv) | flat in `firecracker:` | `api_sock`, `config_file`, `seccomp_filter`, `enable_pci`, `log_path`, `metrics_path`, `level`, `show_level`, `show_log_origin`, `boot_timer`, `http_api_max_payload_size`, `mmds_size_limit`, `no_api`, `metadata` |
 | Jailer (argv) | `jailer:` top/service/`firecracker.jailer`, or `jailer: true\|false` | `enabled`, `id`, `exec_file`, `uid` (auto\|nonzero), `gid` (nonzero), `cgroup_version`, `cgroups[]`, `parent_cgroup`, `chroot_base_dir`, `netns`, `resource_limits {nofile, fsize}`, `daemonize`, `new_pid_ns`, `extra_args` (allowlisted) |
-| — koto addition (sole) | `networking.firewall` | `mode`, `allow_out`, `allow_in` — mutable host-only layer over the baked baseline |
+| — koto additions | `networking.firewall`, `networks:`, `image:`, `jailer:`, `seccomp:`, flat process flags, `entropy.enabled`, `vsock.disabled`, `mmds.data`, `root_drive` | see "Koto-only additions" above; firewall = mutable host-only layer over the baked baseline |
 
 ## apply: split-example auto-build + applied fields
 
@@ -371,7 +436,9 @@ on the wire for them.
 
 ## Swagger fields with no YAML spelling (N/A, by design)
 
-Every *configurable* Swagger field has a YAML spelling above.
+Every *configurable* Swagger field has a YAML spelling above
+(106/106 config properties, incl. `NetworkInterface.iface_id` /
+`host_dev_name`).
 The rest are runtime operations or response-only, not boot
 config, so they are CLI/API only:
 
@@ -381,9 +448,9 @@ config, so they are CLI/API only:
 | `BalloonStats`, `BalloonHintingStatus`, `MemoryHotplugStatus` | GET responses (stats/status) |
 | `BalloonUpdate`, `BalloonStatsUpdate`, `BalloonStartCmd`, `MemoryHotplugSizeUpdate` | live PATCH ops (`koto vm balloon/hotplug ...`); initial values are `firecracker.balloon` / `memory_hotplug.requested_size_mib` |
 | `PartialDrive`, `PartialNetworkInterface`, `PartialPmem` | live PATCH ops (rate-limiter/path updates on a running VM) |
-| `SnapshotCreateParams`, `SnapshotLoadParams`, `NetworkOverride`, `VsockOverride`, `DriveOverride`, `PmemOverride` | snapshot create/restore ops, not VM boot config |
+| `SnapshotCreateParams` (`snapshot_type` Full\|Diff), `SnapshotLoadParams` (snapshot `mem_backend` File\|Uffd\|SharedMemfd), `NetworkOverride`, `VsockOverride`, `DriveOverride`, `PmemOverride` | snapshot create/restore ops, not VM boot config |
 | `InstanceActionInfo`, `Vm`, `UnplugParams` | action/state/unplug ops |
-| `FullVmConfiguration` | GET /vm/config aggregate response (note: upstream omits `serial` here too) |
+| `FullVmConfiguration` | GET /vm/config aggregate response — its hyphen keys are exactly the canonical `firecracker:` block keys above (note: upstream omits `serial` here too; koto adds `firecracker.serial`) |
 | `CpuTemplate`, `DmbSizeMib`, `MmdsContentsObject` | enum/scalar/free-form types, spelled inline (`cpu_template:`, `dmb_size_mib:`, `mmds.data:`) |
 
 ## UI contract
