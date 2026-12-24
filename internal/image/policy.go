@@ -55,9 +55,6 @@ func PolicyFromYML(y *KotoYML) *ImagePolicy {
 	if dr.Jailer != nil {
 		p.Jailer = dr.Jailer.Enabled
 	}
-	if dr.User != "" {
-		p.User = dr.User
-	}
 	if dr.Profile != "" {
 		p.Profile = dr.Profile
 	}

@@ -112,7 +112,7 @@ func SaveCmd(rest []string) error {
 // koto save tar (image.json), standard OCI layout tar (oci-layout +
 // index.json, e.g. `koto save --format oci`) and Docker save tar
 // (manifest.json) — the latter two go through the convert path, which
-// repacks the rootfs and reinstalls /koto-init.
+// repacks the rootfs.
 func LoadCmd(rest []string) error {
 	if len(rest) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageLoad)

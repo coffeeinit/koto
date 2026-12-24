@@ -39,22 +39,21 @@ const ImageSchemaVersion = 1
 
 // Image is one koto image on disk.
 type Image struct {
-	SchemaVersion   int           `json:"schema_version,omitempty"`
-	Name            string        `json:"Name"` // repo/name, no registry
-	Registry        string        `json:"Registry,omitempty"`
-	Tag             string        `json:"Tag"`
-	ID              string        `json:"ID"`
-	Digest          string        `json:"Digest"`                    // sha256 of rootfs.squashfs or rootfs.ext4
-	SourceDigest    string        `json:"SourceDigest,omitempty"`    // OCI manifest digest this image was pulled from
-	GuestInitDigest string        `json:"GuestInitDigest,omitempty"` // sha256 of /koto-init baked into rootfs
-	PolicyDigest    string        `json:"PolicyDigest,omitempty"`    // sha256(rootfs digest + canonical config/policy), tamper evidence
-	Size            int64         `json:"Size"`
-	Kernel          string        `json:"Kernel,omitempty"`       // paired vmlinux path or named kernel
-	RootfsFormat    string        `json:"RootfsFormat,omitempty"` // squashfs or ext4
-	Created         string        `json:"Created"`
-	Config          ImageConfig   `json:"Config"`
-	History         []HistoryStep `json:"History,omitempty"`
-	Layers          []HistoryStep `json:"Layers,omitempty"`
+	SchemaVersion int           `json:"schema_version,omitempty"`
+	Name          string        `json:"Name"` // repo/name, no registry
+	Registry      string        `json:"Registry,omitempty"`
+	Tag           string        `json:"Tag"`
+	ID            string        `json:"ID"`
+	Digest        string        `json:"Digest"`                 // sha256 of rootfs.squashfs or rootfs.ext4
+	SourceDigest  string        `json:"SourceDigest,omitempty"` // OCI manifest digest this image was pulled from
+	PolicyDigest  string        `json:"PolicyDigest,omitempty"` // sha256(rootfs digest + canonical config/policy), tamper evidence
+	Size          int64         `json:"Size"`
+	Kernel        string        `json:"Kernel,omitempty"`       // paired vmlinux path or named kernel
+	RootfsFormat  string        `json:"RootfsFormat,omitempty"` // squashfs or ext4
+	Created       string        `json:"Created"`
+	Config        ImageConfig   `json:"Config"`
+	History       []HistoryStep `json:"History,omitempty"`
+	Layers        []HistoryStep `json:"Layers,omitempty"`
 }
 
 // Ref returns the image name as an ImageRef.

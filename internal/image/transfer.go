@@ -130,7 +130,6 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 				return nil, perr
 			}
 			img.ID, img.Digest, img.Size = util.ShortDigest(d), d, sz
-			img.GuestInitDigest = guestInitDigest()
 			return img, nil
 		}
 		if err := StoreRootfs(kotoRootfs, img); err != nil {
@@ -141,7 +140,7 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 
 	// Scratch images (FROM scratch + one static binary) have no bin/
 	// or usr/ — accept any rootfs with at least one file; guest dirs
-	// and /koto-init are added below.
+	// is added below.
 	if !rootfsHasFiles(rootfs) {
 		return nil, errs.Fail(errs.ExitFailed, "pulled image has an empty rootfs")
 	}
@@ -172,7 +171,6 @@ func imageFromBundleOpts(ref ImageRef, bundle, comp, wantFormat string) (*Image,
 	img.ID = util.ShortDigest(digest)
 	img.Digest = digest
 	img.Size = size
-	img.GuestInitDigest = guestInitDigest()
 	return img, nil
 }
 
@@ -247,7 +245,7 @@ func ConvertCmd(rest []string) error {
 			ymlFile = FindBuildConfigFile(ctxDir)
 		}
 		if ymlFile == "" || !util.FileExists(ymlFile) {
-			return errs.Fail(errs.ExitNotFound, "no firecracker-build.yml found in git context %s", src)
+			return errs.Fail(errs.ExitNotFound, "no firecracker.yml found in git context %s", src)
 		}
 		return convertFromKotoYML(ymlFile, "", repoDefault, opts)
 	}
@@ -317,8 +315,6 @@ func convertFromKotoYML(ymlPath, overrideSrc, repoDefault string, cliOpts conver
 			From:       y.SourceImage,
 			Kernel:     y.SourceKernel,
 			Env:        y.Environment,
-			Cmd:        y.Command,
-			Entrypoint: y.Entrypoint,
 			User:       y.User,
 			Workdir:    y.WorkingDir,
 			StopSignal: y.StopSignal,
@@ -527,7 +523,6 @@ func convertSingleSource(src string, yi *YMLImage, y *KotoYML, opts convertOptio
 		return err
 	}
 	img.ID, img.Digest, img.Size = util.ShortDigest(digest), digest, size
-	img.GuestInitDigest = guestInitDigest()
 	img.History = []HistoryStep{{Step: "convert " + detectedType + " " + src + " (" + fsFormat + ")", Size: size}}
 	img.Layers = img.History
 	if err := SaveImage(img); err != nil {
@@ -555,12 +550,6 @@ func applyConvertYMLMetadata(ic *ImageConfig, yi *YMLImage, y *KotoYML, cliLabel
 		}
 		if yi.StopSignal != "" {
 			ic.StopSignal = yi.StopSignal
-		}
-		if len(yi.Entrypoint) > 0 {
-			ic.Entrypoint = yi.Entrypoint
-		}
-		if len(yi.Cmd) > 0 {
-			ic.Cmd = yi.Cmd
 		}
 	}
 	ApplyYMLRuntime(ic, y)

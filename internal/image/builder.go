@@ -134,14 +134,6 @@ func StepsFromYMLImage(yi YMLImage) []BuildStep {
 	if yi.StopSignal != "" {
 		raw = append(raw, "STOPSIGNAL "+yi.StopSignal)
 	}
-	if len(yi.Entrypoint) > 0 {
-		b, _ := json.Marshal(yi.Entrypoint)
-		raw = append(raw, "ENTRYPOINT "+string(b))
-	}
-	if len(yi.Cmd) > 0 {
-		b, _ := json.Marshal(yi.Cmd)
-		raw = append(raw, "CMD "+string(b))
-	}
 	return ParseBuildSteps(raw)
 }
 
@@ -156,8 +148,6 @@ func StepsFromLegacyYML(y *KotoYML) []BuildStep {
 		Kernel:     y.SourceKernel,
 		Labels:     map[string]string{},
 		Env:        y.Environment,
-		Cmd:        y.Command,
-		Entrypoint: y.Entrypoint,
 		User:       y.User,
 		Workdir:    y.WorkingDir,
 		StopSignal: y.StopSignal,
@@ -263,7 +253,7 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 
 	ic := ImageConfig{Labels: map[string]string{}}
 	history := make([]HistoryStep, 0, len(steps)+2)
-	totalSteps := len(steps) + 2 // stage steps + INSTALL /koto-init + PACK
+	totalSteps := len(steps) + 1 // stage steps + PACK
 
 	ymlName := filepath.Base(srcName)
 	if ymlName == "." || ymlName == "/" || ymlName == "" {
@@ -545,9 +535,6 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 	}
 	EnsureGuestDirs(rootDir)
 
-	rep.buildStep(len(steps)+1, totalSteps, "INSTALL /koto-init (preserving any /init symlink)", 0, false)
-	history = append(history, HistoryStep{Step: "install /koto-init", Size: 0})
-
 	var outRootfs, stepLabel string
 	var digest string
 	var size int64
@@ -601,7 +588,6 @@ func buildLocal(ref ImageRef, srcName, contextDir, fsFormat, kernelRef string, s
 		ID: util.ShortDigest(digest), Digest: digest, Size: size,
 		Kernel: kernelRef, RootfsFormat: fsFormat,
 		Created: util.NowStamp(), Config: ic, History: history, Layers: history,
-		GuestInitDigest: guestInitDigest(),
 	}
 	_ = os.RemoveAll(img.Dir())
 	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {

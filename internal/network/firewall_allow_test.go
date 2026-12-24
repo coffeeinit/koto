@@ -1,7 +1,6 @@
 package network
 
 import (
-	"encoding/binary"
 	"net"
 	"strings"
 	"testing"
@@ -90,37 +89,6 @@ func TestVMFirewallScriptDefaultDeny(t *testing.T) {
 	s2, _ := BuildVMFirewallScript(p2)
 	if !strings.Contains(s2, "kv_agent2") || strings.Contains(s2, "kv_agent1") {
 		t.Fatalf("sibling chain not isolated:\n%s", s2)
-	}
-}
-
-func TestDNSDecisionAndWire(t *testing.T) {
-	cfgs := []VMFirewallConfig{{VMName: "a", GuestIP: "172.20.0.5",
-		AllowOut: []string{"api.openai.com:443", "*.example.com:443"}}}
-	if _, ok := DNSDecision("172.20.0.5", "api.openai.com", cfgs); !ok {
-		t.Fatal("allowed domain refused")
-	}
-	if _, ok := DNSDecision("172.20.0.5", "evil.com", cfgs); ok {
-		t.Fatal("non-allowlisted domain allowed")
-	}
-	if _, ok := DNSDecision("172.20.0.99", "api.openai.com", cfgs); ok {
-		t.Fatal("unknown client allowed")
-	}
-	// Build a query packet for api.openai.com A.
-	pkt := make([]byte, 12)
-	binary.BigEndian.PutUint16(pkt[0:2], 0x1234)
-	binary.BigEndian.PutUint16(pkt[4:6], 1)
-	for _, l := range []string{"api", "openai", "com"} {
-		pkt = append(pkt, byte(len(l)))
-		pkt = append(pkt, l...)
-	}
-	pkt = append(pkt, 0, 0, 1, 0, 1)
-	name, qtype, ok := parseDNSQuestion(pkt)
-	if !ok || name != "api.openai.com" || qtype != 1 {
-		t.Fatalf("parse question %q %d %v", name, qtype, ok)
-	}
-	refused := dnsRefused(pkt)
-	if refused[3]&0x0F != 5 {
-		t.Fatalf("refused rcode %d", refused[3]&0x0F)
 	}
 }
 

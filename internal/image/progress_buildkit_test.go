@@ -134,7 +134,7 @@ func TestBuilderBaseImageFrameworkProviders(t *testing.T) {
 func TestBuildUnknownStepAndInvalidSizeError(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := "name: app\nfrom: scratch\nformat: ext4\nsteps:\n  - \"BOGUS frobnicate\"\ncmd: [\"/bin/sh\"]\n"
+	yml := "build:\n  name: app\n  from: scratch\n  format: ext4\n  steps:\n    - \"BOGUS frobnicate\"\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestBuildUnknownStepAndInvalidSizeError(t *testing.T) {
 		t.Fatalf("unknown step must error, got err=%v out=%s", err, out)
 	}
 	// Invalid size: previously silently ignored.
-	yml = "koto: 1\nimages:\n  app:\n    from: scratch\n    size: bogus\n"
+	yml = "build: {name: app, from: scratch, size: bogus}\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestBuildTagRenamesSingleImage(t *testing.T) {
 	}
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := "name: hello\ntag: v1\nfrom: scratch\nformat: squashfs\ncmd: [\"/bin/sh\"]\n"
+	yml := "build:\n  name: hello\n  tag: v1\n  from: scratch\n  format: squashfs\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestDistrolessAliasAndValidation(t *testing.T) {
 		t.Fatal("IsDistrolessRef wrong")
 	}
 	ctx := t.TempDir()
-	yml := "name: app\nfrom: distroless/static\npackages: [curl]\ncmd: [\"/app\"]\n"
+	yml := "build:\n  name: app\n  from: distroless/static\n  packages: [curl]\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestDistrolessAliasAndValidation(t *testing.T) {
 
 func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 	ctx := t.TempDir()
-	yml := "name: agent\nfrom: distroless/static\ncmd: [\"/app\"]\nprofile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out:\n    - \"api.openai.com:443\"\n    - \"https://api.anthropic.com/v1\"\n  allow_in:\n    - \"10.0.0.0/8:8080\"\n"
+	yml := "build:\n  name: agent\n  from: distroless/static\nnetworking:\n  firewall:\n    mode: allowlist\n    allow_out:\n      - \"api.openai.com:443\"\n      - \"https://api.anthropic.com/v1\"\n    allow_in:\n      - \"10.0.0.0/8:8080\"\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -214,13 +214,13 @@ func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 	}
 	dr := y.DefaultRun
 	if dr.Egress != "restricted" || len(dr.EgressAllow) != 2 || len(dr.InboundAllow) != 1 ||
-		dr.Profile != "ai-agent" || dr.TTL != "30m" || dr.Seccomp != "advanced" {
+		dr.Profile != "" {
 		t.Fatalf("default run %+v", dr)
 	}
 	// Bad allow entry + ai-agent with ports both rejected.
 	for _, bad := range []string{
-		"name: a\nfrom: scratch\nnetworking:\n  mode: allowlist\n  allow_out: [\"not a domain\"]\n",
-		"name: a\nfrom: scratch\nprofile: ai-agent\nports: [\"8080:80\"]\n",
+		"build:\n  name: a\n  from: scratch\nnetworking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"not a domain\"]\n",
+		"build:\n  name: a\n  from: scratch\nports: [\"8080:80\"]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
@@ -230,7 +230,7 @@ func TestFirewallYMLAndAIAgentProfile(t *testing.T) {
 		}
 	}
 	// Backward compat: old egress fields still parse.
-	yml = "name: a\nfrom: alpine:3.20\nnetworking:\n  mode: allow-all\n"
+	yml = "build:\n  name: a\n  from: alpine:3.20\nnetworking:\n  firewall:\n    mode: allow-all\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}

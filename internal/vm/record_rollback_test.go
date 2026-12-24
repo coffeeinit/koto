@@ -187,7 +187,7 @@ func fakeLiveVM(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available for fake supervisor")
 	}
-	cmd := exec.Command("bash", "-c", `exec -a "koto supervisor web" sleep 30`)
+	cmd := exec.Command("bash", "-c", "sleep 30 & wait", "koto", "supervisor", "web")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

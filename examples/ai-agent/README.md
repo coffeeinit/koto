@@ -9,6 +9,6 @@ ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
 CGO_ENABLED=0 go build -o koto ./cmd/koto
 cd "$ROOT/examples/ai-agent"
 CGO_ENABLED=0 go build -o app ./app-src
-"$ROOT/koto" build -f firecracker-build.yml -t ai-agent:latest .
+"$ROOT/koto" build -f firecracker.yml -t ai-agent:latest .
 "$ROOT/koto" run -f firecracker.yml
 ```

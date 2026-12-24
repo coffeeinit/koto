@@ -17,48 +17,10 @@ func writeFile(t *testing.T, path, body string) {
 	}
 }
 
-func TestDetectBuildSourceOrder(t *testing.T) {
-	dir := t.TempDir()
-	if k, _ := detectBuildSource(dir); k != sourceNone {
-		t.Fatalf("empty dir = %q", k)
-	}
-	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
-	if k, _ := detectBuildSource(dir); k != sourceDockerfile {
-		t.Fatalf("dockerfile = %q", k)
-	}
-	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node ."}}`)
-	if k, d := detectBuildSource(dir); k != sourcePacker || d != "js" {
-		t.Fatalf("package.json = %q %q", k, d)
-	}
-	writeFile(t, filepath.Join(dir, "koto.yml"), "name: x\nfrom: alpine:3.20\n")
-	if k, _ := detectBuildSource(dir); k != sourceKoto {
-		t.Fatalf("koto.yml precedence = %q", k)
-	}
-	for marker, want := range map[string]string{"composer.json": "php", "requirements.txt": "python", "pyproject.toml": "python"} {
-		d2 := t.TempDir()
-		writeFile(t, filepath.Join(d2, marker), "x")
-		if k, d := detectBuildSource(d2); k != sourcePacker || d != want {
-			t.Fatalf("%s = %q %q", marker, k, d)
-		}
-	}
-	// Unsupported stacks fall back to none/dockerfile error, never external.
-	d3 := t.TempDir()
-	writeFile(t, filepath.Join(d3, "go.mod"), "module x")
-	if k, _ := detectBuildSource(d3); k != sourceNone {
-		t.Fatalf("go.mod = %q, want none", k)
-	}
-	if _, err := normalizeBuilder("railpack"); err == nil || !strings.Contains(err.Error(), "removed") {
-		t.Fatalf("railpack builder err = %v", err)
-	}
-	if _, err := normalizeBuilder("bogus"); err == nil {
-		t.Fatal("bogus builder accepted")
-	}
-}
-
 func TestBuildNoSourceSuggestsKotoYML(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	err := Build([]string{t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), "firecracker-build.yml") {
+	if err == nil || !strings.Contains(err.Error(), "firecracker.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -68,7 +30,7 @@ func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
 	err := Build([]string{dir})
-	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "firecracker-build.yml") {
+	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "firecracker.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }

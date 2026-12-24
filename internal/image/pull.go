@@ -74,10 +74,10 @@ func pullWithProgressFormat(ref ImageRef, rep *progressReporter, format string) 
 }
 
 // pullWithProgressFormatForce is `koto pull`. When the image already
-// exists locally with the current /koto-init, only the manifest
+// exists locally, only the manifest
 // digest is checked (HEAD, else manifest GET — no layers, no
 // unpack/repack): unchanged prints "already up to date (cached)".
-// A changed digest or outdated guest init re-pulls through the blob
+// A changed digest re-pulls through the blob
 // cache, so unchanged layers are still not re-downloaded. --force
 // always re-pulls/repacks (layers still deduped from blob cache).
 func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format string, force bool) error {
@@ -88,24 +88,20 @@ func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format str
 		if img, err := LoadImage(ref); err == nil && img.SourceDigest != "" &&
 			util.FileExists(img.Rootfs()) &&
 			(format == "" || format == img.RootfsFormat) {
-			if img.GuestInitDigest != "" && img.GuestInitDigest == guestInitDigest() {
-				remote, rerr := remoteManifestDigest(ref, img.SourceDigest)
-				if rerr != nil {
-					rep.stage("pull", "progress", "warning: cannot check "+ref.String()+" for updates ("+rerr.Error()+"); using cached image")
-					remote = img.SourceDigest
-				}
-				if remote == img.SourceDigest {
-					rep.stage("pull", "started", "=> resolve "+ref.String())
-					rep.emit(progressEvent{Stage: "pull", Status: "completed", Cached: true,
-						Digest: img.Digest, Size: img.Size, Format: img.RootfsFormat,
-						ReadOnly: img.RootfsFormat != "ext4", Writable: WritablePaths,
-						Message: "=> CACHED " + ref.String() + " (already up to date)"})
-					return nil
-				}
-				rep.stage("pull", "progress", ref.String()+": manifest changed ("+util.ShortDigest(img.SourceDigest)+" -> "+util.ShortDigest(remote)+"), updating...")
-			} else {
-				rep.stage("pull", "progress", ref.String()+": guest init updated since last pull, re-packing (layers cached)...")
+			remote, rerr := remoteManifestDigest(ref, img.SourceDigest)
+			if rerr != nil {
+				rep.stage("pull", "progress", "warning: cannot check "+ref.String()+" for updates ("+rerr.Error()+"); using cached image")
+				remote = img.SourceDigest
 			}
+			if remote == img.SourceDigest {
+				rep.stage("pull", "started", "=> resolve "+ref.String())
+				rep.emit(progressEvent{Stage: "pull", Status: "completed", Cached: true,
+					Digest: img.Digest, Size: img.Size, Format: img.RootfsFormat,
+					ReadOnly: img.RootfsFormat != "ext4", Writable: WritablePaths,
+					Message: "=> CACHED " + ref.String() + " (already up to date)"})
+				return nil
+			}
+			rep.stage("pull", "progress", ref.String()+": manifest changed ("+util.ShortDigest(img.SourceDigest)+" -> "+util.ShortDigest(remote)+"), updating...")
 		}
 	}
 	tmp := state.StatePath("tmp", "pull-"+util.RandSuffix(8))
@@ -122,7 +118,7 @@ func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format str
 		return err
 	}
 	rep.step("unpack", 2, 4, "=> unpacked OCI rootfs & whiteout layers")
-	rep.step("prepare", 3, 4, "=> [stage-0 1/1] INSTALL /koto-init & pack microVM rootfs")
+	rep.step("prepare", 3, 4, "=> [stage-0 1/1] pack microVM rootfs (guest /sbin/init)")
 	img, err := imageFromBundleFormat(ref, bundle, format)
 	if err != nil {
 		return err
@@ -158,4 +154,4 @@ func pullWithProgressFormatForce(ref ImageRef, rep *progressReporter, format str
 // imageFromBundle turns an unpacked OCI image into a koto image.
 //  1. koto-native image (made by koto push): image.json and rootfs.squashfs or rootfs.ext4 are in the layer.
 //  2. Standard OCI image: bundle/rootfs is unpacked; build a koto image record from config.json,
-//     preserve any /init symlink, install /koto-init, and pack into squashfs (zstd).
+//     preserve guest /sbin/init and pack into squashfs (zstd).

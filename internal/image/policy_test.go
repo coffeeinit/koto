@@ -12,7 +12,7 @@ import (
 func TestImagePolicyBakedAndTamperEvident(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := "name: agent\nfrom: scratch\nformat: squashfs\ncmd: [\"/app\"]\nprofile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"api.openai.com:443\"]\n"
+	yml := "build:\n  name: agent\n  from: scratch\n  format: squashfs\nnetworking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"api.openai.com:443\"]\n"
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}

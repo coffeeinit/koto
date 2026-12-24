@@ -1,14 +1,12 @@
-// Package bootcfg builds the boot arguments and the config drive for a microVM.
-// The config drive holds koto.json, which the guest init reads at boot.
+// Package bootcfg builds boot arguments and Firecracker drives for a microVM.
+// Official boot: kernel + rootfs /sbin/init default, boot_args init= can change it. No config drive, no guest agent.
 package bootcfg
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/coffeeinit/koto/internal/agentproto"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/util"
@@ -32,12 +30,6 @@ type FCDrive struct {
 	Socket      string            `json:"socket,omitempty"`
 	RateLimiter *fc.RateLimiter   `json:"rate_limiter,omitempty"`
 }
-
-// GuestMount is one mount that the guest init performs at boot (shared type).
-type GuestMount = agentproto.GuestMount
-
-// GuestConfig is the koto.json file on the config drive (shared type).
-type GuestConfig = agentproto.GuestConfig
 
 // MountInput describes one volume or host folder to attach.
 type MountInput struct {
@@ -63,33 +55,15 @@ type MountInput struct {
 	Socket      string // vhost-user-block socket; no backing file
 }
 
-// TmpfsInput describes one memory-backed folder.
-type TmpfsInput struct {
-	Path      string
-	SizeBytes int64
-	Mode      string
-}
-
-// ConfigInput is everything needed to build the drives and the config drive.
-type ConfigInput struct {
-	Hostname            string
-	Command             []string
-	User                string
-	WorkingDir          string
-	Env                 []string
-	DNS                 []string
-	DisableDNS          bool
-	StopSignal          string
+// DriveInput is everything needed to build the Firecracker drive
+// list: rootfs, volume/host-folder drives, writable overlay. No
+// config drive, no guest agent: env/command/user/tmpfs are guest
+// /sbin/init + fstab territory, never host-injected.
+type DriveInput struct {
 	RootfsPath          string
 	RootReadWrite       bool
-	RootfsFormat        string // squashfs | ext4
 	WritableOverlayPath string // ext4 volume file for persistent overlay upper
-	ConfigDrivePath     string
-	SeedDir             string
 	Mounts              []MountInput
-	Tmpfs               []TmpfsInput
-	KeepAlive           bool
-	Interfaces          []agentproto.GuestInterface
 	RootRateLimiter     *fc.RateLimiter
 }
 
@@ -98,18 +72,15 @@ type BootArgsOptions struct {
 	Extra      string
 	IPArg      string
 	PCIEnabled bool   // omit pci=off when pcie_hotplug_ports > 0 or passthrough is configured
-	InitPath   string // default "/koto-init"
+	InitPath   string // default "/sbin/init"; boot_args init= in Extra overrides
 	RootFSType string // default "squashfs" (or "ext4")
 	ReadWrite  bool   // use rw instead of ro when rootfs is writable ext4
 }
 
-// DefaultDNS is written to resolv.conf when the VM has no DNS setting.
-var DefaultDNS = []string{"1.1.1.1", "8.8.8.8"}
-
-// BuildConfigDrive writes koto.json into an ext4 image and returns the drives to attach.
-// Host folders are packed into fresh ext4 images. Guest writes do not go back to the host.
-func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
-	if err := validateConfigInput(in); err != nil {
+// BuildDrives returns Firecracker drives to attach (root + volumes + overlay).
+// Host folders are packed into fresh ext4 images.
+func BuildDrives(in DriveInput) ([]FCDrive, error) {
+	if err := validateDriveInput(in); err != nil {
 		return nil, err
 	}
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
@@ -117,31 +88,11 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 	}
 	drives := []FCDrive{
 		{ID: "rootfs", Path: in.RootfsPath, IsRoot: true, IsReadOnly: !in.RootReadWrite, RateLimiter: in.RootRateLimiter},
-		{ID: "config", Path: in.ConfigDrivePath, IsReadOnly: true},
-	}
-	dns := in.DNS
-	if in.DisableDNS {
-		dns = nil
-	} else if len(dns) == 0 {
-		dns = DefaultDNS
-	}
-	gc := GuestConfig{
-		RootfsFormat: in.RootfsFormat,
-		Hostname:     in.Hostname,
-		Command:      in.Command,
-		User:         in.User,
-		WorkingDir:   in.WorkingDir,
-		Env:          in.Env,
-		DNS:          dns,
-		StopSignal:   in.StopSignal,
-		KeepAlive:    in.KeepAlive,
-		Interfaces:   in.Interfaces,
 	}
 	for i, m := range in.Mounts {
 		if i > 23 {
 			return nil, errs.Fail(errs.ExitUsage, "too many drives: v1 supports up to 24 volumes per vm")
 		}
-		dev := fmt.Sprintf("/dev/vd%c", 'c'+i)
 		path := m.VolumePath
 		if m.Socket != "" {
 			path = ""
@@ -182,41 +133,15 @@ func BuildConfigDrive(in ConfigInput) ([]FCDrive, error) {
 			Topology:    m.Topology,
 			Socket:      m.Socket,
 		})
-		if m.Dest != "" && fsType != "raw" {
-			gc.Mounts = append(gc.Mounts, GuestMount{Device: dev, Path: m.Dest, RO: ro, FSType: fsType})
-		}
-	}
-	for _, t := range in.Tmpfs {
-		gc.Mounts = append(gc.Mounts, GuestMount{Device: "tmpfs", Path: t.Path, FSType: "tmpfs", SizeBytes: t.SizeBytes, Mode: t.Mode})
-	}
-	if in.RootfsFormat != "ext4" {
-		gc.Mounts = append(gc.Mounts, DefaultWritableTmpfs(gc.Mounts)...)
 	}
 	if in.WritableOverlayPath != "" {
-		dev := fmt.Sprintf("/dev/vd%c", 'c'+len(in.Mounts))
 		drives = append(drives, FCDrive{ID: "overlay", Path: in.WritableOverlayPath, IsReadOnly: false})
-		gc.WritableOverlayDevice = dev
-	}
-	_ = os.RemoveAll(in.SeedDir)
-	if err := os.MkdirAll(in.SeedDir, 0o700); err != nil {
-		return nil, errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	if err := util.WriteJSON(filepath.Join(in.SeedDir, "koto.json"), &gc); err != nil {
-		return nil, errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	err := util.RunTool("mkfs.ext4", "-q", "-F", "-O", "^has_journal", "-d", in.SeedDir, in.ConfigDrivePath, "8M")
-	if err == nil {
-		_ = os.Chmod(in.ConfigDrivePath, 0o644) // jailer uid reads config drive
-	}
-	_ = os.RemoveAll(in.SeedDir)
-	if err != nil {
-		return nil, err
 	}
 	return drives, nil
 }
 
 // BaseBootArgs are the default kernel arguments when PCI is disabled and rootfs is squashfs.
-const BaseBootArgs = "console=ttyS0 reboot=k panic=1 pci=off i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd ro root=/dev/vda rootfstype=squashfs init=/koto-init"
+const BaseBootArgs = "console=ttyS0 reboot=k panic=1 pci=off i8042.noaux i8042.nomux i8042.nopnp i8042.dumbkbd ro root=/dev/vda rootfstype=squashfs init=/sbin/init"
 
 // BootArgs joins the base arguments, the per-VM extra arguments and the optional ip= argument.
 func BootArgs(extra, ipArg string) string {
@@ -241,9 +166,12 @@ func BuildBootArgs(opts BootArgsOptions) string {
 	}
 	initPath := opts.InitPath
 	if initPath == "" {
-		initPath = "/koto-init"
+		initPath = "/sbin/init"
 	}
-	parts = append(parts, "root=/dev/vda", "rootfstype="+fstype, "init="+initPath)
+	parts = append(parts, "root=/dev/vda", "rootfstype="+fstype)
+	if !strings.Contains(" "+opts.Extra+" ", " init=") {
+		parts = append(parts, "init="+initPath)
+	}
 	args := strings.Join(parts, " ")
 	if opts.Extra != "" {
 		args += " " + strings.ReplaceAll(strings.ReplaceAll(opts.Extra, "\n", " "), "\r", " ")
@@ -259,40 +187,14 @@ func IPArg(ip, gateway, mask, hostname string) string {
 	return fmt.Sprintf(" ip=%s::%s:%s:%s:eth0:off", ip, gateway, mask, hostname)
 }
 
-// DefaultWritableTmpfs returns tmpfs mounts guaranteeing writable
-// /tmp, /run, /var/log, /var/tmp, /var/cache on a read-only squashfs root,
-// skipping paths the user already mounted.
-func DefaultWritableTmpfs(existing []GuestMount) []GuestMount {
-	taken := map[string]bool{}
-	for _, m := range existing {
-		taken[m.Path] = true
-	}
-	var out []GuestMount
-	for _, d := range []TmpfsInput{
-		{Path: "/tmp", SizeBytes: 256 << 20, Mode: "1777"},
-		{Path: "/run", SizeBytes: 64 << 20, Mode: "0755"},
-		{Path: "/var/log", SizeBytes: 64 << 20, Mode: "0755"},
-		{Path: "/var/tmp", SizeBytes: 128 << 20, Mode: "1777"},
-		{Path: "/var/cache", SizeBytes: 128 << 20, Mode: "0755"},
-	} {
-		if !taken[d.Path] {
-			out = append(out, GuestMount{Device: "tmpfs", Path: d.Path, FSType: "tmpfs", SizeBytes: d.SizeBytes, Mode: d.Mode})
-		}
-	}
-	return out
-}
-
-// validateConfigInput rejects config that would otherwise be
+// validateDriveInput rejects drive config that would otherwise be
 // silently dropped or fail as an opaque Firecracker/mkfs error:
 // vhost-user socket drives with a backing file also set, relative
 // socket paths, duplicate drive ids / guest mount points, and more
 // drives than guest device letters (overlay included).
-func validateConfigInput(in ConfigInput) error {
+func validateDriveInput(in DriveInput) error {
 	if in.RootfsPath == "" {
 		return errs.Fail(errs.ExitUsage, "rootfs path is empty")
-	}
-	if in.ConfigDrivePath == "" {
-		return errs.Fail(errs.ExitUsage, "config drive path is empty")
 	}
 	// /dev/vdc../dev/vdz = 24 slots; the writable overlay takes one.
 	slots := len(in.Mounts)
@@ -305,7 +207,7 @@ func validateConfigInput(in ConfigInput) error {
 	if err := fc.ValidateRateLimiter("root drive rate_limiter", in.RootRateLimiter); err != nil {
 		return err
 	}
-	ids := map[string]bool{"rootfs": true, "config": true, "overlay": true}
+	ids := map[string]bool{"rootfs": true, "overlay": true}
 	dests := map[string]bool{}
 	for i, m := range in.Mounts {
 		if m.Socket != "" {
@@ -337,7 +239,7 @@ func validateConfigInput(in ConfigInput) error {
 			id = fmt.Sprintf("vol%d", i)
 		}
 		if ids[fc.SanitizeID(id)] {
-			return errs.Fail(errs.ExitUsage, "duplicate drive_id %q (reserved ids rootfs/config/overlay belong to koto's own drives)", id)
+			return errs.Fail(errs.ExitUsage, "duplicate drive_id %q (reserved ids rootfs/overlay belong to koto's own drives)", id)
 		}
 		ids[fc.SanitizeID(id)] = true
 		if m.NumQueues < 0 {
@@ -372,15 +274,6 @@ func validateConfigInput(in ConfigInput) error {
 			}
 			dests[m.Dest] = true
 		}
-	}
-	for _, t := range in.Tmpfs {
-		if !filepath.IsAbs(t.Path) {
-			return errs.Fail(errs.ExitUsage, "tmpfs path %q must be an absolute guest path", t.Path)
-		}
-		if dests[t.Path] {
-			return errs.Fail(errs.ExitUsage, "tmpfs %q collides with a volume mount point", t.Path)
-		}
-		dests[t.Path] = true
 	}
 	return nil
 }

@@ -49,7 +49,7 @@ guest kernel, not per-image; images differ in rootfs, not kernel.
 ### From a release tarball
 
 Release workflow (`.github/workflows/release.yml`, on `v*` tags) builds
-static `koto` + `koto-init` for linux/amd64 and linux/arm64 and publishes
+static `koto` + `koto` for linux/amd64 and linux/arm64 and publishes
 `koto-<tag>-linux-<arch>.tar.gz` plus `SHA256SUMS`:
 
 ```bash
@@ -57,7 +57,7 @@ tar -xzf koto-vX.Y.Z-linux-amd64.tar.gz
 # Atomic replace (temp + rename) — plain cp/install onto a running
 # koto binary fails with "Text file busy" while supervisors execute it.
 sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto
-sudo install -m 0755 koto-init /usr/local/bin/.koto-init.tmp && sudo mv -f /usr/local/bin/.koto-init.tmp /usr/local/bin/koto-init
+sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/sbin/init
 koto doctor
 ```
 
@@ -66,21 +66,21 @@ koto doctor
 ```bash
 git clone https://github.com/coffeeinit/koto.git
 cd koto
-make koto-full        # bin/koto (host CLI) + bin/koto-init (guest PID 1)
+make koto-full        # bin/koto (host CLI) + bin/sbin/init (guest PID 1)
 sudo make install     # installs both to $(PREFIX), default /usr/local/bin
 koto doctor
 ```
 
-Makefile targets as they really are: `koto`, `koto-init`, `koto-full`,
+Makefile targets as they really are: `koto`, `koto`, `koto-full`,
 `build-all` (cross-compile amd64+arm64 into `dist/` with SHA256SUMS),
 `vet`, `test`, `test-race`, `install`, `clean`. Both binaries are static
-(`CGO_ENABLED=0`); the host CLI can also act as `/koto-init` inside a
-guest, the standalone `koto-init` is the slim guest PID 1.
+(`CGO_ENABLED=0`); the host CLI can also act as `/sbin/init` inside a
+guest, the standalone `koto` is the slim guest PID 1.
 
 Once you have a `koto` binary, it can install itself:
 
 ```bash
-sudo ./koto install            # -> /usr/local/bin/koto (+ sibling koto-init),
+sudo ./koto install            # -> /usr/local/bin/koto (+ sibling koto),
                                #    creates state dirs, then runs doctor checks
 sudo koto uninstall            # removes the binaries, preserves state
 sudo koto uninstall --purge    # also deletes $KOTO_HOME
@@ -111,16 +111,16 @@ koto stop py-test && koto rm py-test
 
 | What | Where |
 |---|---|
-| Binaries | `$(PREFIX)` default `/usr/local/bin/koto`, `/usr/local/bin/koto-init` |
+| Binaries | `$(PREFIX)` default `/usr/local/bin/koto`, `/usr/local/bin/sbin/init` |
 | State root | `$KOTO_HOME`, default **`/var/lib/koto`** (mode 0700) |
 | State subdirs | `images/ vms/ volumes/ networks/ network-groups/ kernels/ profiles/ tmp/`, plus `events.log` |
-| Per-VM runtime | `$KOTO_HOME/vms/<name>/api.sock` (Firecracker API), `vsock.sock` (guest agent, CID 3), `metrics.json` (Firecracker metrics file, one JSON record per flush; rotated to `metrics.json.1` past 16MiB) |
-| Guest | `/koto-init` as PID 1 inside the microVM rootfs |
+| Per-VM runtime | `$KOTO_HOME/vms/<name>/api.sock` (Firecracker API), `vsock.sock` (guest /sbin/init, CID 3), `metrics.json` (Firecracker metrics file, one JSON record per flush; rotated to `metrics.json.1` past 16MiB) |
+| Guest | `/sbin/init` as PID 1 inside the microVM rootfs |
 
 Environment: `KOTO_HOME` (state root), `KOTO_KERNEL` (default vmlinux,
 wins over config/installed default). Images pull from public
 registries (`koto pull [docker.io/|ghcr.io/]REPO[:TAG]`), are built
-(`koto build -f firecracker-build.yml`), or imported locally.
+(`koto build -f firecracker.yml`), or imported locally.
 Koto has no registry of its own: no push/login/search.
 
 ## How it runs (no daemon)
@@ -128,8 +128,8 @@ Koto has no registry of its own: no push/login/search.
 There is no koto daemon and no Docker daemon. Each `koto` invocation
 talks directly to each VM's Firecracker API over its Unix socket
 (`api.sock`: machine-config, boot-source, drives, network-interfaces,
-vsock, balloon, mmds, snapshot, actions) and to the guest agent
-(`/koto-init`, PID 1) over virtio-vsock (`vsock.sock`, CID 3) for
+vsock, balloon, mmds, snapshot, actions) and to the guest /sbin/init
+(`/sbin/init`, PID 1) over virtio-vsock (`vsock.sock`, CID 3) for
 `exec`, `cp`, `stats`, `top`, `health`. Host networking (TAP, bridge,
 IPAM, NAT, nftables firewall, port publishing) and storage (ext4/
 squashfs/raw volumes) are managed by the CLI on the host. New VMs run Firecracker through the jailer by default when a usable
@@ -148,7 +148,7 @@ ports are published unless you pass `-p HOST:GUEST`**.
 | Docker | koto | Notes |
 |---|---|---|
 | `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` never auto-builds or auto-pulls; image must be local (`koto build` / `koto pull docker.io/...`), or pass explicit `--build` / `--pull missing` |
-| `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
+| `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/sbin/init` |
 | `docker images/tag/rmi/save/load/pull` | `koto images/tag/rmi/save/load/import/pull` | Pull from public registries; no koto registry (no push/login), no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |
 | `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `firecracker.yml` (`koto: 1` multi-service) |
@@ -163,7 +163,7 @@ are aliases to the canonical commands, never a second implementation.
 
 ### Missing vs Docker / v1 spec
 
-- `koto debug` works (toolbox shell via guest agent). `koto install|uninstall`
+- `koto debug` works (toolbox shell via guest /sbin/init). `koto install|uninstall`
   work locally (see above); remote `koto upgrade` is deferred until a
   signed release channel exists (`--from`/`--check` work).
 - `koto snapshot-editor`: passthrough to Firecracker companion tool;

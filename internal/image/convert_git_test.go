@@ -188,7 +188,8 @@ func TestConvertExclusiveOCIAndDockerArchivesAndKotoYML(t *testing.T) {
 
 	// 3. Convert via `koto.yml` (`-f koto.yml`) pointing `from:` at Docker save archive and packing ext4
 	ymlPath := filepath.Join(t.TempDir(), "koto.yml")
-	ymlBody := `name: converted-app
+	ymlBody := "build:\n  name: converted-app\n  tag: \"2.0\"\n  from: docker-archive:" + dockerTar + "\n  format: ext4\n  size: 128M\n  strip: [/usr/share/doc]\n  labels: {org.koto.converted: \"true\"}\n"
+	_ = `name: converted-app
 tag: 2.0
 from: docker-archive:` + dockerTar + `
 format: ext4
@@ -213,29 +214,5 @@ labels:
 	}
 	if imgExt4.Config.Labels["org.koto.converted"] != "true" {
 		t.Fatalf("expected label from koto.yml, got %+v", imgExt4.Config.Labels)
-	}
-}
-
-func TestBuildFromGitHubContextWithKotoYML(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "koto-home")
-	t.Setenv("KOTO_HOME", home)
-
-	// Prepare a fake remote repo folder containing a Simple koto.yml (omitting name:) + app file
-	repoDir := filepath.Join(t.TempDir(), "repo")
-	_ = os.MkdirAll(filepath.Join(repoDir, "service"), 0o755)
-	_ = os.WriteFile(filepath.Join(repoDir, "service", "app.txt"), []byte("hello-github"), 0o600)
-	_ = os.WriteFile(filepath.Join(repoDir, "service", "koto.yml"), []byte("from: scratch\ncopy:\n  - app.txt:/app/app.txt\nformat: squashfs\n"), 0o600)
-
-	installMockPackTools(t, repoDir)
-
-	if err := Build([]string{"https://github.com/zerodha/koto-micro-app#main:service"}); err != nil {
-		t.Fatalf("Build from GitHub URL failed: %v", err)
-	}
-	img, err := ResolveImage("koto-micro-app:latest")
-	if err != nil {
-		t.Fatalf("expected repo-derived image name koto-micro-app:latest, got error: %v", err)
-	}
-	if img.RootfsFormat != "squashfs" {
-		t.Fatalf("unexpected format %s", img.RootfsFormat)
 	}
 }

@@ -16,7 +16,7 @@ func TestHostConfigAndLookups(t *testing.T) {
 		t.Fatalf("EnsureHome: %v", err)
 	}
 
-	cfg := HostConfig{Kernel: "/opt/vmlinux-6.1", Profile: "small"}
+	cfg := HostConfig{Kernel: "/opt/vmlinux-6.1"}
 	if err := SaveHostConfig(cfg); err != nil {
 		t.Fatalf("SaveHostConfig: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestLoadHostConfigECorrupt(t *testing.T) {
 	if _, err := LoadHostConfigE(); err != nil {
 		t.Fatalf("missing config must not error: %v", err)
 	}
-	if err := SaveHostConfig(HostConfig{Profile: "small"}); err != nil {
+	if err := SaveHostConfig(HostConfig{Kernel: "/opt/vmlinux-6.1"}); err != nil {
 		t.Fatal(err)
 	}
 	// Corrupt it: must surface, not silently drop every field.

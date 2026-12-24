@@ -8,7 +8,7 @@ package network
 // host operator, via `koto network firewall allow|mode|reset` on the
 // host CLI — may store a versioned override on the VM record. The
 // guest/AI has no path to it: there is no vsock op for firewall
-// mutation (guestinit ops are exec/stats/top/cp/signal/grow-fs),
+// mutation (no guest agent ops),
 // compose/apply/node-agent go through the baked-policy check in
 // vm run, and editing koto.yml/firecracker.yml after create changes
 // nothing (the record, not the file, is read at start).

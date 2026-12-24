@@ -1,6 +1,6 @@
 # Koto v1 Release Roadmap (`0.1.0` -> `0.15.0` -> `1.0.0`)
 
-Target runtime: **Firecracker `v1.19.0` Swagger/API** (`1` Linux host, `/dev/kvm`, single static `koto` binary + `/koto-init` vsock agent on port `5000`).
+Target runtime: **Firecracker `v1.19.0` Swagger/API** (`1` Linux host, `/dev/kvm`, single static `koto` binary + `/sbin/init` vsock agent on port `5000`).
 
 ---
 

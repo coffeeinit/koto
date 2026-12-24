@@ -228,7 +228,7 @@ func consoleMarkerCode(path string, offset int64) (int, bool) {
 		return 0, false
 	}
 	lines := splitLines(string(data))
-	const marker = "koto-init: workload exited code="
+	const marker = "workload exited code="
 	for i := len(lines) - 1; i >= 0; i-- {
 		if j := strings.Index(lines[i], marker); j >= 0 {
 			var n int

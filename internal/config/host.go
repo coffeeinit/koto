@@ -23,8 +23,7 @@ func LoadHostConfig() HostConfig {
 }
 
 // LoadHostConfigE is LoadHostConfig with the error surfaced: a
-// corrupt config.json must not silently drop Kernel/
-// Profile/LogLevel. A missing file is not an error.
+// corrupt config.json must not silently drop Kernel/LogLevel. A missing file is not an error.
 func LoadHostConfigE() (HostConfig, error) {
 	var c HostConfig
 	path := state.StatePath("config.json")

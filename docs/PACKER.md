@@ -48,7 +48,7 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   by koto itself — prepared rootfs packed as ext4, agent-only VM
   (2 vCPU / 2048MiB default), NAT egress for installs, host-localhost
   isolation, no published ports, seccomp advanced, jailer when a
-  usable binary is present. Steps run via the guest agent; the VM is
+  usable binary is present. Steps run via the guest /sbin/init; the VM is
   powered off, its root drive extracted back, and VM + temp image
   removed. A builder-VM failure fails the build — there is **no
   silent downgrade** to chroot on a KVM host. Boot errors carry the

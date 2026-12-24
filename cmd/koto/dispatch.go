@@ -3,24 +3,18 @@ package main
 import (
 	"fmt"
 
-	"github.com/coffeeinit/koto/internal/apply"
 	"github.com/coffeeinit/koto/internal/cli"
-	"github.com/coffeeinit/koto/internal/compose"
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/events"
-	"github.com/coffeeinit/koto/internal/guestagent"
 	"github.com/coffeeinit/koto/internal/host"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/misc"
 	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/nodeagent"
 	"github.com/coffeeinit/koto/internal/osbase"
 	"github.com/coffeeinit/koto/internal/profile"
 	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/snapshot"
-	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/supervisor"
 	"github.com/coffeeinit/koto/internal/system"
 	"github.com/coffeeinit/koto/internal/vm"
@@ -87,11 +81,11 @@ func dispatch(argv []string) error {
 	case "node":
 		return host.NodeCmd(rest)
 	case "host":
-		if len(rest) > 0 && rest[0] == "top" {
-			return guestagent.CmdTop(rest[1:])
-		}
 		if len(rest) > 0 && rest[0] == "capacity" {
-			return host.CapacityCmd(rest[1:])
+			return host.NodeCmd(append([]string{"detail"}, rest[1:]...))
+		}
+		if len(rest) > 0 && rest[0] == "top" {
+			return host.MetricsHostCmd(rest[1:])
 		}
 		return host.InfoCmd(rest)
 
@@ -127,13 +121,13 @@ func dispatch(argv []string) error {
 	case "console":
 		return consoleCmd(rest)
 	case "exec":
-		return guestagent.CmdExec(rest)
+		return guestCmd("exec")(rest)
 	case "cp":
-		return guestagent.CmdCP(rest)
+		return guestCmd("cp")(rest)
 	case "stats":
-		return guestagent.CmdStats(rest)
+		return guestCmd("stats")(rest)
 	case "top":
-		return guestagent.CmdTop(rest)
+		return guestCmd("top")(rest)
 	case "inspect":
 		return vm.InspectCmd(rest)
 	case "update":
@@ -145,24 +139,14 @@ func dispatch(argv []string) error {
 	case "port-forward":
 		return vm.PortForward(rest)
 	case "agent":
-		// Node agent verbs dial Central outbound. Guest agent verbs
-		// keep their VM argument form: agent status VM.
-		if len(rest) > 0 {
-			switch rest[0] {
-			case "join", "run", "leave":
-				return nodeagent.Group(rest, agentExecutor)
-			case "status":
-				if len(rest) == 1 {
-					return nodeagent.Group(rest, agentExecutor)
-				}
-			}
-		}
-		return guestagent.AgentGroup(rest)
+		return guestCmd("agent")(rest)
 	case "events":
-		return events.CommandAt(state.StatePath("events.log"), rest)
+		return eventsCmd(rest)
 	case "supervisor":
 		return supervisorCmd(rest)
 	case "__firewall-dns":
+		// Internal: host-side DNS filter for networking.firewall
+		// domain allowlists (spawned detached by the supervisor).
 		return network.RunDNSFilter()
 
 	// images
@@ -221,21 +205,21 @@ func dispatch(argv []string) error {
 
 	// declarative manifests, presets and compose
 	case "apply":
-		return apply.ApplyCmd(rest, c)
+		return applyCmd(rest, c)
 	case "delete":
-		return apply.DeleteCmd(rest, c)
+		return deleteCmd(rest, c)
 	case "get":
-		return apply.GetCmd(rest, c)
+		return getCmd(rest)
 	case "preset":
 		return profile.PresetGroup(rest)
 	case "profile":
 		return profile.Group(rest)
 	case "compose":
-		return compose.Group(rest, c)
+		return composeCmd(rest, c)
 	case "up", "down":
-		return compose.Group(append([]string{cmd}, rest...), c)
+		return composeCmd(append([]string{cmd}, rest...), c)
 	case "diff":
-		return apply.DiffCmd(rest, c)
+		return diffCmd(rest, c)
 
 	// system and security
 	case "system":
@@ -270,5 +254,5 @@ func debugCmd(rest []string) error {
 	if len(argv) == 0 {
 		argv = []string{"sh", "-c", "command -v bash >/dev/null && exec bash || exec sh"}
 	}
-	return guestagent.CmdExec(append([]string{rest[0]}, argv...))
+	return guestCmd("debug")(append([]string{rest[0]}, argv...))
 }

@@ -62,7 +62,7 @@ if [ "$UNINSTALL" = 1 ]; then
     done
   fi
   confirm "Remove koto/firecracker/jailer from $PREFIX?" || exit 1
-  srun rm -f "$PREFIX/koto" "$PREFIX/koto-init" "$PREFIX/firecracker" "$PREFIX/jailer"
+  srun rm -f "$PREFIX/koto" "$PREFIX/firecracker" "$PREFIX/jailer"
   if [ "$PURGE" = 1 ]; then
     if [ -d "$KOTO_HOME/images" ] || [ -d "$KOTO_HOME/vms" ]; then
       confirm "Delete ALL state in $KOTO_HOME?" && srun rm -rf "$KOTO_HOME"
@@ -202,13 +202,10 @@ elif [ -x "$SCRIPT_DIR/bin/koto" ]; then src="$SCRIPT_DIR/bin/koto"
 elif [ -x "$SCRIPT_DIR/koto" ]; then src="$SCRIPT_DIR/koto"
 elif command -v go >/dev/null && [ -f "$SCRIPT_DIR/go.mod" ]; then
   say "building koto from source (go build)…"
-  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" ./cmd/koto \
-    && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto-init" ./guest)
+  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" ./cmd/koto)
   src="$TMP/koto"
 else echo "no koto binary found: set KOTO_BINARY, put ./bin/koto here, or install Go to build" >&2; exit 4; fi
 atomic_install "$src" "$PREFIX/koto" 0755
-if [ -x "$(dirname "$src")/koto-init" ]; then atomic_install "$(dirname "$src")/koto-init" "$PREFIX/koto-init" 0755;
-else say "WARN no koto-init next to $src; koto binary doubles as guest init (larger images)"; fi
 
 # --- state layout ---------------------------------------------------------
 srun install -d -m 0700 "$KOTO_HOME"

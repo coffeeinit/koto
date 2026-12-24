@@ -4,7 +4,6 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
 )
@@ -180,7 +179,7 @@ func mergeFirecrackerStart(v *vm.KotoVM, f startFlags) (*fc.StartOptions, string
 	if f.seen["seccomp-filter"] {
 		filter = f.seccompFilter
 		if filter != "" {
-			if err := security.ValidateFilterFile(filter); err != nil {
+			if err := fc.ValidateSeccompFilterFile(filter); err != nil {
 				return nil, "", "", err
 			}
 			mode = "" // the custom filter replaces the named profile

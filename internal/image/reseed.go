@@ -17,7 +17,7 @@ import (
 //     ssh-keygen -A regenerates per-VM keys; a shared host key
 //     across clones would defeat host authentication);
 //   - /etc/hostname is removed (the guest hostname comes from the
-//     per-VM config drive, set by /koto-init at boot);
+//     guest init at boot);
 //   - saved RNG seeds (systemd/urandom random-seed,
 //     credential.secret) are removed so clones do not replay the
 //     same entropy stream.

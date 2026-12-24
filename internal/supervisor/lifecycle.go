@@ -7,16 +7,17 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/guestagent"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
-// guestSignal sends a signal to the workload through the guest agent.
+// guestSignal requests graceful shutdown via official Firecracker SendCtrlAltDel.
+// No guest agent signal path; guest /sbin/init handles power button.
 func guestSignal(v *vm.KotoVM, sig string) error {
-	return guestagent.Signal(v, sig)
+	_ = sig
+	return fc.NewClient(vm.APIPath(v.Name)).PutAction("SendCtrlAltDel")
 }
 
 // StopOne stops one VM. It sends the image stop signal, waits up to timeout

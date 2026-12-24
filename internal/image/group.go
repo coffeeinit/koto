@@ -167,7 +167,7 @@ func ImageGroup(rest []string, deps Deps) error {
 		if err != nil {
 			return err
 		}
-		return errs.Fail(errs.ExitUsage, "image %s has no recorded recipe; rebuild with: koto build -f firecracker-build.yml -t %s . or re-pull: koto pull %s", args[0], img.Ref(), img.Ref())
+		return errs.Fail(errs.ExitUsage, "image %s has no recorded recipe; rebuild with: koto build -f firecracker.yml -t %s . or re-pull: koto pull %s", args[0], img.Ref(), img.Ref())
 	case "cache":
 		if len(args) >= 1 && args[0] == "clear" {
 			if len(args) == 2 {
@@ -229,11 +229,11 @@ func verifyImage(args []string) error {
 	}
 	if img.RootfsFormat == "ext4" || strings.HasSuffix(img.Rootfs(), ".ext4") {
 		if p, err := util.LookTool("debugfs"); err == nil {
-			out, err := util.RunToolOut(p, "-R", "stat /koto-init", img.Rootfs())
+			out, err := util.RunToolOut(p, "-R", "stat /sbin/init", img.Rootfs())
 			if err == nil && strings.Contains(out, "Type: regular") {
-				util.Outf("ok  /koto-init present (ext4)")
+				util.Outf("ok  /sbin/init present (ext4)")
 			} else {
-				util.Logf("FAIL  /koto-init missing from ext4 rootfs")
+				util.Logf("FAIL  /sbin/init missing from ext4 rootfs")
 				ok = false
 			}
 		} else {
@@ -249,14 +249,14 @@ func verifyImage(args []string) error {
 		}
 		hasInit := false
 		for _, line := range strings.Split(out, "\n") {
-			if strings.HasSuffix(strings.TrimSpace(line), "/koto-init") {
+			if strings.HasSuffix(strings.TrimSpace(line), "/sbin/init") {
 				hasInit = true
 			}
 		}
 		if hasInit {
-			util.Outf("ok  /koto-init present")
+			util.Outf("ok  /sbin/init present")
 		} else {
-			util.Logf("FAIL  /koto-init missing from the rootfs")
+			util.Logf("FAIL  /sbin/init missing from the rootfs")
 			ok = false
 		}
 	}

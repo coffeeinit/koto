@@ -16,14 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/coffeeinit/koto/internal/agentproto"
 	"github.com/coffeeinit/koto/internal/bootcfg"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
@@ -148,7 +146,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			return err
 		}
 		_ = network.ApplyFirewall(n)
-		ensureDNSFilterDaemon() // always: blocked DNS must be REFUSED + audited
+		ensureDNSFilterDaemon() // only when domain allow_out / allow-all needs it
 		tapUID, tapGID := jailerTapOwner(v)
 		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
@@ -366,71 +364,20 @@ func ensureVMOverlay(v *vm.KotoVM) (string, error) {
 	return dst, nil
 }
 
-// buildDrives prepares the config drive and the drive list for one VM.
+// buildDrives prepares the drive list for one VM (rootfs + mounts + overlay).
 func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
-	user := img.Config.User
-	if v.User != "" {
-		user = v.User
-	}
-	workdir := img.Config.WorkingDir
-	if v.WorkingDir != "" {
-		workdir = v.WorkingDir
-	}
-	stopSig := img.Config.StopSignal
-	if v.StopSignal != "" {
-		stopSig = v.StopSignal
-	}
-	imgCopy := *img
-	if len(v.Entrypoint) > 0 {
-		imgCopy.Config.Entrypoint = v.Entrypoint
-	}
-	var dnsServers []string
-	disableDNS := false
-	if v.Network == "none" {
-		disableDNS = len(v.DNS) == 0
-		dnsServers = v.DNS
-	} else if n, err := network.Load(v.Network); err == nil {
-		eff := effectiveVMNetwork(v, n)
-		entries, _ := network.ValidateAllowEntries(vm.VMFirewallPolicyFor(v, n).AllowOut)
-		if network.HasDomainEntries(entries) || network.EffectiveOutbound(eff) != "nat" {
-			// Guest DNS forced to the host-side filter on the gateway
-			// (deny/restricted included: REFUSED + audit, not timeout).
-			dnsServers = []string{n.Gateway}
-		} else if len(v.DNS) > 0 {
-			dnsServers = v.DNS
-		} else if len(eff.DNS) > 0 {
-			dnsServers = eff.DNS
-		} else if network.EffectiveOutbound(eff) != "nat" {
-			disableDNS = true
-		}
-	} else {
-		dnsServers = v.DNS
-	}
 	rootfsPath, err := vmRootfsPath(v, img)
 	if err != nil {
 		return nil, err
 	}
-	in := bootcfg.ConfigInput{
-		Hostname:        v.Hostname,
-		Command:         image.MergeCommand(&imgCopy, v.Command),
-		User:            user,
-		WorkingDir:      workdir,
-		Env:             v.Env,
-		DNS:             dnsServers,
-		DisableDNS:      disableDNS,
-		StopSignal:      stopSig,
-		KeepAlive:       !v.AutoRemove,
+	in := bootcfg.DriveInput{
 		RootfsPath:      rootfsPath,
-		RootfsFormat:    img.RootfsFormat,
 		RootReadWrite:   img.RootfsFormat == "ext4",
-		ConfigDrivePath: vm.ConfigDrive(v.Name),
-		SeedDir:         filepath.Join(vm.Dir(v.Name), "config-seed"),
 		RootRateLimiter: v.RootRateLimiter,
-		Interfaces:      guestInterfaces(v),
 	}
 	for i, m := range v.Mounts {
 		if m.DriveID == "rootfs" && m.IsRoot {
-			continue // root-drive representation; bootcfg adds rootfs itself
+			continue // root-drive representation; BuildDrives adds rootfs itself
 		}
 		fsType := m.FSType
 		mi := bootcfg.MountInput{
@@ -486,20 +433,7 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		}
 		in.WritableOverlayPath = overlayPath
 	}
-	for _, t := range v.Tmpfs {
-		in.Tmpfs = append(in.Tmpfs, bootcfg.TmpfsInput{Path: t.Path, SizeBytes: t.SizeBytes, Mode: t.Mode})
-	}
-	return bootcfg.BuildConfigDrive(in)
-}
-
-func guestInterfaces(v *vm.KotoVM) []agentproto.GuestInterface {
-	var out []agentproto.GuestInterface
-	for _, e := range v.ExtraInterfaces {
-		if e.IP != "" {
-			out = append(out, agentproto.GuestInterface{Name: e.ID, IP: e.IP, Prefix: e.Prefix})
-		}
-	}
-	return out
+	return bootcfg.BuildDrives(in)
 }
 
 // Supervise owns one VM: it launches Firecracker, records state, applies the
@@ -553,18 +487,6 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		}
 	}()
 
-	if v.TTLSeconds > 0 {
-		ttl := time.Duration(v.TTLSeconds) * time.Second
-		time.AfterFunc(ttl, func() {
-			cur, err := vm.ReadRecord(name)
-			if err != nil {
-				return
-			}
-			cur.StopRequested = true
-			_ = vm.Save(cur)
-			KillProcess(cur)
-		})
-	}
 	consecutiveFailures := 0
 	firstRun := true
 	for {
@@ -602,7 +524,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		pr, pw := io.Pipe()
 		copyDone := make(chan struct{})
 		go func() { timestampCopy(pr, console); close(copyDone) }()
-		seccompArgs, seccompFile, serr := security.BuildSeccompArgs(vm.Dir(v.Name), v.SeccompMode, v.SeccompFilter)
+		seccompArgs, seccompFile, serr := fc.BuildSeccompArgs(vm.Dir(v.Name), v.SeccompMode, v.SeccompFilter)
 		if serr != nil {
 			pw.Close()
 			<-copyDone
@@ -1408,7 +1330,7 @@ func tailConsoleToStdout(path string, offset int64, done chan struct{}) {
 	}
 }
 
-// consoleExitCodeFrom reads the workload exit code koto-init wrote
+// consoleExitCodeFrom reads the workload exit code guest init wrote
 // after offset (this run only; a stale marker from a previous run
 // must not become this run's exit code).
 func consoleExitCodeFrom(path string, offset int64) int {
@@ -1427,7 +1349,7 @@ func consoleExitCodeFrom(path string, offset int64) int {
 		return 137
 	}
 	lines := splitLines(string(data))
-	const marker = "koto-init: workload exited code="
+	const marker = "workload exited code="
 	for i := len(lines) - 1; i >= 0; i-- {
 		if j := strings.Index(lines[i], marker); j >= 0 {
 			if n, err := strconv.Atoi(strings.TrimSpace(lines[i][j+len(marker):])); err == nil {

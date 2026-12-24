@@ -386,7 +386,7 @@ func TestBalloonLiveStatsPatchAndSetPutAll(t *testing.T) {
 			_, _ = w.Write([]byte(`{"target_mib":128}`))
 		}))
 	}()
-	cmd := exec.Command("bash", "-c", `exec -a "koto supervisor web" sleep 30`)
+	cmd := exec.Command("bash", "-c", "sleep 30 & wait", "koto", "supervisor", "web")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

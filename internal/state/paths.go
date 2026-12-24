@@ -2,11 +2,12 @@
 package state
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/events"
 )
 
 // Home returns the state folder. KOTO_HOME wins; the default is /var/lib/koto.
@@ -39,5 +40,15 @@ func EnsureHome() error {
 
 // EmitEvent writes one line to the event log under the state folder.
 func EmitEvent(typ, object, action, msg string) {
-	events.Emit(StatePath("events.log"), typ, object, action, msg)
+	_ = os.MkdirAll(Home(), 0o700)
+	f, err := os.OpenFile(StatePath("events.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(map[string]string{
+		"time": time.Now().UTC().Format(time.RFC3339),
+		"type": typ, "object": object, "action": action, "msg": msg,
+	})
+	_, _ = f.Write(append(b, '\n'))
 }

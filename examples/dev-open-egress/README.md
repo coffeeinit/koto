@@ -8,6 +8,6 @@ outbound, user responsibility, dev only. See also
 ```bash
 ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
 CGO_ENABLED=0 go build -o koto ./cmd/koto
-"$ROOT/koto" build -f examples/dev-open-egress/firecracker-build.yml examples/dev-open-egress
+"$ROOT/koto" build -f examples/dev-open-egress/firecracker.yml examples/dev-open-egress
 "$ROOT/koto" run -f examples/dev-open-egress/firecracker.yml
 ```

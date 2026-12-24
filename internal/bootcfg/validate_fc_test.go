@@ -7,15 +7,15 @@ import (
 	"github.com/coffeeinit/koto/internal/fc"
 )
 
-func TestValidateConfigInputFCValidation(t *testing.T) {
-	base := ConfigInput{RootfsPath: "/r.img", ConfigDrivePath: "/c.img"}
+func TestValidateDriveInputFCValidation(t *testing.T) {
+	base := DriveInput{RootfsPath: "/r.img"}
 	cases := []struct {
 		name   string
 		mounts []MountInput
 		want   string
 	}{
 		{"second root", []MountInput{{DriveID: "data", VolumePath: "/d.img", IsRoot: true}}, "second root"},
-		{"id reserved", []MountInput{{DriveID: "config", VolumePath: "/d.img"}}, "duplicate drive_id"},
+		{"id reserved", []MountInput{{DriveID: "rootfs", VolumePath: "/d.img"}}, "duplicate drive_id"},
 		{"post-sanitize dup", []MountInput{
 			{DriveID: "vol0", VolumePath: "/a.img"},
 			{VolumePath: "/b.img"}, // effective id vol1, collides with explicit vol1 below
@@ -34,14 +34,14 @@ func TestValidateConfigInputFCValidation(t *testing.T) {
 	for _, tc := range cases {
 		in := base
 		in.Mounts = tc.mounts
-		err := validateConfigInput(in)
+		err := validateDriveInput(in)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want error containing %q, got %v", tc.name, tc.want, err)
 		}
 	}
 	in := base
 	in.RootRateLimiter = &fc.RateLimiter{}
-	if err := validateConfigInput(in); err == nil {
+	if err := validateDriveInput(in); err == nil {
 		t.Error("empty root rate limiter accepted")
 	}
 }

@@ -53,13 +53,13 @@ func TestGroupHelpPrintsUsage(t *testing.T) {
 	for g, verbs := range map[string][]string{
 		"vm":          {"instance-info", "balloon", "device-passthrough", "wait-healthy"},
 		"image":       {"ls-files", "export-rootfs", "cache clear", "instances"},
-		"network":     {"firewall", "policy", "bridge", "rate-limit"},
-		"volume":      {"snapshot", "usage", "prune", "cp"},
+		"network":     {"ls", "prune"},
+		"volume":      {"create", "ls", "inspect", "rm", "prune"},
 		"kernel":      {"install", "verify", "use", "remove"},
 		"metrics":     {"prometheus", "firecracker"},
 		"build":       {"cache ls", "cache prune"},
 		"firecracker": {"seccomp inspect", "describe-snapshot"},
-		"system":      {"status", "df", "prune"},
+		"system":      {"df", "prune"},
 	} {
 		for _, v := range verbs {
 			if !strings.Contains(cli.UsageByCmd[g], v) {

@@ -32,6 +32,31 @@ import (
 
 var dnsUpstream = "1.1.1.1:53"
 
+// DNSFilterNeededFor reports whether any persisted VM firewall config
+// needs the DNS filter daemon: domain allow_out entries (names must be
+// resolved + admitted at query time) or allow-all/nat outbound (guest
+// DNS is forced to the gateway filter, which answers open). Deny and
+// IP/CIDR-only allowlists need no daemon: nft drops or statically
+// allows their traffic, and spawning one only produced a spurious
+// "daemon failed" warning on hosts where :53 could not be bound.
+func DNSFilterNeededFor(configs []VMFirewallConfig) bool {
+	for _, cfg := range configs {
+		if cfg.Outbound == "nat" {
+			return true
+		}
+		entries, err := ValidateAllowEntries(cfg.AllowOut)
+		if err == nil && HasDomainEntries(entries) {
+			return true
+		}
+	}
+	return false
+}
+
+// DNSFilterNeeded is DNSFilterNeededFor over the persisted per-VM
+// firewall configs (ApplyVMFirewall writes the starting VM's config
+// before the supervisor asks, so it is included).
+func DNSFilterNeeded() bool { return DNSFilterNeededFor(loadFirewallConfigs()) }
+
 // DNSDecision is the pure filter decision, unit-tested.
 func DNSDecision(clientIP, qname string, configs []VMFirewallConfig) (cfg *VMFirewallConfig, allowed bool) {
 	for i := range configs {

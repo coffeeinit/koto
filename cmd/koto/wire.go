@@ -2,20 +2,17 @@ package main
 
 import (
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/events"
-	"github.com/coffeeinit/koto/internal/guestagent"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/snapshot"
-	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/supervisor"
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
 func init() {
-	vm.GrowFSHook = guestagent.GrowFS
+	// GrowFSHook removed: no guest agent; resize ext4 host-side / guest init.
 	// Packer exec steps run in a throwaway builder microVM on KVM
 	// hosts (labelled chroot fallback otherwise; KOTO_BUILDER_VM=0
 	// opts out). See internal/image/builder_isolation.go.
@@ -35,16 +32,14 @@ func vmCmds() vm.Cmds {
 		Unpause:   supervisor.CmdUnpause,
 		Wait:      supervisor.CmdWait,
 		ForceKill: supervisor.KillProcess,
-		Exec:      guestagent.CmdExec,
-		CP:        guestagent.CmdCP,
-		Stats:     guestagent.CmdStats,
-		Top:       guestagent.CmdTop,
-		Health:    guestagent.CmdHealth,
-		Events: func(rest []string) error {
-			return events.CommandAt(state.StatePath("events.log"), rest)
-		},
-		Snapshot: func(rest []string) error { return snapshot.Group(rest, snapshotHooks()) },
-		Jailer:   func(rest []string) error { return jailer.Group(rest, jailerHooks()) },
+		Exec:      guestCmd("exec"),
+		CP:        guestCmd("cp"),
+		Stats:     guestCmd("stats"),
+		Top:       guestCmd("top"),
+		Health:    guestCmd("health"),
+		Events:    eventsCmd,
+		Snapshot:  func(rest []string) error { return snapshot.Group(rest, snapshotHooks()) },
+		Jailer:    func(rest []string) error { return jailer.Group(rest, jailerHooks()) },
 	}
 }
 
@@ -143,7 +138,10 @@ func imageDeps() image.Deps {
 	}
 }
 
-// securityHooks connects koto security check with active VMs and network isolation rules.
+// keep errs referenced for future wiring helpers
+var _ = errs.ExitOK
+
+// securityHooks connects koto security check with VM/image state.
 func securityHooks() security.Hooks {
 	return security.Hooks{
 		VMs: func() []security.VMView {
@@ -154,11 +152,9 @@ func securityHooks() security.Hooks {
 					ports = append(ports, p.String())
 				}
 				out = append(out, security.VMView{
-					Name:          v.Name,
-					State:         v.State,
+					Name: v.Name, State: v.State,
 					JailerEnabled: v.Jailer != nil && v.Jailer.Enabled,
-					SeccompMode:   v.SeccompMode,
-					ExposedPorts:  ports,
+					SeccompMode:   v.SeccompMode, ExposedPorts: ports,
 				})
 			}
 			return out
@@ -176,20 +172,5 @@ func securityHooks() security.Hooks {
 			}
 			return out
 		},
-		Networks: func() []security.NetworkView {
-			var out []security.NetworkView
-			for _, n := range network.List() {
-				out = append(out, security.NetworkView{
-					Name:             n.Name,
-					IsolateLocalhost: network.EffectiveIsolateLocalhost(n),
-					Outbound:         network.EffectiveOutbound(n),
-					InboundDefault:   network.EffectiveInboundDefault(n),
-				})
-			}
-			return out
-		},
 	}
 }
-
-// keep errs referenced for future wiring helpers
-var _ = errs.ExitOK

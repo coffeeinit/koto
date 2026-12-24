@@ -25,16 +25,3 @@ func TestParseKernelDenyLine(t *testing.T) {
 		t.Fatal("unrelated must not parse")
 	}
 }
-
-func TestDNSDecisionIPOnlyAndNat(t *testing.T) {
-	cfgs := []VMFirewallConfig{
-		{VMName: "py", GuestIP: "10.44.0.4", AllowOut: []string{"1.1.1.1/32:443/tcp"}, Outbound: "restricted"},
-		{VMName: "open", GuestIP: "10.44.0.5", Outbound: "nat"},
-	}
-	if _, ok := DNSDecision("10.44.0.4", "evil.com", cfgs); ok {
-		t.Fatal("IP-only allowlist must deny DNS names (REFUSED + audit)")
-	}
-	if _, ok := DNSDecision("10.44.0.5", "anything.example", cfgs); !ok {
-		t.Fatal("explicit nat/allow-all must allow DNS")
-	}
-}

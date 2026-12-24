@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/guestagent"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
@@ -23,10 +22,9 @@ import (
 
 // Packer builder microVM backend (wired into image.BuilderVMHook by
 // wire.go). The prepared builder rootfs (provider base + context at
-// /app) is packed as a throwaway ext4 image, booted as an agent-only
-// microVM on the default NAT network (egress for package installs,
+// /app) is packed as a throwaway ext4 image, booted as a microVM on the default NAT network (egress for package installs,
 // localhost isolation on, no published ports, seccomp advanced), and
-// each plan step runs through the guest agent. The VM is then powered
+// plan steps cannot run without guest agent (removed). The VM is then powered
 // off and its mutated root drive is extracted back over builderRootfs,
 // so the caller packs the result exactly like the chroot backend's
 // output. The builder VM and its temporary image are always removed.
@@ -69,8 +67,7 @@ func parseBuilderResources(getenv func(string) string) (cpus, memMiB int, timeou
 	return cpus, memMiB, timeout, nil
 }
 
-// builderVMRecord is the throwaway builder VM: agent-only (no workload
-// command, keep-alive serves exec), NAT egress for installs, host
+// builderVMRecord is the throwaway builder VM: no guest agent, NAT egress for installs, host
 // localhost isolated, nothing published.
 func builderVMRecord(name, imageRef, ip string, cpus, memMiB int) *vm.KotoVM {
 	isolate := true
@@ -192,7 +189,7 @@ func ExecutePackerPlanInBuilderVM(plan *packer.Plan, _ string, builderRootfs str
 		// plain error, never a silent isolation downgrade.
 		return err
 	}
-	log("builder VM " + name + " ready; running plan steps via guest agent")
+	log("builder VM " + name + " ready; plan steps (builder VM exec removed)")
 
 	if err := runBuilderSteps(name, plan, timeout); err != nil {
 		return err
@@ -288,28 +285,9 @@ func logTail(path string, lines int) string {
 	return strings.Join(ls, "\n")
 }
 
-// waitBuilderAgent polls the guest agent until it answers exec.
+// waitBuilderAgent: no guest agent; builder VM exec removed.
 func waitBuilderAgent(name string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for time.Now().Before(deadline) {
-		v, err := vm.Load(name)
-		if err != nil {
-			return err
-		}
-		if v.State == "exited" {
-			return errs.Fail(errs.ExitBuild, "builder VM %s exited during boot (see: koto logs %s)", name, name)
-		}
-		if v.State == "running" {
-			code, _, err := guestagent.ExecCapture(v, []string{"/bin/sh", "-c", "true"}, nil, "/")
-			if err == nil && code == 0 {
-				return nil
-			}
-			lastErr = err
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	return errs.Fail(errs.ExitBuild, "builder VM %s guest agent not ready within %s: %v (see: koto logs %s)", name, timeout, lastErr, name)
+	return errs.Fail(errs.ExitBuild, "builder VM exec removed: no guest agent (koto-init removed); use chroot builder")
 }
 
 // runBuilderSteps executes every plan command in the guest, bounded
@@ -333,34 +311,7 @@ func runBuilderSteps(name string, plan *packer.Plan, timeout time.Duration) erro
 }
 
 func runBuilderStepsInner(name string, plan *packer.Plan) error {
-	for _, st := range plan.Steps {
-		env := builderStepEnv(st)
-		for _, c := range st.Commands {
-			script, run, err := guestShellCommand(c)
-			if err != nil {
-				return errs.Fail(errs.ExitBuild, "packer step %q: %v", st.Name, err)
-			}
-			if !run {
-				continue
-			}
-			v, err := vm.Load(name)
-			if err != nil {
-				return err
-			}
-			code, err := guestagent.Exec(v, []string{"/bin/sh", "-c", script}, env, "/app")
-			if err != nil {
-				return errs.Fail(errs.ExitBuild, "packer step %q in builder VM: %v", st.Name, err)
-			}
-			if code != 0 {
-				what := c.Cmd
-				if c.Kind != "exec" {
-					what = c.Kind + " " + c.Src + c.Path + c.Dest
-				}
-				return errs.Fail(errs.ExitBuild, "packer step %q command %q in builder VM exited %d", st.Name, what, code)
-			}
-		}
-	}
-	return nil
+	return errs.Fail(errs.ExitBuild, "builder VM exec removed: no guest agent (koto-init removed); use chroot builder")
 }
 
 // builderStepEnv is the fixed builder env plus the step's declared
@@ -426,10 +377,6 @@ func shellQuote(s string) string {
 // stopBuilderVM syncs and powers the builder VM off from inside,
 // falling back to the normal stop/kill path.
 func stopBuilderVM(name string) {
-	if v, err := vm.Load(name); err == nil && v.State == "running" {
-		// Best effort: stream may end as the guest powers off.
-		_, _, _ = guestagent.ExecCapture(v, []string{"/bin/sh", "-c", "sync; reboot -f"}, nil, "/")
-	}
 	if err := WaitVMState(name, "exited", 15*time.Second); err == nil {
 		return
 	}

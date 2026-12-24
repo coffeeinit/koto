@@ -229,34 +229,27 @@ func TestCreateJailerFlagConflicts(t *testing.T) {
 
 func TestCreateYMLJailerChoiceAndCLIOverride(t *testing.T) {
 	setupJailerCreateTest(t, true)
-	writeYML := func(jailerLine string) string {
-		p := filepath.Join(t.TempDir(), "koto.yml")
-		content := "name: ymlvm\nfrom: alpine:3.20\n" + jailerLine + "\ncmd: [\"/bin/sh\"]\n"
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
+	p := filepath.Join(t.TempDir(), "firecracker.yml")
+	content := "build: {name: ymlvm, from: alpine:3.20}\n"
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	// jailer: false opts out of the default even with a usable binary.
-	if _, err := createVM(t, "-f", writeYML("jailer: false"), "--name", "yml-off", "alpine:3.20"); err != nil {
-		t.Fatalf("create jailer:false: %v", err)
+	bad := filepath.Join(t.TempDir(), "firecracker.yml")
+	_ = os.WriteFile(bad, []byte("jailer: false\n"), 0o600)
+	if _, err := createVM(t, "-f", bad, "--name", "yml-bad", "alpine:3.20"); err == nil {
+		t.Fatal("jailer shorthand accepted")
+	}
+	if _, err := createVM(t, "-f", p, "--no-jailer", "--name", "yml-off", "alpine:3.20"); err != nil {
+		t.Fatal(err)
 	}
 	if v, _ := Load("yml-off"); v.Jailer != nil && v.Jailer.Enabled {
-		t.Fatalf("jailer: false must opt out: %+v", v.Jailer)
+		t.Fatalf("--no-jailer must opt out: %+v", v.Jailer)
 	}
-	// CLI --jailer overrides jailer: false.
-	if _, err := createVM(t, "-f", writeYML("jailer: false"), "--jailer", "--name", "yml-cli-on", "alpine:3.20"); err != nil {
-		t.Fatalf("create jailer:false --jailer: %v", err)
+	if _, err := createVM(t, "-f", p, "--jailer", "--name", "yml-on", "alpine:3.20"); err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := Load("yml-cli-on"); v.Jailer == nil || !v.Jailer.Enabled {
-		t.Fatalf("CLI --jailer must override jailer: false: %+v", v.Jailer)
-	}
-	// CLI --no-jailer overrides jailer: true.
-	if _, err := createVM(t, "-f", writeYML("jailer: true"), "--no-jailer", "--name", "yml-cli-off", "alpine:3.20"); err != nil {
-		t.Fatalf("create jailer:true --no-jailer: %v", err)
-	}
-	if v, _ := Load("yml-cli-off"); v.Jailer != nil && v.Jailer.Enabled {
-		t.Fatalf("CLI --no-jailer must override jailer: true: %+v", v.Jailer)
+	if v, _ := Load("yml-on"); v.Jailer == nil || !v.Jailer.Enabled {
+		t.Fatalf("--jailer must enable: %+v", v.Jailer)
 	}
 }
 

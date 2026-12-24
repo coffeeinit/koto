@@ -32,7 +32,7 @@ func EffectiveMemoryMiB(v *KotoVM) int {
 }
 
 // reservedDriveIDs are drive_ids koto itself attaches at boot
-// (bootcfg.BuildConfigDrive): the rootfs, the config drive and the
+// (bootcfg.BuildDrives): the rootfs and the
 // writable overlay. A user drive with one of these ids would
 // collide with koto's own PUT /drives call.
 var reservedDriveIDs = map[string]bool{"rootfs": true, "config": true, "overlay": true}
@@ -51,7 +51,7 @@ func validDMB(n int) bool { return n == 0 || (n >= 2 && n <= 256 && n%2 == 0) }
 // path existence is the supervisor's preflight, not this function's,
 // so config apply/import can run it on any machine.
 //
-// Callers: supervisor bootFresh + Supervise preflight, ApplyYMLService
+// Callers: supervisor bootFresh + Supervise preflight, ApplyYMLRunProfile
 // (run -f / apply hydration), vm config apply/validate import, and
 // the vm config setters that mutate the record.
 func ValidateRecordForBoot(v *KotoVM) error {

@@ -50,7 +50,6 @@ func VersionCmd(rest []string) error {
 		"BuildTime":   BuildTime,
 		"Go":          fmt.Sprintf("%s (%s/%s)", runtime.Version(), runtime.GOOS, runtime.GOARCH),
 		"Target":      "Firecracker " + fc.TargetVersion,
-		"GuestInit":   KotoVersion + " (/koto-init)",
 		"Firecracker": fcVer,
 		"Kernel":      kernel,
 	}
@@ -61,7 +60,6 @@ func VersionCmd(rest []string) error {
 	}
 	util.Outf("koto %s (built %s, %s)", v["Koto"], v["BuildTime"], v["Go"])
 	util.Outf("target %s", v["Target"])
-	util.Outf("guest init %s", v["GuestInit"])
 	util.Outf("firecracker %s", v["Firecracker"])
 	util.Outf("kernel %s", v["Kernel"])
 	return nil

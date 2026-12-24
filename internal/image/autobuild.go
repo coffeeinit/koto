@@ -18,10 +18,10 @@ import (
 
 // Build source detection (local dir or cloned GitHub repo). Own packer
 // only — NO Railpack, NO BuildKit, no external builder binaries:
-//  1. firecracker-build.yml / firecracker.yaml — native deterministic recipe
+//  1. firecracker.yml / firecracker.yaml — native deterministic recipe
 //  2. packer providers     — JS/React, PHP/composer, Python
-//  3. Dockerfile only      — unsupported, error suggesting firecracker-build.yml/packer
-//  4. nothing              — clear error suggesting firecracker-build.yml
+//  3. Dockerfile only      — unsupported, error suggesting firecracker.yml/packer
+//  4. nothing              — clear error suggesting firecracker.yml
 //
 // --builder auto|koto|packer forces one path.
 
@@ -58,7 +58,7 @@ func normalizeBuilder(s string) (string, error) {
 	case "koto", "packer":
 		return strings.ToLower(s), nil
 	case "dockerfile", "railpack", "buildkit":
-		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or firecracker-build.yml; no Railpack/BuildKit", s)
+		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or firecracker.yml; no Railpack/BuildKit", s)
 	default:
 		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto|packer)", s)
 	}
@@ -83,7 +83,7 @@ func defaultBuildTag(tag, repoDefaultName, contextDir string) string {
 }
 
 func dockerfileUnsupported(detail string) error {
-	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a firecracker-build.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
+	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a firecracker.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
 }
 
 // saveRootfsBundle packs bundle/rootfs DIRECTLY to ext4/squashfs.
@@ -238,7 +238,7 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	} else {
 		plan = packer.Detect(contextDir)
 		if plan == nil {
-			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a firecracker-build.yml recipe", contextDir)
+			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a firecracker.yml recipe", contextDir)
 		}
 	}
 	if err := state.EnsureHome(); err != nil {
@@ -282,6 +282,12 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 		if err := executePlanInBuilder(plan, contextDir, builderRootfs, rep); err != nil {
 			return err
 		}
+		if strings.Contains(plan.Deploy.StartCommand, "busybox httpd") {
+			if err := pruneStaticRootfs(builderRootfs); err != nil {
+				return err
+			}
+			rep.stage("build", "pruned", "static runtime: dist + busybox only (node/npm/node_modules/source removed)")
+		}
 		if err := os.MkdirAll(bundle, 0o700); err != nil {
 			return err
 		}
@@ -324,4 +330,43 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	}
 	_ = packer.CacheStore(blobs, packer.CacheRecord{Key: key, Provider: plan.Provider, Image: tag})
 	return nil
+}
+
+// pruneStaticRootfs: tensemi/react runtime was 104MB = node:22-alpine
+// rootfs + /app source + node_modules + dist, served by node.
+// Static dist needs only busybox httpd + musl libs + dist (~5-10MB squashfs).
+func pruneStaticRootfs(root string) error {
+	if _, err := os.Stat(filepath.Join(root, "app", "dist", "index.html")); err != nil {
+		return errs.Fail(errs.ExitBuild, "static prune: app/dist/index.html missing: %v", err)
+	}
+	// /app keep dist only, drop source maps
+	entries, _ := os.ReadDir(filepath.Join(root, "app"))
+	for _, e := range entries {
+		if e.Name() != "dist" {
+			_ = os.RemoveAll(filepath.Join(root, "app", e.Name()))
+		}
+	}
+	_ = filepath.WalkDir(filepath.Join(root, "app", "dist"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".map") {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+	for _, p := range []string{
+		"usr/local/lib", "usr/local/include", "usr/local/share", "usr/lib/node_modules",
+		"root/.npm", "root/.cache", "root/.node-gyp", "tmp", "var/cache", "var/tmp",
+		"usr/share/doc", "usr/share/man", "opt",
+	} {
+		_ = os.RemoveAll(filepath.Join(root, p))
+	}
+	for _, p := range []string{"node", "npm", "npx", "yarn", "pnpm", "corepack", "bun"} {
+		_ = os.Remove(filepath.Join(root, "usr/local/bin", p))
+		_ = os.Remove(filepath.Join(root, "usr/bin", p))
+	}
+	_ = os.MkdirAll(filepath.Join(root, "tmp"), 0o1777)
+	// image-owned init: busybox httpd, no node
+	_ = os.MkdirAll(filepath.Join(root, "sbin"), 0o755)
+	_ = os.Remove(filepath.Join(root, "sbin", "init"))
+	return os.WriteFile(filepath.Join(root, "sbin", "init"),
+		[]byte("#!/bin/sh\nmount -t proc proc /proc 2>/dev/null; mount -t sysfs sysfs /sys 2>/dev/null; mount -t devtmpfs devtmpfs /dev 2>/dev/null\nexec busybox httpd -f -p 8080 -h /app/dist\n"), 0o755)
 }

@@ -57,17 +57,13 @@ var kvmAvailable = func() bool {
 func selectBuilderBackend() (builderBackend, string, error) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("KOTO_BUILDER_VM"))) {
 	case "", "auto":
-		if kvmAvailable() {
-			return builderMicroVM, "KVM available", nil
-		}
-		return builderChroot, "no KVM available (/dev/kvm not accessible)", nil
+		// Guest exec removed with koto-init: builder VM cannot run
+		// plan steps. Auto falls back to labelled chroot builder.
+		return builderChroot, "builder VM exec removed (no guest agent); chroot builder", nil
 	case "0", "false", "no", "off", "chroot":
 		return builderChroot, "KOTO_BUILDER_VM opt-out", nil
 	case "1", "true", "yes", "on", "microvm", "vm":
-		if !kvmAvailable() {
-			return "", "", errs.Fail(errs.ExitHost, "KOTO_BUILDER_VM=1 requires KVM but /dev/kvm is not accessible; enable VT-x/AMD-V and kvm group access, or unset it to allow the labelled chroot fallback")
-		}
-		return builderMicroVM, "KVM available (KOTO_BUILDER_VM=1)", nil
+		return "", "", errs.Fail(errs.ExitHost, "builder VM exec removed: no guest agent (koto-init removed); use chroot builder (KOTO_BUILDER_VM=0 or auto)")
 	default:
 		return "", "", errs.Fail(errs.ExitUsage, "invalid KOTO_BUILDER_VM=%q (want auto, 1 to require the builder microVM, or 0 to opt out to the chroot backend)", os.Getenv("KOTO_BUILDER_VM"))
 	}

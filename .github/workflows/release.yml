@@ -37,13 +37,11 @@ jobs:
 
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "${LDFLAGS}" -o "dist/koto-linux-${arch}" ./cmd/koto
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "dist/koto-init-linux-${arch}" ./guest
 
             mkdir -p "dist/pkg-${arch}"
             cp "dist/koto-linux-${arch}" "dist/pkg-${arch}/koto"
-            cp "dist/koto-init-linux-${arch}" "dist/pkg-${arch}/koto-init"
             cp README.md LICENSE install.sh docs/INSTALL.md docs/BETA-CHECKLIST.md docs/RELEASE-v1.0.0-beta.md "dist/pkg-${arch}/"
-            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto koto-init README.md LICENSE install.sh INSTALL.md BETA-CHECKLIST.md RELEASE-v1.0.0-beta.md
+            tar -C "dist/pkg-${arch}" -czf "dist/koto-${RELEASE_TAG}-linux-${arch}.tar.gz" koto README.md LICENSE install.sh INSTALL.md BETA-CHECKLIST.md RELEASE-v1.0.0-beta.md
             rm -rf "dist/pkg-${arch}"
           done
 
@@ -65,6 +63,5 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" \
             dist/koto-*.tar.gz \
             dist/koto-linux-* \
-            dist/koto-init-linux-* \
             dist/SHA256SUMS \
             --clobber

@@ -134,8 +134,8 @@ func TestBuildJSONProgressFailure(t *testing.T) {
 	if err == nil || out != "" {
 		t.Fatalf("human build failure: err=%v out=%q", err, out)
 	}
-	// A koto.yml that fails later (no images) also ends with a failed event.
-	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte("koto: 1\nname: empty\n"), 0o600); err != nil {
+	// A firecracker.yml that fails later (no images) also ends with a failed event.
+	if err := os.WriteFile(filepath.Join(ctx, "firecracker.yml"), []byte("machine-config: {vcpu_count: 1}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err = captureStdout(t, func() error { return Build([]string{"--json", ctx}) })
@@ -154,8 +154,8 @@ func TestBuildJSONProgressSuccess(t *testing.T) {
 	}
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := "koto: 1\nimages:\n  app:\n    from: scratch\n    labels:\n      tier: test\n"
-	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
+	yml := "build:\n  name: app\n  from: scratch\n  labels:\n    tier: test\n"
+	if err := os.WriteFile(filepath.Join(ctx, "firecracker.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := captureStdout(t, func() error { return Build([]string{"--json", "-t", "app:latest", ctx}) })

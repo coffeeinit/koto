@@ -22,12 +22,11 @@ func writeFakeBinary(t *testing.T, dir, name, content string) string {
 	return p
 }
 
-// Install copies koto + sibling koto-init into a temp prefix, creates
+// Install copies koto into a temp prefix, creates
 // state dirs, is idempotent, and never touches a real prefix.
 func TestInstallToTempPrefix(t *testing.T) {
 	srcDir := t.TempDir()
 	src := writeFakeBinary(t, srcDir, "koto", "fake-koto-v1")
-	writeFakeBinary(t, srcDir, "koto-init", "fake-init")
 	prefix := filepath.Join(t.TempDir(), "bin")
 	home := filepath.Join(t.TempDir(), "state")
 	doctorRan := false
@@ -41,7 +40,7 @@ func TestInstallToTempPrefix(t *testing.T) {
 	if !doctorRan {
 		t.Fatal("doctor checks were not run")
 	}
-	for name, want := range map[string]string{"koto": "fake-koto-v1", "koto-init": "fake-init"} {
+	for name, want := range map[string]string{"koto": "fake-koto-v1"} {
 		data, err := os.ReadFile(filepath.Join(prefix, name))
 		if err != nil || string(data) != want {
 			t.Fatalf("%s = %q err=%v", name, data, err)
@@ -91,8 +90,8 @@ func TestInstallRejectsBadPrefixAndMissingInit(t *testing.T) {
 		prefix: filepath.Join(t.TempDir(), "bin"), source: src,
 		initSource: filepath.Join(t.TempDir(), "nope"), initGiven: true, skipDoctor: true,
 	}
-	if err := doInstall(o); errs.CodeOf(err) != errs.ExitNotFound {
-		t.Fatalf("missing explicit koto-init: err=%v", err)
+	if err := doInstall(o); errs.CodeOf(err) != errs.ExitUsage {
+		t.Fatalf("explicit --init-from removed: err=%v", err)
 	}
 }
 
@@ -101,7 +100,6 @@ func TestInstallRejectsBadPrefixAndMissingInit(t *testing.T) {
 func TestUninstallPreservesStateUnlessPurge(t *testing.T) {
 	prefix := filepath.Join(t.TempDir(), "bin")
 	writeFakeBinary(t, prefix, "koto", "fake")
-	writeFakeBinary(t, prefix, "koto-init", "fake")
 	home := filepath.Join(t.TempDir(), "state")
 	if err := os.MkdirAll(filepath.Join(home, "vms", "web"), 0o700); err != nil {
 		t.Fatal(err)

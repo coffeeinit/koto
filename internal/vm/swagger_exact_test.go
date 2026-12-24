@@ -11,7 +11,7 @@ import (
 // PUTs each), same-id extras are replaced not duplicated.
 func TestApplyYMLNetworkInterfaces(t *testing.T) {
 	v := &KotoVM{Name: "app", ExtraInterfaces: []VMInterface{{ID: "eth1", HostDev: "old-tap", Network: "back", IP: "10.0.0.5", Prefix: 24}}}
-	s := image.YMLService{Firecracker: &image.YMLFirecracker{
+	s := image.YMLRunProfile{Firecracker: &image.YMLFirecracker{
 		NetworkInterface: &image.YMLFCNetIface{IfaceID: "eth0", HostDevName: "tap-app0", MTU: 9000},
 		NetworkInterfaces: []image.YMLFCNetIface{
 			{IfaceID: "eth0", HostDevName: "tap-app0", MTU: 9000},
@@ -19,7 +19,7 @@ func TestApplyYMLNetworkInterfaces(t *testing.T) {
 			{IfaceID: "eth2", HostDevName: "tap-app2"},
 		},
 	}}
-	if err := ApplyYMLService(v, s, YMLHydrateOpts{}); err != nil {
+	if err := ApplyYMLRunProfile(v, s, YMLHydrateOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	if v.TapName() != "tap-app0" || v.Eth0MTU != 9000 {

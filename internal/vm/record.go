@@ -177,7 +177,6 @@ type KotoVM struct {
 	VsockDisabled    bool                  `json:"VsockDisabled,omitempty"`
 	ExtraInterfaces  []VMInterface         `json:"ExtraInterfaces,omitempty"`
 	VsockDmbMiB      int                   `json:"VsockDmbMiB,omitempty"`
-	HealthCheck      string                `json:"HealthCheck,omitempty"`
 	Liveness         string                `json:"Liveness,omitempty"`
 	Readiness        string                `json:"Readiness,omitempty"`
 	StartupProbe     string                `json:"StartupProbe,omitempty"`
@@ -231,8 +230,6 @@ type KotoVM struct {
 	BakedFirewallAllowOut []string                  `json:"BakedFirewallAllowOut,omitempty"`
 	BakedFirewallAllowIn  []string                  `json:"BakedFirewallAllowIn,omitempty"`
 	FirewallOverride      *network.FirewallOverride `json:"FirewallOverride,omitempty"`
-	Profile               string                    `json:"Profile,omitempty"` // e.g. ai-agent
-	TTLSeconds            int                       `json:"TTLSeconds,omitempty"`
 	IsolateLocalhost      *bool                     `json:"IsolateLocalhost,omitempty"`
 	Restart               string                    `json:"Restart"`
 	AutoRemove            bool                      `json:"AutoRemove,omitempty"`
@@ -336,9 +333,6 @@ func VsockPathOf(v *KotoVM) string {
 	}
 	return filepath.Join(Dir(v.Name), "vsock.sock")
 }
-
-// ConfigDrive returns the path of the config drive image.
-func ConfigDrive(name string) string { return filepath.Join(Dir(name), "config.ext4") }
 
 // LogPath returns the default Firecracker logger file of a VM.
 func LogPath(name string) string { return filepath.Join(Dir(name), "firecracker.log") }

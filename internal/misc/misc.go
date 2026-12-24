@@ -1,166 +1,72 @@
 // Package misc holds the small top-level commands: init, completion,
-// and the commands that are specified but not built yet.
+// install/uninstall/upgrade, snapshot-editor.
 package misc
 
 import (
 	"fmt"
 	"github.com/coffeeinit/koto/internal/cli"
+	"github.com/coffeeinit/koto/internal/image"
 	"os"
 
 	"github.com/coffeeinit/koto/internal/errs"
-	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-// InitCmd implements koto init [--simple|--full|--compose]. It writes
-// the starter pair: firecracker-build.yml (image build only) +
-// firecracker.yml (run VM only). --compose writes only the run file.
+// InitCmd writes one official firecracker.yml: build + networking.firewall
+// extras, all other top keys official FullVmConfiguration.
 func InitCmd(rest []string) error {
 	mode := "default"
 	for _, arg := range rest {
 		switch arg {
 		case "-h", "--help":
 			return errs.Fail(errs.ExitUsage, cli.UsageInit)
-		case "--simple":
+		case "--simple", "--compose":
 			mode = "simple"
 		case "--full":
 			mode = "full"
-		case "--compose":
-			mode = "compose"
 		default:
 			return errs.Fail(errs.ExitUsage, cli.UsageInit)
 		}
 	}
-	for _, path := range []string{image.CanonicalBuildConfigName, image.CanonicalConfigName} {
-		if util.FileExists(path) {
-			return errs.Fail(errs.ExitFailed, "%s already exists", path)
-		}
+	if util.FileExists(image.CanonicalConfigName) {
+		return errs.Fail(errs.ExitFailed, "%s already exists", image.CanonicalConfigName)
 	}
-	if util.FileExists("koto.yml") {
-		return errs.Fail(errs.ExitFailed, "koto.yml already exists (legacy name; split it into firecracker-build.yml + firecracker.yml)")
+	extra := ""
+	if mode == "full" {
+		extra = "balloon: {amount_mib: 64, stats_polling_interval_s: 1}\nlogger: {level: Warning}\nmetrics: {emit_id: true}\n"
 	}
-	var buildData, runData []byte
-	switch mode {
-	case "compose":
-		runData = []byte("services:\n  app:\n    image: alpine:latest\n    command: [\"/bin/sh\"]\n")
-	case "full":
-		buildData = []byte(`# Image build only: koto build -f firecracker-build.yml .
-# networking.firewall here is the baseline baked into the image.
-koto: 1
-name: my-sandbox
-images:
-  app:
-    from: alpine:3.20
-    format: squashfs
-    packages: [ca-certificates, curl, tini]
-    symlinks:
-      /init: /sbin/tini
-    cmd: ["/bin/sh"]
-    networking:
-      firewall:
-        mode: allowlist
-        allow_out:
-          - "1.1.1.1/32:443"
-        allow_in: []
-`)
-		runData = []byte(`# Run VM only: koto apply -f firecracker.yml (build the image first).
-# networking.firewall here is the host-operator mutable allowlist.
-koto: 1
-name: my-sandbox
-
-defaults:
-  cpus: 1
-  memory: 256MiB
-  cpu_template: None  # templates are host-CPU dependent
-  # Jailer defaults on for new VMs when usable; true requires it, false opts out.
-  jailer: true
-  seccomp: advanced
-  isolate_localhost: true
-  networking:
-    firewall:
-      mode: allowlist
-      allow_out:
-        - "1.1.1.1/32:443"
-      allow_in: []
-  tmpfs:
-    - /tmp:size=64M,mode=1777
-
-networks:
-  sandbox-net:
-    driver: nat
-    subnet: 172.20.0.0/24
-    gateway: 172.20.0.1
-    isolate_localhost: true
-    networking:
-      firewall:
-        mode: allowlist
-        allow_out:
-          - "1.1.1.1/32:443"
-        allow_in: []
-
-volumes:
-  workspace:
-    size: 1G
-    format: ext4
-
-services:
-  app:
-    image: app:latest
-    networks: [sandbox-net]
-    volumes:
-      - workspace:/workspace
-`)
-	default: // simple/default pair
-		buildData = []byte(`# Image build only: koto build -f firecracker-build.yml -t my-sandbox:latest .
-# networking.firewall here is the baseline baked into the image:
-# deny = no inbound/outbound at all (not even DNS/apt/pip).
-# To allow exactly what the VM may reach instead:
-#   networking:
-#     firewall:
-#       mode: allowlist
-#       allow_out: ["pypi.org:443"]
-#       allow_in: []
-name: my-sandbox
-tag: latest
-from: alpine:3.20
-format: squashfs
-packages: [ca-certificates, curl, tini]
-symlinks:
-  /init: /sbin/tini
-workdir: /workspace
-cmd: ["/bin/sh"]
+	data := []byte(`# One file: koto build -f firecracker.yml . && koto run -f firecracker.yml
+build:
+  name: my-sandbox
+  tag: latest
+  from: alpine:3.20
+  format: squashfs
+  packages: [ca-certificates, curl, tini]
+  symlinks:
+    /init: /sbin/tini
+machine-config:
+  vcpu_count: 1
+  mem_size_mib: 256
+  smt: false
+boot-source:
+  kernel_image_path: /var/koto/vmlinux
+  boot_args: "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/sbin/init"
+drives:
+  - drive_id: rootfs
+    path_on_host: my-sandbox.squashfs
+    is_root_device: true
+    is_read_only: true
+network-interfaces:
+  - iface_id: eth0
+    host_dev_name: tap-my-sandbox
+    guest_mac: "06:00:AC:10:00:02"
 networking:
   firewall:
     mode: deny
-`)
-		runData = []byte(`# Run VM only: koto run -f firecracker.yml
-# (build first: koto build -f firecracker-build.yml -t my-sandbox:latest .)
-# networking.firewall here is the host-operator mutable allowlist;
-# the baked baseline from the build file still applies.
-name: my-sandbox
-image: my-sandbox:latest
-cpus: 1
-memory: 256MiB
-cpu_template: None
-tmpfs:
-  - /tmp:size=64M,mode=1777
-# Jailer is on by default for new VMs when a usable binary is present;
-# true requires it (fail if unavailable), false opts out.
-jailer: true
-seccomp: advanced
-isolate_localhost: true
-networking:
-  firewall:
-    mode: deny
-`)
-	}
-	if buildData != nil {
-		if err := os.WriteFile(image.CanonicalBuildConfigName, buildData, 0o600); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		util.Outf("%s", image.CanonicalBuildConfigName)
-	}
-	if err := os.WriteFile(image.CanonicalConfigName, runData, 0o600); err != nil {
+    allow_out: []
+    allow_in: []
+` + extra)
+	if err := os.WriteFile(image.CanonicalConfigName, data, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	util.Outf("%s", image.CanonicalConfigName)
@@ -178,7 +84,7 @@ func CompletionCmd(rest []string) error {
 	const cmds = "install uninstall upgrade preset profile metrics debug run create ps start stop restart pause unpause kill wait rm rename logs attach console exec cp stats top inspect update build convert images image tag rmi kernel os volume network port snapshot checkpoint jailer security cpu-template apply diff delete get compose up down system init doctor info version events completion"
 	switch shell {
 	case "bash":
-		fmt.Printf(`# koto v1.0.0-beta bash completion
+		fmt.Printf(`# koto bash completion
 _koto_completions() {
   local cur prev
   cur="${COMP_WORDS[COMP_CWORD]}"
@@ -205,7 +111,7 @@ complete -F _koto_completions koto
 `, cmds)
 	case "zsh":
 		fmt.Printf(`#compdef koto
-# koto v1.0.0-beta zsh completion
+# koto zsh completion
 _koto() {
   local -a subcmds
   subcmds=(%s)
@@ -218,7 +124,7 @@ _koto() {
 compdef _koto koto
 `, cmds)
 	case "fish":
-		fmt.Printf("# koto v1.0.0-beta fish completion\ncomplete -c koto -f\n")
+		fmt.Printf("# koto fish completion\ncomplete -c koto -f\n")
 		for _, c := range []string{"run", "create", "ps", "start", "stop", "restart", "kill", "rm", "exec", "cp", "logs", "inspect", "build", "convert", "images", "image", "volume", "network", "snapshot", "jailer", "security", "cpu-template", "kernel", "apply", "diff", "delete", "get", "compose", "init", "doctor", "version", "system"} {
 			fmt.Printf("complete -c koto -n '__fish_use_subcommand' -a '%s'\n", c)
 		}

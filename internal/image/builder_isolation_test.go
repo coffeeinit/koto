@@ -1,7 +1,6 @@
 package image
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,16 +24,16 @@ func TestSelectBuilderBackend(t *testing.T) {
 		reason  string
 		wantErr string
 	}{
-		{"", true, builderMicroVM, "KVM available", ""},
-		{"auto", true, builderMicroVM, "KVM available", ""},
-		{"", false, builderChroot, "no KVM available", ""},
-		{"auto", false, builderChroot, "no KVM available", ""},
+		{"", true, builderChroot, "builder VM exec removed", ""},
+		{"auto", true, builderChroot, "builder VM exec removed", ""},
+		{"", false, builderChroot, "builder VM exec removed", ""},
+		{"auto", false, builderChroot, "builder VM exec removed", ""},
 		{"0", true, builderChroot, "opt-out", ""},
 		{"false", true, builderChroot, "opt-out", ""},
 		{"chroot", false, builderChroot, "opt-out", ""},
-		{"1", true, builderMicroVM, "KOTO_BUILDER_VM=1", ""},
-		{"microvm", true, builderMicroVM, "KOTO_BUILDER_VM=1", ""},
-		{"1", false, "", "", "requires KVM"},
+		{"1", true, "", "", "builder VM exec removed"},
+		{"microvm", true, "", "", "builder VM exec removed"},
+		{"1", false, "", "", "builder VM exec removed"},
 		{"bogus", true, "", "", "invalid KOTO_BUILDER_VM"},
 	}
 	for _, tc := range cases {
@@ -90,15 +89,15 @@ func TestExecutePlanInBuilderDispatch(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("builder dispatch requires root in this test (both backends do)")
 	}
-	// KVM host: microVM backend, never chroot.
+	// KVM host auto: builder VM exec removed, chroot fallback.
 	t.Setenv("KOTO_BUILDER_VM", "")
 	stubKVM(t, true)
 	vmCalls, chrootCalls, rootfs, ctx := dispatchFixture(t)
 	if err := executePlanInBuilder(jsPlan(), ctx, rootfs, humanReporter("build")); err != nil {
 		t.Fatal(err)
 	}
-	if *vmCalls != 1 || *chrootCalls != 0 {
-		t.Fatalf("KVM host: vm=%d chroot=%d, want 1/0", *vmCalls, *chrootCalls)
+	if *vmCalls != 0 || *chrootCalls != 1 {
+		t.Fatalf("KVM host auto: vm=%d chroot=%d, want 0/1", *vmCalls, *chrootCalls)
 	}
 
 	// No KVM: labelled chroot fallback.
@@ -123,31 +122,18 @@ func TestExecutePlanInBuilderDispatch(t *testing.T) {
 	}
 }
 
-func TestExecutePlanInBuilderVMFailureNoSilentChroot(t *testing.T) {
+func TestExecutePlanInBuilderVMExplicitRemoved(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("builder dispatch requires root in this test (both backends do)")
 	}
-	t.Setenv("KOTO_BUILDER_VM", "")
+	t.Setenv("KOTO_BUILDER_VM", "1")
 	stubKVM(t, true)
 	_, chrootCalls, rootfs, ctx := dispatchFixture(t)
-	BuilderVMHook = func(plan *packer.Plan, contextDir, builderRootfs string, log func(string)) error {
-		return errors.New("firecracker exploded")
-	}
 	err := executePlanInBuilder(jsPlan(), ctx, rootfs, humanReporter("build"))
-	if err == nil || !strings.Contains(err.Error(), "no chroot fallback taken") || !strings.Contains(err.Error(), "KOTO_BUILDER_VM=0") {
+	if err == nil || !strings.Contains(err.Error(), "builder VM exec removed") {
 		t.Fatalf("err = %v", err)
 	}
 	if *chrootCalls != 0 {
-		t.Fatal("chroot ran after builder VM failure: silent isolation downgrade")
-	}
-
-	// Hook not wired on a KVM host: fail closed, still no chroot.
-	BuilderVMHook = nil
-	err = executePlanInBuilder(jsPlan(), ctx, rootfs, humanReporter("build"))
-	if err == nil || !strings.Contains(err.Error(), "refusing to fall back to chroot") {
-		t.Fatalf("unwired hook err = %v", err)
-	}
-	if *chrootCalls != 0 {
-		t.Fatal("chroot ran with unwired builder VM hook")
+		t.Fatal("chroot ran after explicit builder VM request")
 	}
 }

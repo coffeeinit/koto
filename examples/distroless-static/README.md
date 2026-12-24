@@ -9,6 +9,6 @@ ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
 CGO_ENABLED=0 go build -o koto ./cmd/koto
 cd "$ROOT/examples/distroless-static"
 CGO_ENABLED=0 go build -o app ./app-src
-"$ROOT/koto" build -f firecracker-build.yml -t distroless-static:latest .
+"$ROOT/koto" build -f firecracker.yml -t distroless-static:latest .
 "$ROOT/koto" run -f firecracker.yml
 ```

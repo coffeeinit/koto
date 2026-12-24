@@ -18,13 +18,6 @@ import (
 	"github.com/coffeeinit/koto/internal/yamlx"
 )
 
-// YMLVolume is one entry under volumes: in firecracker.yml.
-type YMLVolume struct {
-	Name, Mount, Size, Seed, Format string
-	Label, MkfsOpts                 string
-	ReadOnly                        bool
-}
-
 // YMLNetwork describes a network under networks: in firecracker.yml (koto: 1).
 type YMLNetwork struct {
 	Name                 string
@@ -99,8 +92,6 @@ type YMLImage struct {
 	Steps          []string
 	Labels         map[string]string
 	Env            map[string]string
-	Cmd            []string
-	Entrypoint     []string
 	User           string
 	Workdir        string
 	StopSignal     string
@@ -152,24 +143,14 @@ type YMLPassthrough struct {
 	MSIVectors, BarSizeMiB                       int
 }
 
-// YMLService describes a service/VM under services: or top-level runtime defaults in firecracker.yml.
-type YMLService struct {
+// YMLRunProfile describes a service/VM under services: or top-level runtime defaults in firecracker.yml.
+type YMLRunProfile struct {
 	Name                 string
 	Image                string
 	Kernel               string
 	BuildContext         string
-	Command              []string
-	Entrypoint           []string
-	User                 string
-	WorkingDir           string
-	StopSignal           string
 	StopTimeout          int
 	Hostname             string
-	Env                  map[string]string
-	EnvFile              []string
-	Ports                []string
-	Volumes              []string
-	Tmpfs                []string
 	Networks             []string
 	DNS                  []string
 	IP                   string
@@ -404,15 +385,13 @@ type KotoYML struct {
 	BuildContext       string
 	FilterRemove       []string
 	FilterKeep         []string
-	Volumes            []YMLVolume
-	VolumeMounts       []string // simple top-level mounts ("workspace:/workspace")
 	Networks           []YMLNetwork
 	Kernels            []YMLKernel
 	Images             []YMLImage
-	Services           []YMLService
+	Profiles           []YMLRunProfile
 	CustomCPUTemplates map[string]fc.CpuConfig
 	Defaults           map[string]any
-	DefaultRun         YMLService
+	DefaultRun         YMLRunProfile
 	HasSimpleRunConfig bool
 	Env                map[string]string
 	User               string
@@ -426,10 +405,8 @@ type KotoYML struct {
 	Memory             string
 	CPUTemplate        string
 	CPUConfig          string
-	Tmpfs              []string
 	Restart            string
 	NetworkName        string
-	Ports              []string
 	UsesDockerfile     bool
 	Unused             []string
 	// Warnings are non-fatal schema deprecations found while loading
@@ -437,7 +414,87 @@ type KotoYML struct {
 	Warnings []string
 }
 
-// LoadKotoYML reads, parses, and validates a firecracker.yml file (Simple Docker-like YAML or Full koto: 1).
+var buildKeys = []string{"name", "tag", "from", "context", "format", "rootfs_format", "size",
+	"squashfs_comp", "packages", "copy", "symlinks", "run", "steps", "raw",
+	"labels", "args", "build_args", "strip", "keep"}
+
+var officialTopKeys = append([]string{"build", "networking"},
+	"balloon", "drives", "boot-source", "cpu-config", "enclave", "logger",
+	"machine-config", "metrics", "memory-hotplug", "mmds-config",
+	"network-interfaces", "pmem", "vsock", "entropy", "device-passthrough")
+
+func validateOfficialTop(m map[string]any) []string {
+	issues := checkKeys("top-level", m, officialTopKeys...)
+	buildMap := yamlx.Map(m["build"])
+	if b := buildMap; len(b) > 0 {
+		issues = append(issues, checkKeys("build", b,
+			"name", "tag", "from", "context", "format", "rootfs_format", "size",
+			"squashfs_comp", "packages", "copy", "symlinks", "run", "steps", "raw",
+			"labels", "args", "build_args", "strip", "keep", "networking")...)
+		issues = append(issues, checkNetworking("build.networking", yamlx.Map(b["networking"]))...)
+		for i, item := range yamlx.List(b["copy"]) {
+			if cm := yamlx.Map(item); len(cm) > 0 {
+				issues = append(issues, checkKeys(fmt.Sprintf("build.copy[%d]", i), cm,
+					"src", "from", "dst", "to", "mode", "chmod", "chown")...)
+			}
+		}
+	}
+	issues = append(issues, checkNetworking("networking", yamlx.Map(m["networking"]))...)
+	return issues
+}
+
+// normalizeOfficialYML folds official top keys into the internal
+// firecracker block and build recipe into one image. User config
+// stays official-only; internal structs remain run/build plumbing.
+func normalizeOfficialYML(m map[string]any) map[string]any {
+	out := map[string]any{}
+	fcBlock := map[string]any{}
+	for _, k := range officialTopKeys[2:] {
+		if v, ok := m[k]; ok {
+			fcBlock[k] = v
+		}
+	}
+	if len(fcBlock) > 0 {
+		out["firecracker"] = fcBlock
+	}
+	if nw, ok := m["networking"]; ok {
+		out["networking"] = nw
+	}
+	buildMap := yamlx.Map(m["build"])
+	if b := buildMap; len(b) > 0 {
+		name := yamlx.Str(b["name"])
+		if name == "" {
+			name = "app"
+		}
+		out["name"] = name
+		if tag := yamlx.Str(b["tag"]); tag != "" {
+			out["tag"] = tag
+		}
+		img := map[string]any{}
+		for k, v := range b {
+			if k != "name" && k != "tag" {
+				img[k] = v
+			}
+		}
+		if _, ok := img["networking"]; !ok {
+			if nw, ok := m["networking"]; ok {
+				img["networking"] = nw
+			}
+		}
+		imgName := name
+		if tag := yamlx.Str(b["tag"]); tag != "" && !strings.Contains(name, ":") {
+			imgName = name + ":" + tag
+		}
+		out["images"] = map[string]any{imgName: img}
+		out["image"] = name
+		if tag := yamlx.Str(b["tag"]); tag != "" && !strings.Contains(name, ":") {
+			out["image"] = name + ":" + tag
+		}
+	}
+	return out
+}
+
+// LoadKotoYML reads one firecracker.yml: build + official FullVmConfiguration + networking.firewall only.
 func LoadKotoYML(path string) (*KotoYML, error) {
 	WarnLegacyConfigName(path)
 	data, err := os.ReadFile(path)
@@ -448,6 +505,11 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	if err != nil {
 		return nil, err
 	}
+	if issues := validateOfficialTop(m); len(issues) > 0 {
+		sort.Strings(issues)
+		return nil, errs.Fail(errs.ExitUsage, "invalid %s: %s", path, strings.Join(issues, "; "))
+	}
+	m = normalizeOfficialYML(m)
 	y := &KotoYML{
 		Koto:               yamlx.Int(m["koto"]),
 		Version:            yamlx.Int(m["version"]),
@@ -509,60 +571,8 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			y.NetworkName = s
 		}
 	}
-	y.Ports = yamlx.StrList(netCfg["ports"])
-	if len(y.Ports) == 0 {
-		y.Ports = yamlx.StrList(m["ports"])
-	}
-	y.Tmpfs = yamlx.StrList(m["tmpfs"])
 
-	// Volumes: either string mounts / legacy list OR koto: 1 named volume map
-	switch vols := m["volumes"].(type) {
-	case []any:
-		for _, item := range vols {
-			if s, ok := item.(string); ok {
-				y.VolumeMounts = append(y.VolumeMounts, s)
-				continue
-			}
-			vm := yamlx.Map(item)
-			y.Volumes = append(y.Volumes, YMLVolume{
-				Name: yamlx.Str(vm["name"]), Mount: yamlx.Str(vm["mount"]),
-				Size: yamlx.Str(vm["size"]), Seed: yamlx.Str(vm["seed"]),
-				Format: yamlx.Str(vm["format"]), Label: yamlx.Str(vm["label"]),
-				MkfsOpts: yamlx.Str(vm["mkfs_opts"]), ReadOnly: yamlx.Bool(vm["read_only"]),
-			})
-			if yv := yamlx.Str(vm["name"]); yv != "" && yamlx.Str(vm["mount"]) != "" {
-				mountSpec := yv + ":" + yamlx.Str(vm["mount"])
-				if yamlx.Bool(vm["read_only"]) {
-					mountSpec += ":ro"
-				}
-				y.VolumeMounts = append(y.VolumeMounts, mountSpec)
-			}
-		}
-	case map[string]any:
-		for name, raw := range vols {
-			vm := yamlx.Map(raw)
-			y.Volumes = append(y.Volumes, YMLVolume{
-				Name:     name,
-				Mount:    yamlx.Str(vm["mount"]),
-				Size:     yamlx.Str(vm["size"]),
-				Format:   yamlx.Str(vm["format"]),
-				Label:    yamlx.Str(vm["label"]),
-				MkfsOpts: yamlx.Str(vm["mkfs_opts"]),
-				Seed:     yamlx.Str(vm["seed"]),
-				ReadOnly: yamlx.Bool(vm["read_only"]),
-			})
-			if mount := yamlx.Str(vm["mount"]); mount != "" {
-				mountSpec := name + ":" + mount
-				if yamlx.Bool(vm["read_only"]) {
-					mountSpec += ":ro"
-				}
-				y.VolumeMounts = append(y.VolumeMounts, mountSpec)
-			}
-		}
-		sort.Slice(y.Volumes, func(i, j int) bool { return y.Volumes[i].Name < y.Volumes[j].Name })
-	}
-
-	// koto: 1 networks map
+	// networks map (internal; user file is official keys only)
 	for name, raw := range yamlx.Map(m["networks"]) {
 		nm := yamlx.Map(raw)
 		netRec := YMLNetwork{
@@ -640,9 +650,6 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 
 	// Build DefaultRun from `defaults:` + top-level VM/runtime/security keys
 	y.DefaultRun = parseServiceMap("default", m, y.Defaults)
-	if len(y.VolumeMounts) > 0 && len(y.DefaultRun.Volumes) == 0 {
-		y.DefaultRun.Volumes = y.VolumeMounts
-	}
 	if y.DefaultRun.CPUs == 0 && y.CPUs > 0 {
 		y.DefaultRun.CPUs = y.CPUs
 	}
@@ -658,18 +665,11 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	if y.DefaultRun.NetworkNameOrFirst() == "" && y.NetworkName != "" {
 		y.DefaultRun.Networks = []string{y.NetworkName}
 	}
-	if len(y.DefaultRun.Tmpfs) == 0 && len(y.Tmpfs) > 0 {
-		y.DefaultRun.Tmpfs = y.Tmpfs
-	}
-	if len(y.DefaultRun.Ports) == 0 && len(y.Ports) > 0 {
-		y.DefaultRun.Ports = y.Ports
-	}
 	if y.DefaultRun.Restart == "" && y.Restart != "" {
 		y.DefaultRun.Restart = y.Restart
 	}
 	if y.DefaultRun.CPUs > 0 || y.DefaultRun.Memory != "" || y.DefaultRun.CPUTemplate != "" ||
-		y.DefaultRun.CPUConfig != "" || len(y.DefaultRun.Tmpfs) > 0 || len(y.DefaultRun.Ports) > 0 ||
-		len(y.DefaultRun.Volumes) > 0 || len(y.DefaultRun.Networks) > 0 || y.DefaultRun.Jailer != nil ||
+		y.DefaultRun.CPUConfig != "" || len(y.DefaultRun.Networks) > 0 || y.DefaultRun.Jailer != nil ||
 		y.DefaultRun.Seccomp != "" || y.DefaultRun.Egress != "" || y.DefaultRun.IsolateLocalhost != nil ||
 		y.DefaultRun.Firecracker != nil || y.DefaultRun.BootArgs != "" || y.DefaultRun.Initrd != "" ||
 		len(y.DefaultRun.Drives) > 0 || len(y.DefaultRun.Pmem) > 0 || len(y.DefaultRun.Passthrough) > 0 {
@@ -680,9 +680,9 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	for name, raw := range yamlx.Map(m["services"]) {
 		sm := yamlx.Map(raw)
 		s := parseServiceMap(name, sm, y.Defaults)
-		y.Services = append(y.Services, s)
+		y.Profiles = append(y.Profiles, s)
 	}
-	sort.Slice(y.Services, func(i, j int) bool { return y.Services[i].Name < y.Services[j].Name })
+	sort.Slice(y.Profiles, func(i, j int) bool { return y.Profiles[i].Name < y.Profiles[j].Name })
 
 	for _, section := range []string{"jobs", "databases", "configs", "secrets"} {
 		if _, ok := m[section]; ok {
@@ -691,11 +691,11 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	}
 	// Strict schema: an unknown key is a typo that would otherwise be
 	// silently ignored, so it is an error naming the key and section.
-	// x-* extension keys are allowed anywhere. Legacy networking keys
+	// x-* extension keys are rejected anywhere. Legacy networking keys
 	// are allowlisted here so they surface as the migration error from
 	// ValidateKotoYML, not as "unknown key".
 	deprecatedNetworking := y.DefaultRun.NetworkingDeprecated
-	for _, svc := range y.Services {
+	for _, svc := range y.Profiles {
 		deprecatedNetworking = deprecatedNetworking || svc.NetworkingDeprecated
 	}
 	for _, img := range y.Images {
@@ -711,7 +711,7 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	}
 	// Non-fatal but loud: SharedMemfd hands guest memory to another
 	// process; passthrough hands a host PCI device to the guest.
-	for _, svc := range append([]YMLService{y.DefaultRun}, y.Services...) {
+	for _, svc := range append([]YMLRunProfile{y.DefaultRun}, y.Profiles...) {
 		if svc.Firecracker != nil && svc.Firecracker.Machine != nil &&
 			svc.Firecracker.Machine.MemBackendType == "SharedMemfd" {
 			w := "firecracker.machine_config.mem_backend SharedMemfd: guest memory is shared with the process listening on backend_path; failing to connect fails boot"
@@ -737,11 +737,11 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 // firecracker.yml (networking.firewall): mode plus allow_out/allow_in. This
 // is the baked baseline; a host-operator mutable live override, when
 // present, layers over it at runtime and is not part of this schema.
-func (s YMLService) Firewall() (mode string, allowOut, allowIn []string) {
+func (s YMLRunProfile) Firewall() (mode string, allowOut, allowIn []string) {
 	return s.NetworkingMode, s.EgressAllow, s.InboundAllow
 }
 
-func (s YMLService) NetworkNameOrFirst() string {
+func (s YMLRunProfile) NetworkNameOrFirst() string {
 	if len(s.Networks) > 0 {
 		return s.Networks[0]
 	}
@@ -764,8 +764,6 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 		Steps:          append(yamlx.StrList(im["steps"]), yamlx.StrList(im["raw"])...), // raw: = raw build steps
 		Labels:         strMap(yamlx.Map(im["labels"])),
 		Env:            strMap(yamlx.Map(im["env"])),
-		Cmd:            parseCmdOrString(im["cmd"]),
-		Entrypoint:     parseCmdOrString(im["entrypoint"]),
 		User:           yamlx.Str(im["user"]),
 		Workdir:        yamlx.Str(im["workdir"]),
 		StopSignal:     firstNonEmpty(yamlx.Str(im["stop_signal"]), yamlx.Str(im["stopsignal"])),
@@ -820,22 +818,13 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 	return img
 }
 
-func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
-	s := YMLService{
+func parseServiceMap(name string, sm, defaults map[string]any) YMLRunProfile {
+	s := YMLRunProfile{
 		Name:        name,
 		Image:       yamlx.Str(sm["image"]),
 		Kernel:      firstNonEmpty(yamlx.Str(sm["kernel"]), yamlx.Str(defaults["kernel"])),
-		Command:     firstNonEmptySlice(parseCmdOrString(sm["command"]), parseCmdOrString(sm["cmd"]), parseCmdOrString(defaults["command"]), parseCmdOrString(defaults["cmd"])),
-		Entrypoint:  firstNonEmptySlice(parseCmdOrString(sm["entrypoint"]), parseCmdOrString(defaults["entrypoint"])),
-		User:        firstNonEmpty(yamlx.Str(sm["user"]), yamlx.Str(defaults["user"])),
-		WorkingDir:  firstNonEmpty(yamlx.Str(sm["working_dir"]), yamlx.Str(sm["workdir"]), yamlx.Str(defaults["working_dir"]), yamlx.Str(defaults["workdir"])),
-		StopSignal:  firstNonEmpty(yamlx.Str(sm["stop_signal"]), yamlx.Str(defaults["stop_signal"])),
 		StopTimeout: firstPositive(yamlx.Int(sm["stop_timeout"]), yamlx.Int(defaults["stop_timeout"])),
 		Hostname:    firstNonEmpty(yamlx.Str(sm["hostname"]), yamlx.Str(defaults["hostname"])),
-		Env:         mergeStrMaps(strMap(yamlx.Map(defaults["env"])), strMap(yamlx.Map(sm["env"]))),
-		EnvFile:     firstNonEmptySlice(yamlx.StrList(sm["env_file"]), yamlx.StrList(defaults["env_file"])),
-		Ports:       yamlx.StrList(sm["ports"]),
-		Tmpfs:       firstNonEmptySlice(yamlx.StrList(sm["tmpfs"]), yamlx.StrList(defaults["tmpfs"])),
 		Networks:    firstNonEmptySlice(yamlx.StrList(sm["networks"]), yamlx.StrList(defaults["networks"])),
 		DNS:         firstNonEmptySlice(yamlx.StrList(sm["dns"]), yamlx.StrList(defaults["dns"])),
 		IP:          yamlx.Str(sm["ip"]),
@@ -847,20 +836,10 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 		Labels:      mergeStrMaps(strMap(yamlx.Map(defaults["labels"])), strMap(yamlx.Map(sm["labels"]))),
 		Annotations: mergeStrMaps(strMap(yamlx.Map(defaults["annotations"])), strMap(yamlx.Map(sm["annotations"]))),
 	}
-	if vols, ok := sm["volumes"].([]any); ok {
-		for _, item := range vols {
-			if str, ok := item.(string); ok {
-				s.Volumes = append(s.Volumes, str)
-			}
-		}
-	}
 	if len(s.Networks) == 0 {
 		if netSingle := firstNonEmpty(yamlx.Str(sm["network"]), yamlx.Str(defaults["network"])); netSingle != "" {
 			s.Networks = []string{netSingle}
 		}
-	}
-	if len(s.Env) == 0 {
-		s.Env = mergeStrMaps(strMap(yamlx.Map(defaults["environment"])), strMap(yamlx.Map(sm["environment"])))
 	}
 	switch b := sm["build"].(type) {
 	case string:
@@ -2135,38 +2114,37 @@ func parseJailer(sm, secMap, defaults map[string]any) *YMLJailer {
 }
 
 // ResolveRunProfile selects service/VM defaults matching imageOrService (or top-level Simple defaults).
-func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
+func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLRunProfile, bool) {
 	if y == nil {
-		return YMLService{}, false
+		return YMLRunProfile{}, false
 	}
 	// Exact service name wins over image match: services sharing one
 	// image (api + migrate on app) must not inherit each other's
 	// drives/pmem/ip/firecracker block.
-	for _, s := range y.Services {
+	for _, s := range y.Profiles {
 		if s.Name == imageOrService {
 			return s, true
 		}
 	}
-	for _, s := range y.Services {
+	for _, s := range y.Profiles {
 		if s.Image == imageOrService {
 			return s, true
 		}
 	}
-	if len(y.Services) == 1 && imageOrService == "" {
-		return y.Services[0], true
+	if len(y.Profiles) == 1 && imageOrService == "" {
+		return y.Profiles[0], true
 	}
 	if y.HasSimpleRunConfig || len(y.Defaults) > 0 {
 		return y.DefaultRun, true
 	}
-	return YMLService{}, false
+	return YMLRunProfile{}, false
 }
 
 // ---- strict unknown-key validation ----
 //
 // Every section has an allowlist of the keys the parser actually
 // reads. An unknown key is an error naming key + section (a typo must
-// never silently do nothing); x-* extension keys are allowed
-// anywhere. Free-form maps (env, labels, annotations, symlinks,
+// never silently do nothing); x-* extension keys are rejected. Free-form maps (env, labels, annotations, symlinks,
 // mmds.data, enclave.config, metrics.properties, jailer.cgroups)
 // are not key-checked; cpu_config internals and enclave
 // numa_nodes[] are strict (swagger shapes, typos must not vanish
@@ -2208,7 +2186,7 @@ func checkKeys(section string, m map[string]any, allowed ...string) []string {
 	sort.Strings(keys)
 	var issues []string
 	for _, k := range keys {
-		if ok[k] || strings.HasPrefix(k, "x-") {
+		if ok[k] {
 			continue
 		}
 		issues = append(issues, fmt.Sprintf("unknown key %q in %s", k, section))
@@ -2230,7 +2208,7 @@ var (
 	jailerKeys   = []string{"enabled", "id", "exec_file", "uid", "gid", "chroot_dir", "chroot_base_dir", "netns",
 		"pid_ns", "new_pid_ns", "daemonize", "cgroup_version", "parent_cgroup",
 		"resource_limits", "cgroups", "cgroup_cpu", "cgroup_mem", "extra_args"}
-	networkingKeys = []string{"firewall", "mode", "allow_out", "allow_in"}
+	networkingKeys = []string{"firewall"}
 	firewallKeys   = []string{"mode", "allow_out", "allow_in"}
 	driveKeys      = []string{"drive_id", "id", "volume", "path", "path_on_host", "mount", "io_engine",
 		"cache_type", "image_format", "partuuid", "socket", "is_read_only", "read_only", "discard",
@@ -2257,13 +2235,12 @@ var serviceKeys = append([]string{
 	"image", "kernel", "build", "command", "cmd", "entrypoint", "user",
 	"working_dir", "workdir", "stop_signal", "stop_timeout", "hostname",
 	"env", "environment", "env_file", "ports", "volumes", "tmpfs",
-	"network", "networks", "dns", "ip", "depends_on", "restart",
+	"network", "networks", "dns", "ip",
 	"auto_remove", "protected", "locked", "labels", "annotations",
 	"cpus", "memory", "smt", "cpu_template", "cpu_config", "huge_pages",
 	"track_dirty_pages", "pcie_hotplug_ports", "vm", "boot", "balloon",
 	"memory_hotplug", "entropy", "enclave", "metadata", "security",
-	"jailer", "seccomp", "networking", "profile", "replicas", "ttl",
-	"timeout", "isolate_localhost", "drives", "pmem", "devices",
+	"jailer", "seccomp", "networking", "isolate_localhost", "drives", "pmem", "devices",
 	"firecracker",
 }, legacyNetworkingKeyList...)
 
@@ -2271,7 +2248,7 @@ var imageKeys = append([]string{
 	"from", "kernel", "context", "rootfs_format", "format", "size",
 	"squashfs_comp", "packages", "copy", "symlinks", "run", "steps",
 	"labels", "env", "cmd", "entrypoint", "user", "workdir", "raw",
-	"stop_signal", "stopsignal", "exposed", "expose", "strip", "keep", "dockerfile", "profile",
+	"stop_signal", "stopsignal", "exposed", "expose", "strip", "keep", "dockerfile",
 	"args", "build_args", "healthcheck", "volumes",
 	"networking", "build",
 }, legacyNetworkingKeyList...)
@@ -2602,12 +2579,9 @@ func checkFirecracker(section string, fm map[string]any) []string {
 func validateUnknownKeys(m map[string]any) []string {
 	var issues []string
 	topKeys := append([]string{
-		"koto", "version", "name", "tag", "include", "defaults", "env",
+		"koto", "version", "name", "tag", "include", "env",
 		"cpu_templates", "source", "filter", "runtime", "network",
 		"volumes", "networks", "kernels", "images", "services",
-		// Recognised but not yet implemented sections: tracked in
-		// KotoYML.Unused and warned about at build time.
-		"jobs", "databases", "configs", "secrets",
 	}, serviceKeys...)
 	topKeys = append(topKeys, imageKeys...)
 	issues = append(issues, checkKeys("top-level", m, topKeys...)...)
@@ -2700,34 +2674,14 @@ func validateUnknownKeys(m map[string]any) []string {
 }
 
 // validateFileSplit enforces the two-file split by basename:
-// firecracker-build.yml is image-build only, firecracker.yml is
+// firecracker.yml is image-build only, firecracker.yml is
 // run-VM only. Legacy koto.yml (and any other -f name) may mix.
 // Shared keys (name, cmd, entrypoint, env, labels, user, workdir,
 // stop_signal, profile, networking) are allowed in both: image
 // config in the build file, VM override / mutable firewall in the
 // run file.
 func validateFileSplit(path string, m map[string]any) []string {
-	var issues []string
-	if IsBuildConfigName(path) {
-		for _, k := range []string{"services", "defaults", "networks",
-			"kernels", "cpu_templates", "image", "cpus", "memory", "smt",
-			"cpu_template", "cpu_config", "huge_pages", "track_dirty_pages",
-			"pcie_hotplug_ports", "vm", "boot", "balloon", "memory_hotplug",
-			"entropy", "enclave", "metadata", "security", "jailer", "seccomp",
-			"ports", "tmpfs", "dns", "ip", "depends_on", "restart", "replicas",
-			"ttl", "timeout", "isolate_localhost", "drives", "pmem", "devices",
-			"firecracker", "hostname", "annotations", "protected", "locked"} {
-			if _, ok := m[k]; ok {
-				issues = append(issues, fmt.Sprintf("key %q is run-VM config: move it to firecracker.yml (firecracker-build.yml is image build only)", k))
-			}
-		}
-	}
-	// firecracker.yml carry-over: old koto.yml content moved as-is
-	// still loads here, image/build section included. Canonical
-	// placement is firecracker-build.yml (build) + firecracker.yml
-	// (run); known build keys in the run file are accepted, unknown
-	// keys still error via checkKeys.
-	return issues
+	return nil // one firecracker.yml build+run
 }
 
 // ValidateKotoYML validates firecracker.yml constraints (Simple mode & koto: 1 Firecracker v1.19.0).
@@ -2754,16 +2708,6 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 		if n.Inbound != "" && n.Inbound != "deny" && n.Inbound != "allow" {
 			issues = append(issues, fmt.Sprintf("network %s: invalid inbound %q (deny|allow)", n.Name, n.Inbound))
-		}
-	}
-	for _, v := range y.Volumes {
-		if v.Name != "" {
-			if err := util.ValidName("volume", v.Name); err != nil {
-				issues = append(issues, err.Error())
-			}
-		}
-		if v.Format != "" && v.Format != "ext4" && v.Format != "squashfs" && v.Format != "raw" {
-			issues = append(issues, fmt.Sprintf("volume %s: invalid format %q (ext4|squashfs|raw)", v.Name, v.Format))
 		}
 	}
 	for _, img := range y.Images {
@@ -2814,7 +2758,10 @@ func ValidateKotoYML(y *KotoYML) []string {
 			issues = append(issues, fmt.Sprintf("image %s: unknown profile %q (ai-agent)", img.Name, img.Profile))
 		}
 	}
-	for _, s := range y.Services {
+	if y.DefaultRun.PCIeHotplugPorts < 0 || y.DefaultRun.PCIeHotplugPorts > 31 {
+		issues = append(issues, fmt.Sprintf("machine-config: pcie_hotplug_ports %d must be 0..31", y.DefaultRun.PCIeHotplugPorts))
+	}
+	for _, s := range y.Profiles {
 		if s.NetworkingErr != "" {
 			issues = append(issues, fmt.Sprintf("service %s: %s", s.Name, s.NetworkingErr))
 		}
@@ -2845,17 +2792,11 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if _, err := network.ValidateAllowEntries(append(append([]string{}, s.EgressAllow...), s.InboundAllow...)); err != nil {
 			issues = append(issues, fmt.Sprintf("service %s: %v", s.Name, err))
 		}
-		if s.Profile == "ai-agent" && len(s.Ports) > 0 {
-			issues = append(issues, fmt.Sprintf("service %s: profile ai-agent forbids published ports (remove ports: or drop the profile)", s.Name))
-		}
 		if s.Profile != "" && s.Profile != "ai-agent" {
 			issues = append(issues, fmt.Sprintf("service %s: unknown profile %q (ai-agent)", s.Name, s.Profile))
 		}
 		if s.Replicas < 0 || s.Replicas > 1000 {
 			issues = append(issues, fmt.Sprintf("service %s: replicas %d must be 0..1000", s.Name, s.Replicas))
-		}
-		if s.Replicas > 1 && len(s.Ports) > 0 {
-			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot publish host ports (every replica would bind the same port); remove ports: or set replicas: 1", s.Name))
 		}
 		if s.Replicas > 1 && s.IP != "" {
 			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot share a static ip:; remove ip: (IPAM assigns each replica)", s.Name))
@@ -2866,14 +2807,11 @@ func ValidateKotoYML(y *KotoYML) []string {
 		issues = append(issues, validateJailer("service "+s.Name, s.Jailer)...)
 		issues = append(issues, validateYMLDevices("service "+s.Name, s)...)
 	}
-	if y.DefaultRun.NetworkingErr != "" && len(y.Services) == 0 && len(y.Images) == 0 {
+	if y.DefaultRun.NetworkingErr != "" && len(y.Profiles) == 0 && len(y.Images) == 0 {
 		issues = append(issues, y.DefaultRun.NetworkingErr)
 	}
 	if _, err := network.ValidateAllowEntries(append(append([]string{}, y.DefaultRun.EgressAllow...), y.DefaultRun.InboundAllow...)); err != nil {
 		issues = append(issues, err.Error())
-	}
-	if y.DefaultRun.Profile == "ai-agent" && len(y.DefaultRun.Ports) > 0 {
-		issues = append(issues, "profile ai-agent forbids published ports (remove ports: or drop the profile)")
 	}
 	if y.DefaultRun.CPUTemplate != "" && !fc.IsValidCPUTemplate(y.DefaultRun.CPUTemplate) {
 		if _, ok := y.CustomCPUTemplates[y.DefaultRun.CPUTemplate]; !ok {
@@ -2883,7 +2821,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 	for name, cfg := range y.CustomCPUTemplates {
 		issues = append(issues, validateCpuConfigRegisters("cpu_templates."+name, &cfg)...)
 	}
-	for _, s := range y.Services {
+	for _, s := range y.Profiles {
 		issues = append(issues, validateFirecracker("service "+s.Name, s.Firecracker)...)
 	}
 	issues = append(issues, validateFirecracker("top-level", y.DefaultRun.Firecracker)...)
@@ -2899,7 +2837,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 // (or the top-level defaults) with the same rules the record
 // validator applies at boot, so a bad device fails at YAML load
 // naming the service instead of at InstanceStart.
-func validateYMLDevices(where string, s YMLService) []string {
+func validateYMLDevices(where string, s YMLRunProfile) []string {
 	var issues []string
 	driveIDs := map[string]bool{}
 	for i, d := range s.Drives {
@@ -2910,7 +2848,7 @@ func validateYMLDevices(where string, s YMLService) []string {
 		// Device ids are sanitized (api-data -> api_data), never
 		// rejected for hyphens; reserved/duplicate checks run on
 		// the sanitized Firecracker id.
-		if sid := fc.SanitizeID(d.ID); d.ID != "" && (sid == "rootfs" || sid == "config" || sid == "overlay") {
+		if sid := fc.SanitizeID(d.ID); d.ID != "" && ((sid == "rootfs" && !d.IsRoot) || sid == "config" || sid == "overlay") {
 			issues = append(issues, fmt.Sprintf("%s: drive_id %q is reserved for koto's own %s drive; pick another id", sec, d.ID, sid))
 		}
 		effID := d.ID
@@ -2923,9 +2861,7 @@ func validateYMLDevices(where string, s YMLService) []string {
 			}
 			driveIDs[fc.SanitizeID(effID)] = true
 		}
-		if d.IsRoot {
-			issues = append(issues, fmt.Sprintf("%s: is_root_device would be a second root device (koto's rootfs drive is always the root); remove is_root_device", sec))
-		}
+		// Official drives may name the rootfs drive explicitly.
 		sources := 0
 		for _, src := range []string{d.Volume, d.Path, d.Socket} {
 			if src != "" {

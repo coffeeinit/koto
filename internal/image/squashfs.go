@@ -3,9 +3,11 @@ package image
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
 )
@@ -63,6 +65,7 @@ func squashfsArgs(rootDir, outFile, comp, epoch string) []string {
 		"-noappend", "-no-progress", "-quiet",
 		"-mkfs-time", epoch,
 		"-all-time", epoch,
+		"-root-time", epoch,
 		"-no-xattrs",
 		"-processors", "1",
 	)
@@ -77,6 +80,7 @@ func squashfsArgs(rootDir, outFile, comp, epoch string) []string {
 var squashfsOptionalFlags = map[string]bool{
 	"-mkfs-time":          true,
 	"-all-time":           true,
+	"-root-time":          true,
 	"-no-xattrs":          true, // takes no value; see filter below
 	"-processors":         true,
 	"-Xcompression-level": true,
@@ -111,7 +115,7 @@ func mksquashfsHelp() string {
 	mksquashfsHelpOnce.Do(func() {
 		out, err := exec.Command("mksquashfs", "-help").CombinedOutput()
 		if err != nil && len(out) == 0 {
-			mksquashfsHelpText = "-mkfs-time -all-time -no-xattrs -processors -Xcompression-level"
+			mksquashfsHelpText = "-mkfs-time -all-time -root-time -no-xattrs -processors -Xcompression-level"
 			return
 		}
 		mksquashfsHelpText = string(out)
@@ -127,4 +131,30 @@ func DeterministicSquashfsArgs(rootDir, outFile, comp string) ([]string, error) 
 		return nil, err
 	}
 	return filterSquashfsArgs(squashfsArgs(rootDir, outFile, comp, epoch), mksquashfsHelp()), nil
+}
+
+// normalizeTreeTimes sets every mtime under root to epoch. Fallback
+// for mksquashfs builds without -all-time: without it file mtimes
+// leak into the image and rebuild digests change. Symlinks are not
+// followed (their own timestamps are not stored by squashfs).
+func normalizeTreeTimes(root, epoch string) error {
+	n, err := strconv.ParseInt(epoch, 10, 64)
+	if err != nil {
+		return err
+	}
+	t := time.Unix(n, 0)
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		return os.Chtimes(path, t, t)
+	})
+}
+
+// squashfsAllTimeSupported reports whether help lists -all-time.
+func squashfsAllTimeSupported(helpText string) bool {
+	return strings.Contains(helpText, "-all-time")
 }

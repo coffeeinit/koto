@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.0.0-beta.2 — official-only internals, full Docker-v1 surface
+
+- **One file, official only.** `firecracker.yml` is Firecracker
+  v1.19.0 FullVmConfiguration same-to-same, plus exactly two koto
+  extras: `build:` (ext4/squashfs image builder) and
+  `networking.firewall:` (host nft allowlist, deny by default,
+  baked in image, host-operator mutable live, guest never).
+  Kernel `/var/koto/vmlinux`, guest `/sbin/init` (or
+  `boot_args init=`). No koto-init, guestagent, compose schema,
+  apply manifest, central/node agent, or koto registry.
+- **Command surface unchanged.** All Docker-v1 commands/flags keep
+  working host-side (run/create/ps/start/stop/restart/wait/rename/
+  attach/console/logs/inspect/update/port/commit/diff/events,
+  image/volume/network/snapshot/checkpoint/system/metrics/
+  security/preset/profile/compose/apply/delete/get/init/upgrade
+  and the `vm`/`firecracker`/`jailer`/`kernel` groups). Compose/
+  apply map to the one firecracker.yml VM. Only guest-agent verbs
+  (`exec`/`cp`/`stats`/`top`/`health`/`debug`/`agent`) exit with a
+  clear error: official Firecracker has no guest exec API.
+- **DNS filter fixed.** Domain `allow_out` / allow-all spawns the
+  host DNS filter daemon reliably (flock-serialised, stale-pid
+  checked); deny and IP/CIDR-only allowlists need no daemon and no
+  longer warn on every run. DNS still fails closed, never open.
+- Internal legacy plumbing stripped where the command surface is
+  unchanged (bootcfg config-drive fields, YML run-profile
+  env/ports/volumes/tmpfs/command/entrypoint internals — user
+  firecracker.yml already rejected those keys; use CLI
+  `-e`/`-p`/`-v`/`--tmpfs` and official `drives:`).
+
 ## Unreleased — no koto registry, public pull, cmd/koto restructure
 
 - **No koto registry; pull public images.** Removed push/login/
@@ -20,7 +49,7 @@
 ## v1.0.0-beta.2 — proposed, not tagged (deny-default + scale)
 
 ### CLI-complete: two files, full FC schema, mutable firewall allowlist
-- Two canonical files: `firecracker-build.yml` (image build, koto
+- Two canonical files: `firecracker.yml` (image build, koto
   Docker-like layer; Firecracker itself has no build/YAML) and
   `firecracker.yml` (run VM, Firecracker config schema same-to-same
   vs swagger: machine-config, boot-source, drives,
@@ -106,7 +135,7 @@
 ## v1.0.0-beta — Docker-style CLI for Firecracker `v1.19.0` (not GA; KVM verification in progress)
 
 ### Highlights
-- **Single Static Go Binary + Slim Guest Init (`koto` / `/koto-init`)**: Zero runtime dependencies outside standard Linux tools (`firecracker`, `jailer`, `ip`, `nft`, `mksquashfs`, `mkfs.ext4`). Invoking `koto` as `/koto-init` (or PID 1) boots the embedded virtio-vsock guest agent directly.
+- **Single Static Go Binary + Slim Guest Init (`koto` / `/sbin/init`)**: Zero runtime dependencies outside standard Linux tools (`firecracker`, `jailer`, `ip`, `nft`, `mksquashfs`, `mkfs.ext4`). Invoking `koto` as `/sbin/init` (or PID 1) boots the embedded virtio-vsock guest /sbin/init directly.
 - **YAML-Only MicroVM Image Builder (`koto build`) & Exclusive OCI/Docker Converter (`koto convert`)**:
   - Supports **Simple Docker-like `koto.yml`** and **Full `koto: 1`** manifests (strictly rejecting `Dockerfile`).
   - Packs read-only `squashfs` (`zstd|gzip|xz|lz4`) or writable `ext4` rootfs with paired `vmlinux` kernels.

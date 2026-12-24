@@ -20,7 +20,7 @@ import (
 // Host install/uninstall/upgrade (v1 beta).
 //
 // What is built: installing the running (or a given) koto binary, plus a
-// sibling koto-init when present, into a prefix directory; creating the
+// into a prefix directory; creating the
 // state directories; and reporting host dependency status via the same
 // checks as `koto doctor`. Uninstall removes the binaries and preserves
 // state unless --purge is given. Upgrade installs a newer local binary
@@ -39,7 +39,7 @@ const defaultPrefix = "/usr/local/bin"
 type installOptions struct {
 	prefix     string // directory the binaries go into
 	source     string // koto binary to install
-	initSource string // koto-init binary; "" = sibling of source if present
+	initSource string // removed --init-from, kept to error clearly
 	initGiven  bool   // initSource was explicit: missing file is an error
 	stateHome  string
 	skipDoctor bool
@@ -140,15 +140,8 @@ func doInstall(o installOptions) error {
 	if o.source == "" {
 		return errs.Fail(errs.ExitFailed, "cannot locate the running koto binary; pass --from PATH")
 	}
-	initSource := o.initSource
-	if initSource == "" && !o.initGiven {
-		sibling := filepath.Join(filepath.Dir(o.source), "koto-init")
-		if util.FileExists(sibling) {
-			initSource = sibling
-		}
-	}
-	if o.initGiven && !util.FileExists(initSource) {
-		return errs.NotFound("koto-init binary", initSource)
+	if o.initGiven {
+		return errs.Fail(errs.ExitUsage, "--init-from removed: no koto-init; guest uses /sbin/init")
 	}
 	already, err := copyBinaryAtomically(o.source, filepath.Join(prefix, "koto"))
 	if err != nil {
@@ -158,19 +151,6 @@ func doInstall(o installOptions) error {
 		util.Outf("%s (already installed)", filepath.Join(prefix, "koto"))
 	} else {
 		util.Outf("installed %s", filepath.Join(prefix, "koto"))
-	}
-	if initSource != "" {
-		alreadyInit, err := copyBinaryAtomically(initSource, filepath.Join(prefix, "koto-init"))
-		if err != nil {
-			return err
-		}
-		if alreadyInit {
-			util.Outf("%s (already installed)", filepath.Join(prefix, "koto-init"))
-		} else {
-			util.Outf("installed %s", filepath.Join(prefix, "koto-init"))
-		}
-	} else {
-		util.Outf("no koto-init next to %s; the koto binary also acts as guest /koto-init", o.source)
 	}
 	// State dirs: EnsureHome honours KOTO_HOME. When a caller pins a
 	// different state home (tests), create the same layout there.
@@ -281,7 +261,7 @@ func doUninstall(o uninstallOptions) error {
 		}
 	}
 	removed := 0
-	for _, name := range []string{"koto", "koto-init"} {
+	for _, name := range []string{"koto"} {
 		path := filepath.Join(prefix, name)
 		if !util.FileExists(path) {
 			continue

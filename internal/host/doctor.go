@@ -16,7 +16,6 @@ import (
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
-	"github.com/coffeeinit/koto/internal/vm"
 )
 
 func homeDir() string { return state.Home() }
@@ -176,15 +175,6 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 			}
 		}
 		warn(total != "" && total != "0", "hugetlb pool (for --huge-pages 2M)", " total="+total+" free="+free+" (size via /proc/sys/vm/nr_hugepages; not needed for None/Transparent)")
-	}
-	{
-		r := vm.CapacityReport()
-		status := "ok"
-		if r.FreeVMs <= 0 || r.FreeMemoryMiB <= 0 {
-			status = "warn"
-		}
-		record(status, "capacity", fmt.Sprintf(" — %d/%d VMs, %d vCPUs, %dMiB guest RAM allocated; headroom %d VMs / %dMiB (koto host capacity)",
-			r.Allocated.VMs, r.Limits.MaxVMs, r.Allocated.VCPUs, r.Allocated.MemoryMiB, r.FreeVMs, r.FreeMemoryMiB))
 	}
 	record("ok", "firewall default", " — deny inbound + deny outbound for new VMs/networks; open egress needs explicit networking.firewall mode: allow-all; allow_out domains enforced host-side (DNS filter + per-VM nft)")
 	if data, err := os.ReadFile("/sys/devices/system/cpu/smt/control"); err == nil {

@@ -125,57 +125,6 @@ func TestRenameGuards(t *testing.T) {
 	}
 }
 
-func TestPortPublishBindIPConflicts(t *testing.T) {
-	t.Setenv("KOTO_HOME", t.TempDir())
-	writeRecord(t, &KotoVM{Name: "a", State: "exited", Network: "none",
-		Ports: []network.PortMap{{HostIP: "127.0.0.1", Host: 8080, Guest: 80, Proto: "tcp"}}})
-	writeRecord(t, &KotoVM{Name: "b", State: "exited", Network: "none"})
-
-	// Same host port on a different bind IP is fine.
-	if err := PortGroup([]string{"publish", "b", "127.0.0.2:8080:80"}); err != nil {
-		t.Fatalf("publish on other bind IP: %v", err)
-	}
-	// Wildcard and same-IP publishes conflict.
-	if err := PortGroup([]string{"publish", "b", "8080:81"}); err == nil {
-		t.Fatal("wildcard publish over bound ports must conflict")
-	}
-	if err := PortGroup([]string{"publish", "b", "127.0.0.1:8080:81"}); err == nil {
-		t.Fatal("same bind IP publish must conflict")
-	}
-	// Ambiguous ID needs the bind IP form; that form resolves.
-	if _, _, _, err := findPort("8080/tcp"); err == nil {
-		t.Fatal("8080/tcp should be ambiguous across bind IPs")
-	}
-	v, p, _, err := findPort("127.0.0.2:8080/tcp")
-	if err != nil || v.Name != "b" || p.HostIP != "127.0.0.2" {
-		t.Fatalf("findPort bind-IP form: %v %+v err=%v", v, p, err)
-	}
-	// Update b's port onto a's endpoint conflicts; to a free port works.
-	if err := PortGroup([]string{"update", "127.0.0.2:8080/tcp", "127.0.0.1:8080:80"}); err == nil {
-		t.Fatal("update onto a published endpoint must conflict")
-	}
-	if err := PortGroup([]string{"update", "127.0.0.2:8080/tcp", "127.0.0.2:9090:90"}); err != nil {
-		t.Fatalf("update to free endpoint: %v", err)
-	}
-	// rm by bind-IP ID.
-	if err := PortGroup([]string{"rm", "127.0.0.2:9090/tcp"}); err != nil {
-		t.Fatalf("port rm: %v", err)
-	}
-	if v, _ := Load("b"); len(v.Ports) != 0 {
-		t.Fatalf("b ports after rm: %+v", v.Ports)
-	}
-	// Spec form: `koto port NAME` / `port ls NAME` list one VM's ports.
-	if err := PortGroup([]string{"b"}); err != nil {
-		t.Fatalf("bare port NAME: %v", err)
-	}
-	if err := PortGroup([]string{"ls", "b"}); err != nil {
-		t.Fatalf("port ls NAME: %v", err)
-	}
-	if err := PortGroup([]string{"ls", "a", "b"}); err == nil {
-		t.Fatal("port ls with two arguments must be a usage error")
-	}
-}
-
 func TestLogsTailValidationAndFollowExit(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	writeRecord(t, &KotoVM{Name: "web", State: "exited", Network: "none"})
@@ -282,7 +231,7 @@ func TestCreateEmptyDistinctIPs(t *testing.T) {
 // so PID-reuse guard in Refresh keeps the VM running.
 func fakeSupervisor(t *testing.T, name string) int {
 	t.Helper()
-	cmd := exec.Command("bash", "-c", "exec -a 'koto supervisor "+name+"' sleep 30")
+	cmd := exec.Command("bash", "-c", "sleep 30 & wait", "koto", "supervisor", name)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

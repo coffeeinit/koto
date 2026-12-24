@@ -10,6 +10,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -306,7 +307,7 @@ func BuildSeccompArgs(vmDir, mode, customFilterPath string) ([]string, string, e
 		if err := util.WriteJSON(dst, prof.Filter); err != nil {
 			return nil, dst, errs.Fail(errs.ExitHost, "stage basic seccomp profile: %v", err)
 		}
-		bpf, err := compileJSONFilter(vmDir, dst)
+		bpf, err := compileJSONFilter(dst)
 		if err != nil {
 			return nil, dst, err
 		}
@@ -325,7 +326,7 @@ func seccompFilterArgs(vmDir, path string) ([]string, string, error) {
 	}
 	dst := filepath.Join(vmDir, "seccomp.json")
 	_ = util.CopyFile(path, dst, 0o600)
-	bpf, err := compileJSONFilter(vmDir, path)
+	bpf, err := compileJSONFilter(path)
 	if err != nil {
 		return nil, dst, err
 	}
@@ -413,7 +414,7 @@ func profileCmd(args []string) error {
 	case "compile":
 		// koto security profile compile INPUT.json [OUTPUT.bpf]
 		if len(args) < 2 || len(args) > 3 {
-			return errs.Fail(errs.ExitUsage, "usage: koto security profile compile INPUT.json [OUTPUT.bpf]")
+			return errs.Fail(errs.ExitUsage, cli.UsageSecurityProfileCompile)
 		}
 		if err := ValidateFilterFile(args[1]); err != nil {
 			return err
@@ -422,7 +423,7 @@ func profileCmd(args []string) error {
 		if len(args) == 3 {
 			out = args[2]
 		}
-		if err := CompileSeccompJSON(args[1], out); err != nil {
+		if err := fc.CompileSeccompJSON(args[1], out); err != nil {
 			return err
 		}
 		util.Outf("%s", out)
@@ -451,7 +452,7 @@ func check(h Hooks, strict, jsonOut bool) error {
 			emit("ok", "%s permissions", state.Home())
 		}
 	}
-	if a := ProbeSeccompiler(); a.Usable {
+	if a := fc.ProbeSeccompiler(); a.Usable {
 		emit("ok", "seccompiler-bin present at %s (JSON seccomp profiles can compile)", a.Path)
 	} else {
 		emit("note", "seccompiler-bin absent (%s); advanced/off seccomp still work, JSON profiles (basic/custom .json) need it", a.Reason)
@@ -536,4 +537,13 @@ func check(h Hooks, strict, jsonOut bool) error {
 		util.Outf("security check passed")
 	}
 	return nil
+}
+
+// compileJSONFilter compiles a seccomp JSON profile to BPF next to it.
+func compileJSONFilter(jsonPath string) (string, error) {
+	out := strings.TrimSuffix(jsonPath, filepath.Ext(jsonPath)) + ".bpf"
+	if err := fc.CompileSeccompJSON(jsonPath, out); err != nil {
+		return "", err
+	}
+	return out, nil
 }

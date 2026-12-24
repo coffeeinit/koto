@@ -30,7 +30,14 @@ func PrometheusMetrics() string {
 			jailed++
 		}
 	}
-	r := CapacityReport()
+	allocVMs, allocCPUs, allocMem := 0, 0, 0
+	for _, v := range vms {
+		if v.State != "exited" {
+			allocVMs++
+			allocCPUs += v.CPUs
+			allocMem += v.MemoryMiB
+		}
+	}
 	var b strings.Builder
 	gauge := func(name, help string, value float64, labels string) {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s gauge\n%s%s %v\n", name, help, name, name, labels, value)
@@ -44,13 +51,9 @@ func PrometheusMetrics() string {
 	for _, st := range states {
 		fmt.Fprintf(&b, "koto_vms{state=%q} %d\n", st, byState[st])
 	}
-	gauge("koto_vms_allocated", "Non-exited VMs holding capacity.", float64(r.Allocated.VMs), "")
-	gauge("koto_vcpus_allocated", "Allocated vCPUs.", float64(r.Allocated.VCPUs), "")
-	gauge("koto_guest_memory_allocated_mib", "Allocated guest RAM MiB.", float64(r.Allocated.MemoryMiB), "")
-	gauge("koto_host_cpus", "Host CPUs.", float64(r.Host.CPUs), "")
-	gauge("koto_host_memory_total_mib", "Host RAM MiB.", float64(r.Host.MemTotalMiB), "")
-	gauge("koto_capacity_free_vms", "VM slots left under KOTO_MAX_VMS.", float64(r.FreeVMs), "")
-	gauge("koto_capacity_free_memory_mib", "Guest RAM budget left MiB.", float64(r.FreeMemoryMiB), "")
+	gauge("koto_vms_allocated", "Non-exited VMs holding capacity.", float64(allocVMs), "")
+	gauge("koto_vcpus_allocated", "Allocated vCPUs.", float64(allocCPUs), "")
+	gauge("koto_guest_memory_allocated_mib", "Allocated guest RAM MiB.", float64(allocMem), "")
 	gauge("koto_images", "Images in the local store.", float64(len(image.ListImages())), "")
 	gauge("koto_vms_firewall_deny_default", "VMs with deny-default egress.", float64(denyDefault), "")
 	gauge("koto_vms_firewall_open_egress", "VMs with explicit open NAT egress.", float64(openEgress), "")

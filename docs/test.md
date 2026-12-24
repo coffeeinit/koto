@@ -51,7 +51,7 @@
 - [x] Attach the SquashFS root filesystem.
 - [x] Boot the Linux guest kernel.
 - [x] Mount the root filesystem read-only.
-- [x] Execute `/koto-init` as PID 1.
+- [x] Execute `/sbin/init` as PID 1.
 - [x] Mount the guest configuration drive.
 - [x] Start the guest initialization process.
 - [x] Start the Koto vsock agent.

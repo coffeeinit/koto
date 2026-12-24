@@ -12,7 +12,7 @@ import (
 
 func buildScratch(t *testing.T, ctx, name, extra string) *Image {
 	t.Helper()
-	yml := "name: " + name + "\nfrom: scratch\nformat: squashfs\ncmd: [\"/app\"]\n" + extra
+	yml := "build:\n  name: " + name + "\n  from: scratch\n  format: squashfs\n" + extra
 	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +47,11 @@ func TestPolicyVariantsDisjointAndDeduped(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
 	py := buildScratch(t, ctx, "python-pypi",
-		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\", \"files.pythonhosted.org:443\"]\n  allow_in: []\n")
+		"networking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"pypi.org:443\", \"files.pythonhosted.org:443\"]\n    allow_in: []\n")
 	rs := buildScratch(t, ctx, "rust-crates",
-		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"crates.io:443\", \"index.crates.io:443\", \"static.crates.io:443\"]\n  allow_in: []\n")
+		"networking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"crates.io:443\", \"index.crates.io:443\", \"static.crates.io:443\"]\n    allow_in: []\n")
 	node := buildScratch(t, ctx, "node-npm",
-		"profile: ai-agent\nnetworking:\n  mode: allowlist\n  allow_out: [\"registry.npmjs.org:443\"]\n  allow_in: []\n")
+		"networking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"registry.npmjs.org:443\"]\n    allow_in: []\n")
 	seen := map[string]string{}
 	for _, img := range []*Image{py, rs, node} {
 		for _, a := range img.Config.Policy.AllowOut {
@@ -75,7 +75,7 @@ func TestPolicySaveLoadFreshHomeAndTamper(t *testing.T) {
 	home1 := t.TempDir()
 	t.Setenv("KOTO_HOME", home1)
 	img := buildScratch(t, t.TempDir(), "python-pypi",
-		"networking:\n  mode: allowlist\n  allow_out: [\"pypi.org:443\"]\n  allow_in: [\"10.0.0.0/8:8080\"]\n")
+		"networking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"pypi.org:443\"]\n    allow_in: [\"10.0.0.0/8:8080\"]\n")
 	tarPath := filepath.Join(t.TempDir(), "img.tar")
 	if _, err := captureStdout(t, func() error { return SaveCmd([]string{"python-pypi:latest", "-o", tarPath}) }); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestPolicyOCIExportLoadFreshHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	buildScratch(t, ctx, "rust-crates",
-		"copy:\n  - src: ./app\n    dst: /app\nnetworking:\n  mode: allowlist\n  allow_out: [\"crates.io:443\", \"static.crates.io:443\"]\n")
+		"  copy:\n    - src: ./app\n      dst: /app\nnetworking:\n  firewall:\n    mode: allowlist\n    allow_out: [\"crates.io:443\", \"static.crates.io:443\"]\n")
 	tarPath := filepath.Join(t.TempDir(), "img-oci.tar")
 	if _, err := captureStdout(t, func() error {
 		return SaveCmd([]string{"rust-crates:latest", "-o", tarPath, "--format", "oci"})
@@ -173,50 +173,14 @@ func TestSaveImageStampsDenyForForeign(t *testing.T) {
 	}
 }
 
-// Multi-image file: each image bakes only its own allow_out.
+// One build per firecracker.yml; multi-image maps are rejected.
 func TestMultiImagePerImagePolicy(t *testing.T) {
-	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()
-	yml := `koto: 1
-name: agents
-images:
-  python-pypi:
-    from: scratch
-    format: squashfs
-    cmd: ["/app"]
-    profile: ai-agent
-    networking:
-      mode: allowlist
-      allow_out: ["pypi.org:443"]
-  rust-crates:
-    from: scratch
-    format: squashfs
-    cmd: ["/app"]
-    profile: ai-agent
-    networking:
-      mode: allowlist
-      allow_out: ["crates.io:443"]
-`
-	if err := os.WriteFile(filepath.Join(ctx, "koto.yml"), []byte(yml), 0o600); err != nil {
+	yml := "images:\n  app:\n    from: scratch\n"
+	if err := os.WriteFile(filepath.Join(ctx, "firecracker.yml"), []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := captureStdout(t, func() error {
-		return Build([]string{"-f", filepath.Join(ctx, "koto.yml"), ctx})
-	}); err != nil {
-		t.Fatalf("multi-image build all: %v", err)
-	}
-	py, err := ResolveImage("python-pypi:latest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rs, err := ResolveImage("rust-crates:latest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(py.Config.Policy.AllowOut) != 1 || py.Config.Policy.AllowOut[0] != "pypi.org:443" {
-		t.Fatalf("py policy %+v", py.Config.Policy)
-	}
-	if len(rs.Config.Policy.AllowOut) != 1 || rs.Config.Policy.AllowOut[0] != "crates.io:443" {
-		t.Fatalf("rs policy %+v", rs.Config.Policy)
+	if _, err := LoadKotoYML(filepath.Join(ctx, "firecracker.yml")); err == nil {
+		t.Fatal("multi-image images: accepted")
 	}
 }

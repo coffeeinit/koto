@@ -14,7 +14,7 @@ import (
 func TestHibernateWake(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	// Fake supervisor process so Refresh() keeps the VM running.
-	sup := exec.Command("bash", "-c", "exec -a 'koto supervisor agent1' sleep 30")
+	sup := exec.Command("bash", "-c", "sleep 30 & wait", "koto", "supervisor", "agent1")
 	if err := sup.Start(); err != nil {
 		t.Skipf("no bash/sleep for fake supervisor: %v", err)
 	}

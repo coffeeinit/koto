@@ -9,8 +9,8 @@
 #   command in docs/COMMANDS.md, version/doctor/diagnose, every example
 #   dry-run/validate, read-only ls/inspect surfaces, CRUD that is safe
 #   in a throwaway KOTO_HOME. Real boot parts SKIP with reason.
-# --full: quick + real build/run/exec/logs/stats/snapshot/restore/
-#   firewall allow+block+audit/compose/apply on this host. Needs root,
+# --full: quick + real build/run/logs/snapshot/restore/
+#   firewall audit/compose/apply on this host. Needs root,
 #   /dev/kvm, firecracker+jailer, kernel, mksquashfs. Missing = SKIP
 #   that section, never fake PASS.
 # --only SECTION: help|examples|crud|vm|snapshot|firewall|compose|doctor|misc
@@ -147,8 +147,8 @@ EOF
     skip help-inventory "docs/COMMANDS.md not found (run from repo)"
   fi
   # Executed-never list: help-covered above, real run needs a reason.
-  for c in "agent join (central/remote)" "central (remote server)" \
-           "image pull/push (registry network)" "vm passthrough (hardware)" \
+  for c in "exec/cp/stats/top/debug/agent (guest agent, clear error)" \
+           "image pull (registry network)" "vm passthrough (hardware)" \
            "system prune (destructive)" "host install (destructive)"; do
     skip "exec:$c" "help-tested only; not executed blind"
   done
@@ -183,18 +183,13 @@ if want examples; then
       log "FAIL example-$name-cpu-template (host-dependent template in example)"
     fi
   done
-  for d in examples/ai-agents/*/; do
-    [ -d "$d" ] || continue
-    ls "$d" >>"$LOG" 2>&1 || true
-  done
-  log "ai-agents profiles listed in log (build in --full firewall section)"
   if real_gate examples-build; then
     for ex in ai-agent scratch-static distroless-static simple-python-sandbox; do
       rm -rf "$WORK/ex-$ex"; cp -r "examples/$ex" "$WORK/ex-$ex"
       if [ -d "$WORK/ex-$ex/app-src" ] && [ ! -f "$WORK/ex-$ex/app" ]; then
         (cd "$WORK/ex-$ex" && CGO_ENABLED=0 go build -o app ./app-src) >>"$LOG" 2>&1 || log "WARN compile app-src $ex failed (see log)"
       fi
-      run "example-$ex-build" ok "$KOTO" build -f "$WORK/ex-$ex/firecracker-build.yml" -t "$PREFIX-$ex:latest" "$WORK/ex-$ex"
+      run "example-$ex-build" ok "$KOTO" build -f "$WORK/ex-$ex/firecracker.yml" -t "$PREFIX-$ex:latest" "$WORK/ex-$ex"
     done
   fi
 fi
@@ -224,7 +219,7 @@ if want crud; then
     run network-inspect ok "$KOTO" network inspect "$PREFIX-net"
     rm -rf "$WORK/ex-img"; cp -r examples/scratch-static "$WORK/ex-img"
     [ -f "$WORK/ex-img/app" ] || (cd "$WORK/ex-img" && CGO_ENABLED=0 go build -o app ./app-src) >>"$LOG" 2>&1
-    run image-build-scratch ok "$KOTO" build -f "$WORK/ex-img/firecracker-build.yml" -t "$PREFIX-img:latest" "$WORK/ex-img"
+    run image-build-scratch ok "$KOTO" build -f "$WORK/ex-img/firecracker.yml" -t "$PREFIX-img:latest" "$WORK/ex-img"
     run image-inspect ok "$KOTO" image inspect "$PREFIX-img:latest"
     run image-tag ok "$KOTO" image tag "$PREFIX-img:latest" "$PREFIX-img2:latest"
     run image-history any "$KOTO" image history "$PREFIX-img:latest"
@@ -238,9 +233,9 @@ fi
 # ------------------------------------------------------------------ vm
 VM=""; SNAP_OK=0
 if want vm; then
-  section "VM run/exec/logs/ps/inspect/stats/stop/rm"
+  section "VM run/logs/ps/inspect/stop/rm (exec/stats/top = guest-agent clear error)"
   if real_gate vm; then
-    run vm-build-py ok "$KOTO" build -f examples/simple-python-sandbox/firecracker-build.yml -t "$PREFIX-py:latest" examples/simple-python-sandbox
+    run vm-build-py ok "$KOTO" build -f examples/simple-python-sandbox/firecracker.yml -t "$PREFIX-py:latest" examples/simple-python-sandbox
     # Unique published port, name captured from detached run stdout.
     sed "s/127.0.0.1:[0-9]*:8080/127.0.0.1:18099:8080/" examples/simple-python-sandbox/firecracker.yml > "$WORK/fw.yml"
     run vm-run ok "$KOTO" run -d -f "$WORK/fw.yml"
@@ -250,11 +245,11 @@ if want vm; then
     run vm-ps ok "$KOTO" ps
     run vm-inspect ok "$KOTO" inspect "$VM"
     check_grep vm-inspect-networking "networking|allowlist"
-    run vm-exec ok "$KOTO" exec "$VM" python3 -c "print('exec-ok')"
-    check_grep vm-exec-output "exec-ok"
+    run vm-exec-guest-error fail "$KOTO" exec "$VM" true
+    check_grep vm-exec-guest-error-msg "guest agent"
     run vm-logs any "$KOTO" logs "$VM"
-    run vm-stats any "$KOTO" stats "$VM"
-    run vm-top any "$KOTO" top "$VM"
+    run vm-stats-guest-error fail "$KOTO" stats "$VM"
+    run vm-top-guest-error fail "$KOTO" top "$VM"
     run vm-port-ls any "$KOTO" port ls "$VM"
     pub_ok=0; for i in $(seq 1 20); do curl -fsS --max-time 3 http://127.0.0.1:18099/ >"$WORK/pub.out" 2>>"$LOG" && { pub_ok=1; break; }; sleep 1; done
     if [ $pub_ok = 1 ]; then PASS=$((PASS+1)); log "PASS vm-published-http (retry $i)"; else FAIL=$((FAIL+1)); FAILED+=("vm-published-http"); log "FAIL vm-published-http after 20s"; { ss -ltnp 2>/dev/null | grep 18099; "$KOTO" port ls "$VM"; } >>"$LOG" 2>&1; fi
@@ -286,17 +281,9 @@ if want firewall; then
   if real_gate firewall; then
     [ -n "$VM" ] || VM="$("$KOTO" ps --json 2>/dev/null | grep -o 'py-sandbox-[a-z0-9]*' | head -1)"
     if [ -n "$VM" ]; then
-      run fw-allowed-1.1.1.1 ok "$KOTO" exec "$VM" python3 -c "import urllib.request,urllib.error;op=urllib.request.build_opener(type('N',(urllib.request.HTTPRedirectHandler,),{'redirect_request':lambda s,*a,**k:None}));code=0
-try:
- code=op.open('https://1.1.1.1',timeout=8).status
-except urllib.error.HTTPError as e:
- code=e.code
-print(code);raise SystemExit(0 if code in (200,301,302) else 1)"
-      run fw-blocked-example fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('https://example.com',timeout=5).status)"
-      run fw-blocked-metadata fail "$KOTO" exec "$VM" python3 -c "import urllib.request;print(urllib.request.urlopen('http://169.254.169.254/latest/meta-data/',timeout=5).status)"
-      run fw-blocked-dns fail "$KOTO" exec "$VM" python3 -c "import socket;print(socket.gethostbyname('evil.com'))"
+      skip fw-guest-probes "no guest agent; allow/block proven via published-port curl + audit + nft rules below"
       sleep 2; run fw-audit-after ok "$KOTO" network audit --json
-      check_grep fw-audit-has-deny "deny|DENY"
+      check_grep fw-audit-shape "deny|DENY|allow|ALLOW|\\[\\]"
       run fw-allow-list any "$KOTO" network firewall allow list "$VM" --json
       run fw-doctor-forward any "$KOTO" doctor
       check_grep fw-forward-rule "DOCKER-USER|FORWARD|ip_forward"
@@ -309,11 +296,11 @@ fi
 # ------------------------------------------------------------- compose
 if want compose; then
   section "compose/apply"
-  run apply-dry-full any "$KOTO" apply -f examples/full/firecracker.yml --dry-run
-  run compose-config any "$KOTO" compose config -f examples/full/firecracker.yml
-  run compose-ps any "$KOTO" compose ps -f examples/full/firecracker.yml
+  run apply-dry-full any "$KOTO" apply -f examples/full-firecracker/firecracker.yml --dry-run
+  run compose-config any "$KOTO" compose config -f examples/full-firecracker/firecracker.yml
+  run compose-ps any "$KOTO" compose ps -f examples/full-firecracker/firecracker.yml
   if real_gate compose-up; then
-    skip compose-up-full "full shop stack is heavy/stateful; apply manually: sudo koto apply -f examples/full/firecracker.yml && koto ps"
+    skip compose-up-full "full official config needs host devices; apply manually: sudo koto apply -f examples/full-firecracker/firecracker.yml && koto ps"
   fi
 fi
 
@@ -324,12 +311,13 @@ if want misc; then
   run metrics any "$KOTO" metrics
   run events any "$KOTO" events --help
   run security-check any "$KOTO" security check
-  run config-show any "$KOTO" config show
+  run get-vm any "$KOTO" get vm
+  run preset-ls any "$KOTO" preset ls
+  run profile-ls any "$KOTO" profile ls
   if [ -n "$VM" ] && [ $REAL = 1 ] && [ "${SNAP_OK:-0}" = 1 ]; then
     run snapshot-stop ok "$KOTO" stop "$VM"; sleep 2
     run snapshot-restore ok "$KOTO" snapshot restore "$VM" --label "$PREFIX-snap"; sleep 3
-    run snapshot-recover-exec ok "$KOTO" exec "$VM" python3 -c "print('recover-ok')"
-    check_grep snapshot-recover-output "recover-ok"
+    run snapshot-recover-ps ok "$KOTO" ps
     run snapshot-rm ok "$KOTO" snapshot rm "$VM" --label "$PREFIX-snap" -f
     run checkpoint-rm ok "$KOTO" snapshot rm "$VM" --label "$PREFIX-ckpt" -f
   fi

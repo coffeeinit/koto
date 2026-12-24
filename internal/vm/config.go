@@ -757,7 +757,7 @@ func BalloonCmd(rest []string) error {
 		if v.Balloon == nil {
 			v.Balloon = &BalloonConfig{DeflateOnOOM: true}
 		}
-		if isLive(v) {
+		if isLive(v) || v.State == "starting" {
 			return errs.Fail(errs.ExitFailed, "vm %s is %s: free_page_reporting is pre-boot only (PUT /balloon fails after startup) — stop the VM, set it, then start it", v.Name, v.State)
 		}
 		v.Balloon.FreePageReporting = rest[1] == "enable"
@@ -848,6 +848,9 @@ func BalloonCmd(rest []string) error {
 		if len(args) != 0 || target < 0 || statsPolling < 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmBalloonSet8471)
 		}
+		if (isLive(v) || v.State == "starting") && (fs.Seen("deflate-on-oom") || fs.Seen("free-page-reporting") || fs.Seen("free-page-hinting")) {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: balloon deflate_on_oom/free_page_reporting/free_page_hinting are pre-boot only (PUT /balloon fails after startup) — stop the VM, set them, then start it; live changes: --target and --stats-polling only", v.Name, v.State)
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -875,9 +878,6 @@ func BalloonCmd(rest []string) error {
 		}
 		if err := ValidateRecordForBoot(v); err != nil {
 			return err
-		}
-		if isLive(v) && (fs.Seen("deflate-on-oom") || fs.Seen("free-page-reporting") || fs.Seen("free-page-hinting")) {
-			return errs.Fail(errs.ExitFailed, "vm %s is %s: balloon deflate_on_oom/free_page_reporting/free_page_hinting are pre-boot only (PUT /balloon fails after startup) — stop the VM, set them, then start it; live changes: --target and --stats-polling only", v.Name, v.State)
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			// Live: PUT /balloon fails after startup. PATCH is

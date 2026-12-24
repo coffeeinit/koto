@@ -170,28 +170,28 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 		switch builder {
 		case "koto":
 			if kind != sourceKoto {
-				return errs.Fail(errs.ExitUsage, "--builder koto but no firecracker-build.yml in %s; add a firecracker-build.yml recipe or use --builder auto", contextDir)
+				return errs.Fail(errs.ExitUsage, "--builder koto but no firecracker.yml in %s; add a firecracker.yml recipe or use --builder auto", contextDir)
 			}
 		case "packer":
 			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
-		default: // auto: firecracker-build.yml only; packer is explicit --builder packer
+		default: // auto: firecracker.yml only; packer is explicit --builder packer
 			switch kind {
 			case sourcePacker:
-				return errs.Fail(errs.ExitUsage, "no firecracker-build.yml in %s (koto never invents a build recipe); add a firecracker-build.yml, or explicitly use --builder packer for the detected %s app", contextDir, detail)
+				return errs.Fail(errs.ExitUsage, "no firecracker.yml in %s (koto never invents a build recipe); add a firecracker.yml, or explicitly use --builder packer for the detected %s app", contextDir, detail)
 			case sourceDockerfile:
 				return dockerfileUnsupported(detail)
 			case sourceNone:
-				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker-build.yml. Add a firecracker-build.yml recipe, or explicitly use --builder packer for a JS/PHP/Python app", contextDir)
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker.yml. Add a firecracker.yml recipe, or explicitly use --builder packer for a JS/PHP/Python app", contextDir)
 			}
 		}
 		ymlFile = filepath.Join(contextDir, detail)
 	}
 	if !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no firecracker-build.yml image recipe found in %s (add firecracker-build.yml or a packer-supported JS/PHP/Python app; or import a local OCI/docker archive with koto import)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no firecracker.yml image recipe found in %s (add firecracker.yml or a packer-supported JS/PHP/Python app; or import a local OCI/docker archive with koto import)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
-		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want firecracker-build.yml", ymlFile)
+		return errs.Fail(errs.ExitUsage, "unsupported recipe file %q: want firecracker.yml", ymlFile)
 	}
 
 	y, err := LoadKotoYML(ymlFile)
@@ -473,7 +473,7 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string, allowBuild bool) (*
 			return img, nil
 		}
 		if pullPolicy == "never" && !allowBuild {
-			return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store (koto never auto-pulls or auto-builds); pull it: koto pull %s, build it: koto build -f firecracker-build.yml -t %s ., or pass --pull missing / --build", imageArg, imageArg, imageArg)
+			return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store (koto never auto-pulls or auto-builds); pull it: koto pull %s, build it: koto build -f firecracker.yml -t %s ., or pass --pull missing / --build", imageArg, imageArg, imageArg)
 		}
 	}
 
@@ -495,7 +495,7 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string, allowBuild bool) (*
 	}
 
 	if pullPolicy == "never" {
-		return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store and no recipe for it in %s; build it: koto build -f firecracker-build.yml -t %s . or pull it: koto pull %s", imageArg, ymlPath, imageArg, imageArg)
+		return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store and no recipe for it in %s; build it: koto build -f firecracker.yml -t %s . or pull it: koto pull %s", imageArg, ymlPath, imageArg, imageArg)
 	}
 	// Explicit --pull: pull from the named public registry.
 	if pullRef, err := ResolvePullRef(imageArg); err == nil {
@@ -507,5 +507,5 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string, allowBuild bool) (*
 			return img, nil
 		}
 	}
-	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store; build it: koto build -f firecracker-build.yml -t %s . or pull it: koto pull %s", imageArg, imageArg, imageArg)
+	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store; build it: koto build -f firecracker.yml -t %s . or pull it: koto pull %s", imageArg, imageArg, imageArg)
 }

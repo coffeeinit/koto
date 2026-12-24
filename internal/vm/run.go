@@ -7,20 +7,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/coffeeinit/koto/internal/cli"
-	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/profile"
-	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
@@ -70,23 +66,14 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var buildImage bool
 	fs.Bool("build", &buildImage)
 	fs.Str("f,file", &ymlFile)
-	fs.Slice("e,env", &envs)
-	fs.Str("env-file", &envFile)
-	fs.Slice("p,publish", &ports)
-	fs.Slice("v,volume", &vols)
-	fs.Slice("tmpfs", &tmpfsSpecs)
 	var writableOverlay string
 	fs.Str("writable-overlay", &writableOverlay)
 	fs.Str("network,net", &netName)
 	fs.Str("ip", &ip)
 	fs.Slice("extra-network", &extraNetworks)
-	fs.Str("restart", &restart)
 	fs.Slice("label,l", &labels)
 
 	// OCI & Firecracker v1.19.0 flags
-	fs.Str("u,user", &user)
-	fs.Str("w,workdir", &workdir)
-	fs.Str("entrypoint", &entrypointStr)
 	fs.Str("stop-signal", &stopSignal)
 	fs.Int("stop-timeout", &stopTimeout)
 	fs.Str("cpu-template", &cpuTemplate)
@@ -123,11 +110,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var ttlStr, profileName string
 	var firewallWiden, forceCapacity bool
 	var replicas int
-	fs.Str("ttl,timeout", &ttlStr)
-	fs.Str("profile", &profileName)
-	fs.Bool("firewall-widen", &firewallWiden)
-	fs.Int("replicas", &replicas)
-	fs.Bool("force-capacity", &forceCapacity)
 	fs.Bool("allow-localhost", &allowLocalhost)
 	fs.Slice("dns", &dnsList)
 
@@ -135,17 +117,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var autostart bool
 	var cpuShares, logKeep int
 	var secretFiles, configFiles []string
-	fs.Str("liveness", &liveness)
-	fs.Str("readiness", &readiness)
-	fs.Str("startup", &startup)
-	fs.Bool("autostart", &autostart)
 	fs.Str("cpuset", &cpuset)
 	fs.Int("cpu-shares", &cpuShares)
 	fs.Str("disk-size", &diskSize)
 	fs.Str("log-max-size", &logMaxSize)
 	fs.Int("log-keep", &logKeep)
-	fs.Slice("secret", &secretFiles)
-	fs.Slice("config", &configFiles)
 	var netRxLimit, netTxLimit, diskBW, diskIOPS string
 	fs.Str("net-rx-limit", &netRxLimit)
 	fs.Str("net-tx-limit", &netTxLimit)
@@ -224,7 +200,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	var ymlKernel string
 	var isolateLocalhostPtr *bool
 	var ymlJailerChoice *bool // nil: firecracker.yml says nothing about the jailer
-	var ymlProf *image.YMLService
+	var ymlProf *image.YMLRunProfile
 	if loadedYML != nil {
 		// Apply passes --label com.koto.service=<svc>: that exact
 		// service wins over image match, so migrate (image app)
@@ -280,26 +256,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			if hostname == "" && prof.Hostname != "" {
 				hostname = prof.Hostname
 			}
-			if user == "" && prof.User != "" {
-				user = prof.User
-			}
-			if workdir == "" && prof.WorkingDir != "" {
-				workdir = prof.WorkingDir
-			}
-			if stopSignal == "" && prof.StopSignal != "" {
-				stopSignal = prof.StopSignal
-			}
 			if stopTimeout == 0 && prof.StopTimeout > 0 {
 				stopTimeout = prof.StopTimeout
-			}
-			if len(ports) == 0 && len(prof.Ports) > 0 {
-				ports = append(ports, prof.Ports...)
-			}
-			if len(vols) == 0 && len(prof.Volumes) > 0 {
-				vols = append(vols, prof.Volumes...)
-			}
-			if len(tmpfsSpecs) == 0 && len(prof.Tmpfs) > 0 {
-				tmpfsSpecs = append(tmpfsSpecs, prof.Tmpfs...)
 			}
 			if len(dnsList) == 0 && len(prof.DNS) > 0 {
 				dnsList = append(dnsList, prof.DNS...)
@@ -332,9 +290,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			if seccompFilter == "" && prof.SeccompFilter != "" {
 				seccompFilter = prof.SeccompFilter
 			}
-			if entrypointStr == "" && len(prof.Entrypoint) > 0 {
-				entrypointStr = strings.Join(prof.Entrypoint, " ")
-			}
 			if ip == "" && prof.IP != "" {
 				ip = prof.IP
 			}
@@ -360,19 +315,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 			}
 			if prof.Kernel != "" {
 				ymlKernel = prof.Kernel
-			}
-			if len(userCmd) == 0 && len(prof.Command) > 0 {
-				userCmd = prof.Command
-			}
-			if len(envs) == 0 && len(prof.Env) > 0 {
-				keys := make([]string, 0, len(prof.Env))
-				for ek := range prof.Env {
-					keys = append(keys, ek)
-				}
-				sort.Strings(keys)
-				for _, ek := range keys {
-					envs = append(envs, ek+"="+prof.Env[ek])
-				}
 			}
 		}
 	}
@@ -474,9 +416,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if len(storedCmd) == 0 {
 		storedCmd = img.Config.Cmd
 	}
-	if len(command) == 0 {
-		return errs.Fail(errs.ExitUsage, "no command: the image has no CMD/ENTRYPOINT and no COMMAND was given")
-	}
+	// No command required: guest boots image /sbin/init (or boot_args init=).
+	_ = command
 	if name == "" {
 		base := img.Name
 		if i := strings.LastIndex(base, "/"); i >= 0 {
@@ -720,7 +661,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 
 	// Validate seccomp mode & filter file
 	if seccompMode != "" {
-		normSec, serr := security.NormalizeMode(seccompMode)
+		normSec, serr := fc.SeccompNormalizeMode(seccompMode)
 		if serr != nil {
 			return serr
 		}
@@ -729,7 +670,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		seccompMode = "advanced"
 	}
 	if seccompFilter != "" {
-		if err := security.ValidateFilterFile(seccompFilter); err != nil {
+		if err := fc.ValidateSeccompFilterFile(seccompFilter); err != nil {
 			return err
 		}
 	}
@@ -774,14 +715,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	if cpus == 0 {
 		cpus = 1
-	}
-	if pname := config.LoadHostConfig().Profile; pname != "" {
-		if p, err := profile.Load(pname); err == nil {
-			if cpus == 1 {
-				cpus = p.CPUs
-			}
-			memMiB = p.MemoryMiB
-		}
 	}
 	if memoryStr != "" {
 		memMiB, err = util.ParseMemory(memoryStr)
@@ -956,10 +889,8 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Network: netName, DNS: dnsList,
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
 		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
-		Profile: profileName, TTLSeconds: ttlSeconds,
 		Restart: restart, AutoRemove: autoRemove,
-		HealthCheck: firstNonEmpty(liveness, readiness, startup),
-		Liveness:    liveness, Readiness: readiness, StartupProbe: startup,
+		Liveness: liveness, Readiness: readiness, StartupProbe: startup,
 		Autostart: autostart, CPUSet: cpuset, CPUShares: cpuShares,
 		DiskSize: diskSize, LogMaxSize: logMaxSize, LogKeep: logKeep,
 		RootRateLimiter: rootLimiter, RxRateLimiter: rxLimiter, TxRateLimiter: txLimiter,
@@ -974,7 +905,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 				cliOpts.BaseDir = filepath.Dir(abs)
 			}
 		}
-		if err := ApplyYMLService(v, *ymlProf, cliOpts); err != nil {
+		if err := ApplyYMLRunProfile(v, *ymlProf, cliOpts); err != nil {
 			return err
 		}
 		// The jailer spec pointer is shared with jailSpec; if
@@ -1002,11 +933,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	// Capacity admission: reject before allocating IP/UID/record
 	// when the host budget (docs/SCALE.md) is full. --force-capacity
 	// is the documented operator override.
-	if !forceCapacity {
-		if cerr := CapacityReport().Check(cpus, memMiB); cerr != nil {
-			return errs.Fail(errs.ExitFailed, "%v", cerr)
-		}
-	}
+	_ = forceCapacity // capacity admission removed
 	// Per-VM jailer UID/GID unless the user pinned one.
 	if jailSpec != nil && jailerUID == 0 {
 		uid, uerr := allocateJailerUID()
@@ -1218,7 +1145,7 @@ type YMLHydrateOpts struct {
 // after post-create hydration (apply).
 func SyncJailerSpec(name string, spec *jailer.Spec) { syncJailerSpec(name, spec) }
 
-// ApplyYMLService hydrates a VM record from a parsed firecracker.yml service:
+// ApplyYMLRunProfile hydrates a VM record from a parsed firecracker.yml service:
 // the legacy shortcut blocks and the canonical firecracker: block
 // (already folded together by the parser), plus drives/pmem/
 // passthrough/boot/init/protected/locked/annotations. Both
@@ -1228,7 +1155,7 @@ func SyncJailerSpec(name string, spec *jailer.Spec) { syncJailerSpec(name, spec)
 // Machine sizing (cpus/memory/smt/template/huge_pages/track_dirty/
 // pcie) is folded into the flat service fields by the parser and
 // applied by the existing flag hydration before the record exists.
-func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
+func ApplyYMLRunProfile(v *KotoVM, s image.YMLRunProfile, opts YMLHydrateOpts) error {
 	if v == nil {
 		return nil
 	}
@@ -1512,6 +1439,9 @@ func ApplyYMLService(v *KotoVM, s image.YMLService, opts YMLHydrateOpts) error {
 		v.Enclave = e
 	}
 	if f.NetworkInterface != nil {
+		if v.Network == "" || v.Network == "none" {
+			v.Network = "nat"
+		}
 		ni := f.NetworkInterface
 		if ni.HostDevName != "" {
 			v.Eth0HostDev = ni.HostDevName

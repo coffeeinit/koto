@@ -11,58 +11,12 @@ import (
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
-	"github.com/coffeeinit/koto/internal/host"
-	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/supervisor"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
-// consoleCmd implements koto console <attach|detach|logs|inspect> NAME (or koto console NAME).
-func consoleCmd(rest []string) error {
-	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, cli.UsageConsole)
-	}
-	if len(rest) == 1 {
-		switch rest[0] {
-		case "attach", "detach", "logs", "inspect":
-			return errs.Fail(errs.ExitUsage, cli.UsageConsole)
-		}
-		return vm.AttachCmd(rest)
-	}
-	verb, args := rest[0], rest[1:]
-	switch verb {
-	case "attach":
-		return vm.AttachCmd(args)
-	case "logs":
-		return vm.LogsCmd(args)
-	case "inspect":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageConsoleInspect)
-		}
-		v, err := vm.Load(args[0])
-		if err != nil {
-			return err
-		}
-		util.Outf("vm=%s state=%s console=%s api=%s vsock=%s", v.Name, v.State, vm.ConsolePath(v.Name), vm.APIPath(v.Name), vm.VsockPathOf(v))
-		return nil
-	case "detach":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageConsoleDetach)
-		}
-		if _, err := vm.Load(args[0]); err != nil {
-			return err
-		}
-		util.Outf("detached %s (press Ctrl-] in active console)", args[0])
-		return nil
-	default:
-		return vm.AttachCmd(rest)
-	}
-}
-
-// supervisorCmd is internal. Detached VMs run "koto supervisor NAME" or "koto supervisor NAME restore LABEL".
-// No args (or a bad shape) is a usage error; it never supervises an
-// empty name. help/--help/-h are answered centrally in dispatch.
+// supervisorCmd internal process entry.
 func supervisorCmd(rest []string) error {
 	if len(rest) == 1 && rest[0] != "" {
 		return supervisor.Supervise(rest[0], "", false)
@@ -73,53 +27,6 @@ func supervisorCmd(rest []string) error {
 	return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["supervisor"])
 }
 
-// checkpointGroup implements koto checkpoint create|restore|ls as aliases of snapshot commands.
-// Flags pass through to the snapshot command unchanged, so every
-// snapshot create/restore/ls flag works on the checkpoint spelling:
-//
-//	koto checkpoint create VM [--label L] [--diff] [--sync-files]
-//	koto checkpoint restore ID [restore flags]
-//	koto checkpoint restore VM --label L [restore flags]
-//	koto checkpoint ls [VM] [list flags]
-func checkpointGroup(rest []string) error {
-	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
-	}
-	verb, args := rest[0], rest[1:]
-	switch verb {
-	case "ls", "list":
-		return snapshot.Group(append([]string{"ls"}, args...), snapshotHooks())
-	case "create":
-		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
-		}
-		return snapshot.Group(append([]string{"create"}, args...), snapshotHooks())
-	case "restore":
-		if len(args) < 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageCheckpoint, verb)
-		}
-		// VM --label L form (or VM/LABEL): pass through as-is.
-		for _, a := range args {
-			if a == "--label" || a == "--name" || strings.HasPrefix(a, "--label=") || strings.HasPrefix(a, "--name=") {
-				return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
-			}
-		}
-		if vmName, label, ok := strings.Cut(args[0], "/"); ok && vmName != "" && label != "" {
-			return snapshot.Group(append([]string{"restore"}, args...), snapshotHooks())
-		}
-		// Bare checkpoint ID: find its VM, forward the remaining flags.
-		for _, v := range vm.List() {
-			if util.FileExists(filepath.Join(vm.Dir(v.Name), "snapshots", args[0], "snapshot.json")) {
-				return snapshot.Group(append([]string{"restore", v.Name, "--label", args[0]}, args[1:]...), snapshotHooks())
-			}
-		}
-		return errs.NotFound("checkpoint", args[0])
-	}
-	return errs.Fail(errs.ExitUsage, cli.UsageCheckpointC11D)
-}
-
-// firecrackerVersionJSON is the stable --json shape for
-// koto firecracker version|info (UI-ready; fields never rename).
 type firecrackerVersionJSON struct {
 	Name          string `json:"name"`
 	Version       string `json:"version"`
@@ -421,70 +328,6 @@ func cpuTemplateGroup(rest []string) error {
 }
 
 // metricsGroup implements koto metrics host|node|firecracker.
-func metricsGroup(rest []string) error {
-	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, cli.UsageMetrics)
-	}
-	switch rest[0] {
-	case "prometheus":
-		fmt.Print(vm.PrometheusMetrics())
-		return nil
-	case "host":
-		return host.MetricsHostCmd(rest[1:])
-	case "node":
-		// NAME optional; the old required-NAME form keeps working.
-		return host.MetricsNodeCmd(rest[1:])
-	case "firecracker":
-		// Firecracker has no GET /metrics; koto configures a per-VM
-		// metrics file (PUT /metrics) and reads the latest record.
-		// --flush writes a fresh record first.
-		var name string
-		flush, asJSON, raw := false, false, false
-		for _, arg := range rest[1:] {
-			switch arg {
-			case "--flush":
-				flush = true
-			case "--json":
-				asJSON = true
-			case "--raw":
-				raw = true
-			default:
-				if name != "" || len(arg) > 0 && arg[0] == '-' {
-					return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
-				}
-				name = arg
-			}
-		}
-		if name == "" {
-			return errs.Fail(errs.ExitUsage, cli.UsageMetricsFirecracker)
-		}
-		line, err := vm.FirecrackerMetrics(name, flush)
-		if err != nil {
-			return err
-		}
-		if raw {
-			util.Outf("%s", line)
-			return nil
-		}
-		if asJSON {
-			out, err := vm.MetricsJSON(line)
-			if err != nil {
-				return err
-			}
-			util.Outf("%s", out)
-			return nil
-		}
-		out, err := vm.FormatMetricsHuman(name, line)
-		if err != nil {
-			return err
-		}
-		util.Outf("%s", out)
-		return nil
-	}
-	return errs.Fail(errs.ExitUsage, "unknown metrics command %q", rest[0])
-}
-
-// validBitmap checks a cpu-config bitmap string: "0b" + up to n chars of 0/1/x.
 func validBitmap(b string, n int) error {
 	if !strings.HasPrefix(b, "0b") || len(b) <= 2 || len(b)-2 > n {
 		return errs.Fail(errs.ExitUsage, "invalid bitmap %q (want 0b + up to %d chars of 0/1/x)", b, n)

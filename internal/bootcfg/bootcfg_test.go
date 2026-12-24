@@ -13,8 +13,8 @@ func TestBuildBootArgsPCIAndInitOptions(t *testing.T) {
 	if !strings.Contains(noPCI, "pci=off") {
 		t.Fatalf("expected pci=off when PCIEnabled=false, got %q", noPCI)
 	}
-	if !strings.Contains(noPCI, "rootfstype=squashfs") || !strings.Contains(noPCI, "init=/koto-init") {
-		t.Fatalf("expected default squashfs and /koto-init, got %q", noPCI)
+	if !strings.Contains(noPCI, "rootfstype=squashfs") || !strings.Contains(noPCI, "init=/sbin/init") {
+		t.Fatalf("expected default squashfs and /sbin/init, got %q", noPCI)
 	}
 
 	withPCI := BuildBootArgs(BootArgsOptions{
@@ -39,52 +39,34 @@ func TestBuildBootArgsPCIAndInitOptions(t *testing.T) {
 	}
 }
 
-func TestSquashfsWritableTmpfsDefaults(t *testing.T) {
-	got := DefaultWritableTmpfs([]GuestMount{{Path: "/var/log", FSType: "tmpfs", SizeBytes: 123}})
-	if len(got) != 4 {
-		t.Fatalf("want 4 defaults (user /var/log kept), got %+v", got)
-	}
-	for _, m := range got {
-		if m.Path == "/var/log" || m.SizeBytes == 0 || m.Mode == "" {
-			t.Fatalf("bad default %+v", m)
-		}
-	}
-}
-
-func TestValidateConfigInputVhostAndDuplicates(t *testing.T) {
-	base := ConfigInput{RootfsPath: "/r.img", ConfigDrivePath: "/c.img"}
+func TestValidateDriveInputVhostAndDuplicates(t *testing.T) {
+	base := DriveInput{RootfsPath: "/r.img"}
 	cases := []struct {
 		name string
-		in   ConfigInput
+		in   DriveInput
 	}{
-		{"empty rootfs", ConfigInput{ConfigDrivePath: "/c.img"}},
-		{"socket relative", func() ConfigInput {
+		{"empty rootfs", DriveInput{}},
+		{"socket relative", func() DriveInput {
 			in := base
 			in.Mounts = []MountInput{{Socket: "rel.sock", Dest: "/data"}}
 			return in
 		}()},
-		{"socket+volume", func() ConfigInput {
+		{"socket+volume", func() DriveInput {
 			in := base
 			in.Mounts = []MountInput{{Socket: "/run/v.sock", Volume: "data", Dest: "/data"}}
 			return in
 		}()},
-		{"dup drive id", func() ConfigInput {
+		{"dup drive id", func() DriveInput {
 			in := base
 			in.Mounts = []MountInput{{DriveID: "rootfs", VolumePath: "/d.img", Dest: "/data"}}
 			return in
 		}()},
-		{"dup dest", func() ConfigInput {
+		{"dup dest", func() DriveInput {
 			in := base
 			in.Mounts = []MountInput{{VolumePath: "/a.img", Dest: "/data"}, {VolumePath: "/b.img", Dest: "/data"}}
 			return in
 		}()},
-		{"tmpfs collides", func() ConfigInput {
-			in := base
-			in.Mounts = []MountInput{{VolumePath: "/a.img", Dest: "/tmp"}}
-			in.Tmpfs = []TmpfsInput{{Path: "/tmp"}}
-			return in
-		}()},
-		{"overlay overflow", func() ConfigInput {
+		{"overlay overflow", func() DriveInput {
 			in := base
 			in.WritableOverlayPath = "/o.img"
 			for i := 0; i < 24; i++ {
@@ -94,13 +76,13 @@ func TestValidateConfigInputVhostAndDuplicates(t *testing.T) {
 		}()},
 	}
 	for _, tc := range cases {
-		if err := validateConfigInput(tc.in); err == nil {
+		if err := validateDriveInput(tc.in); err == nil {
 			t.Errorf("%s: must error, not silently drop", tc.name)
 		}
 	}
 	ok := base
 	ok.Mounts = []MountInput{{Socket: "/run/vhost.sock", Dest: "/data"}}
-	if err := validateConfigInput(ok); err != nil {
+	if err := validateDriveInput(ok); err != nil {
 		t.Errorf("valid vhost socket drive rejected: %v", err)
 	}
 }

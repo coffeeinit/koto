@@ -1,0 +1,42 @@
+# Full official Firecracker FullVmConfiguration (15 top keys) + koto 2 extras.
+# build: ext4/squashfs builder. networking.firewall: host nft.
+# serial is NOT a FullVmConfiguration key (separate PUT /serial); see test variant.
+# enclave/pmem/device-passthrough need host support; parser-valid, boot may reject.
+build: {name: full-app, tag: latest, from: "oci://alpine:3.20", format: squashfs}
+balloon: {amount_mib: 128, deflate_on_oom: true, stats_polling_interval_s: 5, free_page_reporting: true, free_page_hinting: false}
+drives:
+  - drive_id: rootfs
+    path_on_host: full-app.squashfs
+    is_root_device: true
+    is_read_only: true
+    io_engine: Async
+    cache_type: Writeback
+    num_queues: 2
+  - drive_id: data
+    path_on_host: /srv/data.ext4
+    is_root_device: false
+    is_read_only: false
+boot-source: {kernel_image_path: /var/koto/vmlinux, boot_args: "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/sbin/init"}
+cpu-config:
+  kvm_capabilities: ["121"]
+  cpuid_modifiers: [{leaf: "0x1", subleaf: "0x0", flags: 0, modifiers: [{register: eax, bitmap: "0b1"}]}]
+  msr_modifiers: [{addr: "0x10", bitmap: "0b1"}]
+enclave: {cpu_ids: [0, 1], debug_mode: false, direct_mode: false, cpu_overcommit: false, cpu_accounting: true, hotplug_mode: false, numa_nodes: [{parent_numa: 0, vcpu_count: 2, mem_size_mib: 512}]}
+logger: {log_path: /var/log/koto/full.log, level: Info, show_level: true, show_log_origin: true}
+machine-config: {vcpu_count: 2, mem_size_mib: 512, smt: false, cpu_template: None, huge_pages: None, track_dirty_pages: true, pcie_hotplug_ports: 4}
+metrics: {metrics_path: /var/log/koto/full.metrics, emit_id: true, properties: {app: full-app}}
+memory-hotplug: {total_size_mib: 1024, slot_size_mib: 128, block_size_mib: 2}
+mmds-config: {version: V2, ipv4_address: 169.254.169.254, network_interfaces: [eth0], imds_compat: false, disable_host_get: true}
+network-interfaces:
+  - iface_id: eth0
+    host_dev_name: tap-full-app
+    guest_mac: "06:00:AC:10:00:02"
+    mtu: 1500
+    rx_rate_limiter: {bandwidth: {size: 10485760, refill_time: 1000}}
+    tx_rate_limiter: {bandwidth: {size: 10485760, refill_time: 1000}}
+pmem: [{id: pmem0, path_on_host: /srv/pmem.img, root_device: false, read_only: true}]
+vsock: {guest_cid: 3, uds_path: /run/koto/full.vsock}
+entropy: {rate_limiter: {bandwidth: {size: 1048576, refill_time: 1000}}}
+device-passthrough: [{id: gpu0, sbdf: "0000:01:00.0"}]
+networking:
+  firewall: {mode: allowlist, allow_out: ["1.1.1.1/32:443/tcp"], allow_in: ["127.0.0.1/32:8080/tcp"]}

@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// staticServeCmd serves ./dist (SPA fallback to index.html) on 8080
-// using only node builtins — no npx download at VM runtime.
-const staticServeCmd = "node -e \"const h=require('http'),f=require('fs'),p=require('path');const t={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon'};h.createServer((q,r)=>{let u=decodeURIComponent(q.url.split('?')[0]);let fp=p.join('dist',u==='/'?'index.html':u);if(!fp.startsWith('dist')||!f.existsSync(fp)||f.statSync(fp).isDirectory())fp='dist/index.html';r.writeHead(200,{'Content-Type':t[p.extname(fp)]||'application/octet-stream'});f.createReadStream(fp).pipe(r)}).listen(8080,'0.0.0.0',()=>console.log('serving dist on 8080'))\""
+// staticServeCmd serves ./dist on 8080 with busybox httpd (already in alpine base).
+// Runtime rootfs is pruned to dist + busybox; no node/npm/node_modules.
+const staticServeCmd = "busybox httpd -f -p 8080 -h /app/dist"
 
 func exists(dir, name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 

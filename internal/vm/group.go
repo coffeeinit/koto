@@ -2,7 +2,6 @@ package vm
 
 import (
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -421,43 +420,6 @@ func LockCmd(verb string, rest []string) error {
 	return nil
 }
 
-// RestartPolicyCmd implements koto vm restart-policy set NAME POLICY.
-func RestartPolicyCmd(rest []string) error {
-	if len(rest) != 3 || rest[0] != "set" {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmRestartPolicySet)
-	}
-	v, err := Load(rest[1])
-	if err != nil {
-		return err
-	}
-	if rest[2] != "no" && rest[2] != "on-failure" && rest[2] != "always" {
-		return errs.Fail(errs.ExitUsage, "invalid restart policy %q", rest[2])
-	}
-	v.Restart = rest[2]
-	if err := saveOrFail(v); err != nil {
-		return err
-	}
-	util.Outf("%s", v.Name)
-	return nil
-}
-
-// HealthCheckCmd implements koto vm health-check set NAME COMMAND.
-func HealthCheckCmd(rest []string) error {
-	if len(rest) != 3 || rest[0] != "set" {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmHealthCheckSet)
-	}
-	v, err := Load(rest[1])
-	if err != nil {
-		return err
-	}
-	v.HealthCheck = rest[2]
-	if err := saveOrFail(v); err != nil {
-		return err
-	}
-	util.Outf("%s", v.Name)
-	return nil
-}
-
 // PowerCmd implements koto vm shutdown|halt|reboot NAME.
 // shutdown stops the VM, halt kills it, and reboot restarts it.
 func PowerCmd(verb string, rest []string, c Cmds) error {
@@ -523,6 +485,8 @@ func RootfsCmd(rest []string) error {
 // must be stopped: Firecracker cannot change these on a running VM.
 // All references are validated before anything is mutated.
 func PresetCmd(rest []string) error {
+	// koto vm preset apply VM PRESET: apply a stored preset/profile
+	// (koto preset create) to a stopped VM record.
 	if len(rest) != 3 || rest[0] != "apply" {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmPresetApply)
 	}
@@ -530,120 +494,47 @@ func PresetCmd(rest []string) error {
 	if err != nil {
 		return err
 	}
+	if v.State == "running" || v.State == "paused" || v.State == "starting" {
+		return errs.Fail(errs.ExitFailed, "stop vm %s before applying a preset", v.Name)
+	}
 	p, err := profile.Load(rest[2])
 	if err != nil {
 		return err
 	}
-	if v.State == "running" || v.State == "paused" {
-		return errs.Fail(errs.ExitFailed, "stop vm %s before applying preset %s", v.Name, p.Name)
+	if p.CPUs > 0 {
+		v.CPUs = p.CPUs
 	}
-	if err := p.Validate(); err != nil {
-		return err
+	if p.MemoryMiB > 0 {
+		v.MemoryMiB = p.MemoryMiB
 	}
-
-	// Resolve/validate everything first; mutate only on success.
-	kernelPath := v.Kernel
 	if p.Kernel != "" {
-		if k, kerr := kernel.Load(p.Kernel); kerr == nil {
-			kernelPath = k.Path
-		} else if util.FileExists(p.Kernel) {
-			kernelPath = p.Kernel
-		} else {
-			return errs.Fail(errs.ExitNotFound, "preset %s kernel %q: not an installed kernel name or existing file", p.Name, p.Kernel)
-		}
+		v.Kernel = p.Kernel
 	}
-	imageRef := v.Image
-	rootfsFormat := v.RootfsFormat
 	if p.Rootfs != "" {
-		img, ierr := image.ResolveImage(p.Rootfs)
-		if ierr != nil {
-			return ierr
-		}
-		if p.RootfsFormat != "" && img.RootfsFormat != "" && img.RootfsFormat != p.RootfsFormat {
-			return errs.Fail(errs.ExitFailed, "preset %s rootfs-format %s does not match image %s rootfs format %s",
-				p.Name, p.RootfsFormat, img.Ref().String(), img.RootfsFormat)
-		}
-		imageRef = img.Ref().String()
-		if img.RootfsFormat != "" {
-			rootfsFormat = img.RootfsFormat
-		}
+		v.Image = p.Rootfs
 	}
 	if p.RootfsFormat != "" {
-		if p.Rootfs == "" && imageRef != "" {
-			if img, ierr := image.ResolveImage(imageRef); ierr == nil &&
-				img.RootfsFormat != "" && img.RootfsFormat != p.RootfsFormat {
-				return errs.Fail(errs.ExitFailed, "preset %s rootfs-format %s does not match vm %s image %s rootfs format %s",
-					p.Name, p.RootfsFormat, v.Name, imageRef, img.RootfsFormat)
-			}
-		}
-		rootfsFormat = p.RootfsFormat
+		v.RootfsFormat = p.RootfsFormat
 	}
-	for _, d := range p.Drives {
-		info, serr := os.Stat(d.Path)
-		if serr != nil || !info.Mode().IsRegular() {
-			return errs.Fail(errs.ExitNotFound, "preset %s drive %s: %s is not an existing file", p.Name, d.ID, d.Path)
-		}
-	}
-	var newNet *network.Network
-	if p.Network != "" && p.Network != v.Network && p.Network != "none" {
-		if p.Network == errs.DefaultNetworkName {
-			newNet, err = network.EnsureDefault()
-		} else {
-			newNet, err = network.Load(p.Network)
-		}
-		if err != nil {
-			return err
-		}
-	}
-
-	// Network move: allocate before mutating membership.
-	if p.Network != "" && p.Network != v.Network {
-		if p.Network == "none" {
-			if old, oerr := network.Load(v.Network); oerr == nil {
-				old.Members = util.RemoveString(old.Members, v.Name)
-				_ = network.Save(old)
-			}
-			v.Network, v.IP = "none", ""
-		} else {
-			ip, ierr := network.NextFreeIP(newNet, usedIPs(newNet.Name))
-			if ierr != nil {
-				return ierr
-			}
-			if v.Network != "none" && v.Network != "" {
-				if old, oerr := network.Load(v.Network); oerr == nil {
-					old.Members = util.RemoveString(old.Members, v.Name)
-					_ = network.Save(old)
-				}
-			}
-			v.Network, v.IP = newNet.Name, ip
-			newNet.Members = util.AppendUnique(newNet.Members, v.Name)
-			if err := network.Save(newNet); err != nil {
-				return errs.Fail(errs.ExitFailed, "%v", err)
-			}
-		}
-	}
-
-	v.CPUs, v.MemoryMiB, v.Preset = p.CPUs, p.MemoryMiB, p.Name
-	v.Kernel = kernelPath
-	v.Image = imageRef
-	v.RootfsFormat = rootfsFormat
 	if p.BootArgs != "" {
 		v.BootArgs = p.BootArgs
 	}
+	if p.Network != "" {
+		v.Network = p.Network
+	}
 	for _, d := range p.Drives {
-		mount := VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly}
 		replaced := false
 		for i, m := range v.Mounts {
 			if m.DriveID == d.ID {
-				v.Mounts[i] = mount
+				v.Mounts[i] = VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly}
 				replaced = true
-				break
 			}
 		}
 		if !replaced {
-			v.Mounts = append(v.Mounts, mount)
+			v.Mounts = append(v.Mounts, VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly})
 		}
 	}
+	v.Preset = p.Name
 	if err := saveOrFail(v); err != nil {
 		return err
 	}
@@ -652,8 +543,63 @@ func PresetCmd(rest []string) error {
 	return nil
 }
 
-// DiskCmd implements koto vm disk resize NAME DRIVE-ID --size SIZE.
-// Only resize is built. grow-fs needs a guest operation that is not in the agent protocol.
+// RestartPolicyCmd: koto vm restart-policy set NAME POLICY|show NAME.
+func RestartPolicyCmd(rest []string) error {
+	if len(rest) == 2 && rest[0] == "show" {
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", v.Restart)
+		return nil
+	}
+	if len(rest) != 3 || rest[0] != "set" {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmRestartPolicySet)
+	}
+	switch rest[2] {
+	case "no", "on-failure", "always", "unless-stopped":
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid restart policy %q (no|on-failure|always|unless-stopped)", rest[2])
+	}
+	v, err := Load(rest[1])
+	if err != nil {
+		return err
+	}
+	v.Restart = rest[2]
+	if err := saveOrFail(v); err != nil {
+		return err
+	}
+	util.Outf("%s", v.Name)
+	return nil
+}
+
+// HealthCheckCmd: koto vm health-check set NAME COMMAND...|show NAME.
+// Stored on the record; guest /sbin/init or host monitoring runs it
+// (no guest agent to exec it from the host).
+func HealthCheckCmd(rest []string) error {
+	if len(rest) == 2 && rest[0] == "show" {
+		v, err := Load(rest[1])
+		if err != nil {
+			return err
+		}
+		util.Outf("%s", v.Liveness)
+		return nil
+	}
+	if len(rest) < 3 || rest[0] != "set" {
+		return errs.Fail(errs.ExitUsage, cli.UsageVmHealthCheckSet)
+	}
+	v, err := Load(rest[1])
+	if err != nil {
+		return err
+	}
+	v.Liveness = strings.Join(rest[2:], " ")
+	if err := saveOrFail(v); err != nil {
+		return err
+	}
+	util.Outf("%s", v.Name)
+	return nil
+}
+
 func DiskCmd(rest []string) error {
 	if len(rest) < 3 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmDisk)
