@@ -80,7 +80,7 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	if b := find("PUT", "/network-interfaces/eth1"); b == nil || b["rx_rate_limiter"] == nil || b["tx_rate_limiter"] == nil {
 		t.Fatalf("eth1 boot = %v", b)
 	}
-	if b := find("PUT", "/vsock"); b == nil || b["vsock_id"] != "vsock7" || b["guest_cid"] != float64(9) {
+	if b := find("PUT", "/vsock"); b == nil || b["vsock_id"] != nil || b["guest_cid"] != float64(9) { // vsock_id deprecated: never sent
 		t.Fatalf("vsock boot = %v", b)
 	}
 	if b := find("PATCH", "/hotplug/memory"); b == nil || b["requested_size_mib"] != float64(512) {
@@ -94,8 +94,11 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	if b := find("PUT", "/drives/data"); b == nil || b["is_root_device"] != true {
 		t.Fatalf("mount IsRoot boot = %v", b)
 	}
-	// Hotplug PATCH must come after the PUT.
-	putIdx, patchIdx := -1, -1
+	// Hotplug routing order (Firecracker): PUT config pre-boot,
+	// InstanceStart, then PATCH requested_size post-start.
+	// PATCH before start is rejected: "requested operation not
+	// supported before starting microVM".
+	putIdx, patchIdx, startIdx := -1, -1, -1
 	for i, r := range seen {
 		if r.method == "PUT" && r.path == "/hotplug/memory" {
 			putIdx = i
@@ -103,8 +106,11 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 		if r.method == "PATCH" && r.path == "/hotplug/memory" {
 			patchIdx = i
 		}
+		if r.method == "PUT" && r.path == "/actions" {
+			startIdx = i
+		}
 	}
-	if putIdx < 0 || patchIdx < putIdx {
-		t.Fatalf("hotplug order put=%d patch=%d", putIdx, patchIdx)
+	if putIdx < 0 || startIdx < putIdx || patchIdx < startIdx {
+		t.Fatalf("hotplug order put=%d start=%d patch=%d (want put < start < patch)", putIdx, startIdx, patchIdx)
 	}
 }

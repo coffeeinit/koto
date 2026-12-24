@@ -172,3 +172,16 @@ func TestRunStopsOnCancelAndRetries(t *testing.T) {
 		t.Fatal()
 	}
 }
+
+func TestValidateCentralURL(t *testing.T) {
+	for _, ok := range []string{"https://central.example.com", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+		if err := ValidateCentralURL(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"http://central.example.com", "http://10.0.0.5", "ftp://x", "central.example.com", ""} {
+		if err := ValidateCentralURL(bad); err == nil {
+			t.Errorf("%s accepted, want rejection", bad)
+		}
+	}
+}

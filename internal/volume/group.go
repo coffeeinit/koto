@@ -8,6 +8,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -52,10 +53,11 @@ func Group(rest []string, h Hooks) error {
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVolumeUsage)
 		}
-		if _, err := Load(args[0]); err != nil {
+		vol, err := Load(args[0])
+		if err != nil {
 			return err
 		}
-		util.Outf("%s", util.HumanSize(UsedBytes(args[0])))
+		util.Outf("%s", util.HumanSize(UsedBytes(vol.Name)))
 		return nil
 	case "cp":
 		if len(args) != 2 {
@@ -124,7 +126,11 @@ func createCmd(args []string) error {
 			return err
 		}
 		readOnly = true
-		if err := util.RunTool("mksquashfs", seed, outPath, "-comp", "zstd", "-noappend", "-no-progress", "-quiet"); err != nil {
+		args, err := image.DeterministicSquashfsArgs(seed, outPath, "zstd")
+		if err != nil {
+			return err
+		}
+		if err := util.RunTool("mksquashfs", args...); err != nil {
 			_ = os.Remove(outPath)
 			return err
 		}
@@ -234,6 +240,8 @@ func lsCmd(args []string, h Hooks) error {
 			break
 		}
 		rows = append(rows, map[string]any{
+			"ID":         util.ShortID(vol.ID),
+			"FullID":     vol.ID,
 			"Name":       vol.Name,
 			"Format":     vol.EffectiveFormat(),
 			"Size":       util.HumanSize(vol.Size),
@@ -243,11 +251,11 @@ func lsCmd(args []string, h Hooks) error {
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Format", Header: "FORMAT"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Format", Header: "FORMAT"},
 		{Key: "Size", Header: "SIZE"}, {Key: "Used", Header: "USED"},
 		{Key: "AttachedTo", Header: "ATTACHED TO"}, {Key: "Mount", Header: "MOUNT"},
 	}
-	return cli.RenderRows(rows, cols, lf, "Name")
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 func inspectCmd(args []string, h Hooks) error {
@@ -260,7 +268,7 @@ func inspectCmd(args []string, h Hooks) error {
 		if err != nil {
 			return err
 		}
-		free, ok := FreeBytes(name)
+		free, ok := FreeBytes(vol.Name)
 		freeStr := "unknown (dumpe2fs missing)"
 		if vol.EffectiveFormat() != "ext4" {
 			freeStr = "0B (" + vol.EffectiveFormat() + ")"
@@ -268,7 +276,7 @@ func inspectCmd(args []string, h Hooks) error {
 			freeStr = util.HumanSize(free)
 		}
 		var attached []string
-		for _, v := range AttachedTo(h, name) {
+		for _, v := range AttachedTo(h, vol.Name) {
 			attached = append(attached, v.Name)
 		}
 		objs = append(objs, struct {
@@ -277,7 +285,7 @@ func inspectCmd(args []string, h Hooks) error {
 			Free        string   `json:"Free"`
 			AttachedVMs []string `json:"AttachedVMs"`
 			Path        string   `json:"Path"`
-		}{vol, util.HumanSize(UsedBytes(name)), freeStr, attached, Path(name)})
+		}{vol, util.HumanSize(UsedBytes(vol.Name)), freeStr, attached, Path(vol.Name)})
 	}
 	return cli.InspectObjects(objs, "")
 }
@@ -305,7 +313,7 @@ func attachCmd(args []string, h Hooks) error {
 	if h.Attach == nil {
 		return errs.Fail(errs.ExitHost, "volume attach needs the VM package hooks")
 	}
-	return h.Attach(args[0], args[1], mount, readOnly)
+	return h.Attach(vol.Name, args[1], mount, readOnly)
 }
 
 func detachCmd(args []string, h Hooks) error {
@@ -319,7 +327,13 @@ func detachCmd(args []string, h Hooks) error {
 	if h.Detach == nil {
 		return errs.Fail(errs.ExitHost, "volume detach needs the VM package hooks")
 	}
-	return h.Detach(args[0], args[1])
+	name := args[0]
+	if vol, err := Load(name); err == nil {
+		name = vol.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
+	return h.Detach(name, args[1])
 }
 
 func resizeCmd(args []string, h Hooks) error {
@@ -408,14 +422,16 @@ func CloneVolume(src, dstName string, h Hooks) error {
 	if err := util.CopyFile(Path(source.Name), dstPath, 0o600); err != nil {
 		return errs.Fail(errs.ExitFailed, "clone: %v", err)
 	}
-	if err := Save(&Volume{
+	dst := &Volume{
+		ID:       "", // clone is a new object; never inherit the source ID
 		Name:     dstName,
 		Format:   source.EffectiveFormat(),
 		Label:    source.Label,
 		ReadOnly: source.ReadOnly,
 		Size:     source.Size,
 		Created:  util.NowStamp(),
-	}); err != nil {
+	}
+	if err := Save(dst); err != nil {
 		_ = Remove(dstName)
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -444,15 +460,15 @@ func checkCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := runCombined(p, "-fn", Path(args[0]))
+	out, err := runCombined(p, "-fn", Path(vol.Name))
 	if err != nil {
 		if code, ok := exitCode(err); ok && code == 1 {
-			util.Outf("%s: clean (minor issues noted)\n%s", args[0], strings.TrimSpace(out))
+			util.Outf("%s: clean (minor issues noted)\n%s", vol.Name, strings.TrimSpace(out))
 			return nil
 		}
-		return errs.Fail(errs.ExitFailed, "%s: filesystem check failed\n%s", args[0], strings.TrimSpace(out))
+		return errs.Fail(errs.ExitFailed, "%s: filesystem check failed\n%s", vol.Name, strings.TrimSpace(out))
 	}
-	util.Outf("%s: clean", args[0])
+	util.Outf("%s: clean", vol.Name)
 	return nil
 }
 
@@ -504,10 +520,14 @@ func rmCmd(args []string, h Hooks) error {
 	var firstErr error
 	seen := map[string]bool{}
 	for _, name := range args {
-		if seen[name] {
+		key := name
+		if vol, err := Load(name); err == nil {
+			key = vol.Name
+		}
+		if seen[key] {
 			continue
 		}
-		seen[name] = true
+		seen[key] = true
 		if err := rmOneVolume(name, force, h); err != nil {
 			util.Outf("volume rm: %v", err)
 			if firstErr == nil {
@@ -519,9 +539,11 @@ func rmCmd(args []string, h Hooks) error {
 }
 
 func rmOneVolume(name string, force bool, h Hooks) error {
-	if _, err := Load(name); err != nil {
+	vol, err := Load(name)
+	if err != nil {
 		return err
 	}
+	name = vol.Name // canonical: an ID prefix must not delete by prefix path
 	if att := AttachedTo(h, name); len(att) > 0 {
 		return errs.Fail(errs.ExitFailed, "volume %s is attached to %s; detach it first", name, att[0].Name)
 	}
@@ -587,7 +609,13 @@ func restoreCmd(args []string, h Hooks) error {
 	if len(args) != 1 || input == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageVolumeRestore)
 	}
-	return RestoreFile(args[0], input, force, h)
+	name := args[0]
+	if vol, err := Load(name); err == nil {
+		name = vol.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
+	return RestoreFile(name, input, force, h)
 }
 
 func snapshotCmd(args []string, h Hooks) error {
@@ -599,11 +627,12 @@ func snapshotCmd(args []string, h Hooks) error {
 		return CloneVolume(src.Name, src.Name+"-snapshot-"+timeStamp(), h)
 	}
 	if len(args) == 2 && args[0] == "ls" {
-		if _, err := Load(args[1]); err != nil {
+		src, err := Load(args[1])
+		if err != nil {
 			return err
 		}
 		for _, vol := range List() {
-			if strings.HasPrefix(vol.Name, args[1]+"-snapshot-") {
+			if strings.HasPrefix(vol.Name, src.Name+"-snapshot-") {
 				util.Outf("%s", vol.Name)
 			}
 		}

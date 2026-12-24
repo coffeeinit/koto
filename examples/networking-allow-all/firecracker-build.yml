@@ -1,0 +1,11 @@
+# Image build only: koto build -f firecracker-build.yml -t net-allow-all:latest .
+# networking.firewall here = baseline baked into the image.
+# networking.firewall mode allow-all: explicit user decision, all outbound
+# open, inbound deny unless allow_in/expose, metadata/LAN/loopback
+# still blocked. Baked OPEN + warnings. Dev only.
+name: net-allow-all
+from: oci://alpine:3.20
+cmd: ["sleep", "infinity"]
+networking:
+  firewall:
+    mode: allow-all

@@ -203,10 +203,23 @@ func RemoveFirewall(n *Network) error {
 	return nil
 }
 
-// FirewallCmd implements koto network firewall ls|add|rm.
+// FirewallCmd implements koto network firewall ls|add|rm NETWORK
+// [RULE] (network rules) and, disambiguated by the first argument,
+// the host-operator per-VM override commands:
+//
+//	koto network firewall allow add|remove|list VM [ENTRY] [--in] [--json]
+//	koto network firewall mode VM deny|allowlist|allow-all [--allow-all] [--json]
+//	koto network firewall reset VM [--json]
 func FirewallCmd(rest []string, h Hooks) error {
 	if len(rest) == 0 {
 		return errs.Fail(errs.ExitUsage, cli.UsageNetworkFirewall)
+	}
+	switch rest[0] {
+	case "allow", "mode", "reset":
+		if h.FirewallOverride == nil {
+			return errs.Fail(errs.ExitHost, "network firewall %s needs the VM package hooks", rest[0])
+		}
+		return h.FirewallOverride(rest)
 	}
 	verb, args := rest[0], rest[1:]
 	if verb == "ls" {

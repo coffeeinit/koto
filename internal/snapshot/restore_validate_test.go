@@ -105,7 +105,6 @@ func TestValidateRestoreRejects(t *testing.T) {
 		{name: "label slash", label: "a/b", want: "invalid snapshot name"},
 		{name: "bad mem backend", opts: restoreOptions{memBackend: "Bogus"}, want: "invalid --mem-backend"},
 		{name: "bad huge pages", opts: restoreOptions{hugePages: "1G"}, want: "invalid --huge-pages"},
-		{name: "uffd without mem-path", opts: restoreOptions{memBackend: "Uffd"}, want: "needs --mem-path"},
 		{name: "missing snapshot", label: "nope", want: "not found"},
 		{
 			name: "empty vmstate", want: "not a non-empty regular file",

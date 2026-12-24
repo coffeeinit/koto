@@ -1,0 +1,19 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
+# Image build only: koto build -f firecracker-build.yml -t python-pypi:latest .
+# networking.firewall here = baseline baked into the image.
+# Python agent: PyPI only. Cannot reach crates.io, npm, GitHub or any model API.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: python-pypi
+tag: latest
+from: oci://distroless/python3
+format: squashfs
+cmd: ["python3","-c","print(1)"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "pypi.org:443"
+      - "files.pythonhosted.org:443"
+    allow_in: []

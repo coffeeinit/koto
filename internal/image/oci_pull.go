@@ -1,9 +1,12 @@
 package image
 
+// Public OCI registry PULL client only (docker.io, ghcr.io, quay.io,
+// any Distribution v2 registry the user names). Koto has no registry
+// of its own: no push, no login/logout, no registry management.
+// Anonymous pull by default; private images via env only:
+// KOTO_PULL_TOKEN (bearer) or KOTO_PULL_USERNAME/KOTO_PULL_PASSWORD.
+
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,34 +22,36 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
-type ociDescriptor struct {
-	MediaType string `json:"mediaType"`
-	Digest    string `json:"digest"`
-	Size      int64  `json:"size"`
-	Platform  *struct {
-		OS           string `json:"os"`
-		Architecture string `json:"architecture"`
-	} `json:"platform,omitempty"`
+// envPullCreds returns optional pull credentials from the environment.
+// No credential store, no login command.
+func envPullCreds() (user, pass string, ok bool) {
+	user = os.Getenv("KOTO_PULL_USERNAME")
+	pass = os.Getenv("KOTO_PULL_PASSWORD")
+	return user, pass, user != "" && pass != ""
 }
 
-type ociManifest struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	MediaType     string          `json:"mediaType"`
-	Config        ociDescriptor   `json:"config"`
-	Layers        []ociDescriptor `json:"layers"`
-	Manifests     []ociDescriptor `json:"manifests"`
+func envPullToken() string { return os.Getenv("KOTO_PULL_TOKEN") }
+
+func isLoopbackHost(host string) bool {
+	h := host
+	if i := strings.LastIndex(h, ":"); i > 0 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	h = strings.Trim(h, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
-// Pull download tuning. No total client timeout: a large layer on a
 // slow link legitimately takes >60s (php layer stream died at the old
 // 60s http.Client.Timeout). Instead: dial/TLS/header timeouts, a
 // per-read idle watchdog, and per-layer retry with backoff. Completed
@@ -183,6 +188,9 @@ func remoteManifestDigest(ref ImageRef, stored string) (string, error) {
 }
 
 func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) (string, error) {
+	if os.Getenv("KOTO_NO_PULL") == "1" {
+		return "", errs.Fail(errs.ExitHost, "pull disabled (KOTO_NO_PULL=1): image must already be in the local store")
+	}
 	hc := pullHTTPClient()
 	m, manifestDigest, token, baseURL, repo, err := fetchManifest(hc, ref)
 	if err != nil {
@@ -211,23 +219,38 @@ func pullOCINative(ref ImageRef, bundleDir string, rep *progressReporter) (strin
 	cached := 0
 	for idx, layer := range m.Layers {
 		blobURL := fmt.Sprintf("%s/v2/%s/blobs/%s", baseURL, repo, layer.Digest)
+		short := util.ShortDigest(layer.Digest)
+		layerStart := time.Now()
+		// Truthful cache check first: CACHED only on a verified blob-cache hit.
+		if _, hit := cachedBlob(layer.Digest); hit {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size, Cached: true,
+				Message: fmt.Sprintf("=> CACHED %s %s", short, formatElapsed(0))})
+		} else {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size,
+				Message: fmt.Sprintf("=> downloading %s %s / %s", short, formatTransferSize(0), formatTransferSize(layer.Size))})
+		}
 		wasCached, err := fetchAndExtractLayer(hc, blobURL, layer.Digest, ref.Registry, token, rootfs)
 		if err != nil {
 			return "", err
 		}
-		note := ""
 		if wasCached {
 			cached++
 			deduped += layer.Size
-			note = " (cached, deduped)"
+		} else {
+			rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
+				Digest: layer.Digest, Size: layer.Size,
+				Message: fmt.Sprintf("=> downloading %s %s / %s %s", short, formatTransferSize(layer.Size), formatTransferSize(layer.Size), formatElapsed(time.Since(layerStart)))})
 		}
 		rep.emit(progressEvent{Stage: "layer", Status: "progress", Step: idx + 1, Total: len(m.Layers),
 			Digest: layer.Digest, Size: layer.Size, DedupedBytes: deduped, CachedLayers: cached,
-			Message: fmt.Sprintf("  layer %d/%d  %s (%s)%s", idx+1, len(m.Layers), util.ShortDigest(layer.Digest), util.HumanSize(layer.Size), note)})
+			ElapsedMs: time.Since(layerStart).Milliseconds(),
+			Message:   fmt.Sprintf("=> extracting %s %s", short, formatElapsed(time.Since(layerStart)))})
 	}
 	if deduped > 0 {
 		rep.emit(progressEvent{Stage: "dedup", Status: "completed", DedupedBytes: deduped, CachedLayers: cached,
-			Message: fmt.Sprintf("dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
+			Message: fmt.Sprintf("=> dedup: %d/%d layers already present, %s not downloaded", cached, len(m.Layers), util.HumanSize(deduped))})
 	}
 	return manifestDigest, nil
 }
@@ -259,16 +282,6 @@ func cachedBlob(digest string) (string, bool) {
 	return path, true
 }
 
-func pickPlatformManifest(list []ociDescriptor) string {
-	arch := runtime.GOARCH
-	for _, d := range list {
-		if d.Platform != nil && d.Platform.OS == "linux" && d.Platform.Architecture == arch {
-			return d.Digest
-		}
-	}
-	return list[0].Digest
-}
-
 func registryBaseURL(ref ImageRef) (baseURL, repo string) {
 	host := ref.Registry
 	repo = ref.Repo
@@ -284,136 +297,11 @@ func registryBaseURL(ref ImageRef) (baseURL, repo string) {
 		host = strings.TrimPrefix(host, "http://")
 	} else if strings.HasPrefix(host, "https://") {
 		host = strings.TrimPrefix(host, "https://")
-	} else if s := savedRegistryScheme(host); s != "" {
-		scheme = s
-	} else if state.IsLoopbackHost(host) || insecureRegistryAllowed(host) {
+	} else if isLoopbackHost(host) || insecureRegistryAllowed(host) {
 		scheme = "http"
 	}
 	host = strings.TrimRight(host, "/")
 	return scheme + "://" + host, repo
-}
-
-func savedRegistryScheme(host string) string {
-	cleanHost := strings.TrimRight(host, "/")
-	for _, entry := range loadRegistries() {
-		u := strings.TrimRight(strings.TrimSpace(entry.URL), "/")
-		if strings.HasPrefix(u, "http://") && strings.TrimPrefix(u, "http://") == cleanHost {
-			return "http"
-		}
-		if strings.HasPrefix(u, "https://") && strings.TrimPrefix(u, "https://") == cleanHost {
-			return "https"
-		}
-	}
-	return ""
-}
-
-// PushOCINative uploads an OCI config blob, tar layer blob, and image manifest to a Distribution v2 registry.
-func PushOCINative(ref ImageRef, layerTar, cfgData []byte, annotationRef string) (string, error) {
-	baseURL, repo := registryBaseURL(ref)
-	hc := &http.Client{Timeout: 120 * time.Second}
-
-	uploadBlob := func(payload []byte) (string, int64, error) {
-		sum := sha256.Sum256(payload)
-		digest := "sha256:" + hex.EncodeToString(sum[:])
-
-		startURL := fmt.Sprintf("%s/v2/%s/blobs/uploads/", baseURL, repo)
-		req, err := http.NewRequest(http.MethodPost, startURL, nil)
-		if err != nil {
-			return "", 0, errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		if u, tok, ok := state.RegistryCreds(ref.Registry); ok && ref.Registry != "" {
-			req.SetBasicAuth(u, tok)
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return "", 0, errs.Fail(errs.ExitHost, "registry %s: %v", startURL, err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-			return "", 0, errs.Fail(errs.ExitFailed, "start blob upload HTTP %d", resp.StatusCode)
-		}
-		loc := resp.Header.Get("Location")
-		if loc == "" {
-			return "", 0, errs.Fail(errs.ExitFailed, "registry missing upload Location header")
-		}
-		if !strings.HasPrefix(loc, "http://") && !strings.HasPrefix(loc, "https://") {
-			if !strings.HasPrefix(loc, "/") {
-				loc = "/" + loc
-			}
-			loc = baseURL + loc
-		}
-		sep := "?"
-		if strings.Contains(loc, "?") {
-			sep = "&"
-		}
-		putURL := loc + sep + "digest=" + url.QueryEscape(digest)
-		putReq, err := http.NewRequest(http.MethodPut, putURL, bytes.NewReader(payload))
-		if err != nil {
-			return "", 0, errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		putReq.Header.Set("Content-Type", "application/octet-stream")
-		if u, tok, ok := state.RegistryCreds(ref.Registry); ok && ref.Registry != "" {
-			putReq.SetBasicAuth(u, tok)
-		}
-		putResp, err := hc.Do(putReq)
-		if err != nil {
-			return "", 0, errs.Fail(errs.ExitHost, "upload blob %s: %v", digest, err)
-		}
-		defer putResp.Body.Close()
-		if putResp.StatusCode >= 300 {
-			body, _ := io.ReadAll(putResp.Body)
-			return "", 0, errs.Fail(errs.ExitFailed, "upload blob HTTP %d: %s", putResp.StatusCode, strings.TrimSpace(string(body)))
-		}
-		return digest, int64(len(payload)), nil
-	}
-
-	layerDigest, layerSize, err := uploadBlob(layerTar)
-	if err != nil {
-		return "", err
-	}
-	cfgDigest, cfgSize, err := uploadBlob(cfgData)
-	if err != nil {
-		return "", err
-	}
-
-	manifest := map[string]any{
-		"schemaVersion": 2,
-		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
-		"config": map[string]any{
-			"mediaType": "application/vnd.oci.image.config.v1+json",
-			"digest":    cfgDigest,
-			"size":      cfgSize,
-		},
-		"layers": []any{map[string]any{
-			"mediaType": "application/vnd.oci.image.layer.v1.tar",
-			"digest":    layerDigest,
-			"size":      layerSize,
-		}},
-		"annotations": map[string]string{"org.koto.image": annotationRef},
-	}
-	mData, _ := json.Marshal(manifest)
-	mSum := sha256.Sum256(mData)
-	mDigest := "sha256:" + hex.EncodeToString(mSum[:])
-
-	manifestURL := fmt.Sprintf("%s/v2/%s/manifests/%s", baseURL, repo, url.PathEscape(ref.Tag))
-	req, err := http.NewRequest(http.MethodPut, manifestURL, bytes.NewReader(mData))
-	if err != nil {
-		return "", errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	req.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-	if u, tok, ok := state.RegistryCreds(ref.Registry); ok && ref.Registry != "" {
-		req.SetBasicAuth(u, tok)
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", errs.Fail(errs.ExitHost, "put manifest %s: %v", manifestURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		return "", errs.Fail(errs.ExitFailed, "put manifest HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return mDigest, nil
 }
 
 func ociRequest(hc *http.Client, targetURL, accept, credHost, bearer string) ([]byte, string, error) {
@@ -469,9 +357,12 @@ func ociRequestMethod(hc *http.Client, method, targetURL, accept, credHost, bear
 		if accept != "" {
 			req.Header.Set("Accept", accept)
 		}
+		if tok == "" {
+			tok = envPullToken()
+		}
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
-		} else if u, pw, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+		} else if u, pw, ok := envPullCreds(); ok && credHost != "" {
 			req.SetBasicAuth(u, pw)
 		}
 		resp, err := hc.Do(req)
@@ -536,7 +427,7 @@ func fetchBearerToken(hc *http.Client, hdr, credHost string) (string, error) {
 	}
 	u.RawQuery = q.Encode()
 	req, _ := http.NewRequest("GET", u.String(), nil)
-	if user, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+	if user, tok, ok := envPullCreds(); ok && credHost != "" {
 		req.SetBasicAuth(user, tok)
 	}
 	resp, err := hc.Do(req)
@@ -555,18 +446,6 @@ func fetchBearerToken(hc *http.Client, hdr, credHost string) (string, error) {
 		return body.Token, nil
 	}
 	return body.AccessToken, nil
-}
-
-func verifyDigest(data []byte, expected string) error {
-	if expected == "" {
-		return nil
-	}
-	sum := sha256.Sum256(data)
-	actual := "sha256:" + hex.EncodeToString(sum[:])
-	if actual != expected {
-		return errs.Fail(errs.ExitFailed, "digest mismatch: expected %s, got %s", expected, actual)
-	}
-	return nil
 }
 
 func downloadAndExtractLayer(hc *http.Client, blobURL, expectedDigest, credHost, bearer, rootfs string) error {
@@ -616,9 +495,12 @@ func fetchAndExtractLayerOnce(hc *http.Client, blobURL, expectedDigest, credHost
 	if err != nil {
 		return false, errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	if bearer == "" {
+		bearer = envPullToken()
+	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
-	} else if u, tok, ok := state.RegistryCreds(credHost); ok && credHost != "" {
+	} else if u, tok, ok := envPullCreds(); ok && credHost != "" {
 		req.SetBasicAuth(u, tok)
 	}
 	resp, err := hc.Do(req)
@@ -640,7 +522,7 @@ func fetchAndExtractLayerOnce(hc *http.Client, blobURL, expectedDigest, credHost
 				return false, errs.Fail(errs.ExitHost, "download layer: %v", err)
 			}
 		} else {
-			return false, errs.Fail(errs.ExitFailed, "download layer HTTP 401 (run koto registry login %s)", credHost)
+			return false, errs.Fail(errs.ExitFailed, "download layer HTTP 401 from %s (private image? set KOTO_PULL_TOKEN or KOTO_PULL_USERNAME/KOTO_PULL_PASSWORD)", credHost)
 		}
 	}
 	defer resp.Body.Close()
@@ -690,337 +572,6 @@ func fetchAndExtractLayerOnce(hc *http.Client, blobURL, expectedDigest, credHost
 }
 
 // extractBlobFile extracts a (possibly gzipped) layer tar from disk.
-func extractBlobFile(path, rootfs string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	defer f.Close()
-	var rdr io.Reader = f
-	magic := make([]byte, 2)
-	n, _ := f.Read(magic)
-	_, _ = f.Seek(0, io.SeekStart)
-	if n == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, gerr := gzip.NewReader(f)
-		if gerr != nil {
-			return errs.Fail(errs.ExitFailed, "gzip layer: %v", gerr)
-		}
-		defer gz.Close()
-		rdr = gz
-	}
-	return extractOCITar(rdr, rootfs)
-}
-
-// tarPerm converts a tar header mode to a plain permission mask.
-// Header modes may carry unix file-type bits (0o41777 for a sticky
-// dir), setuid/setgid/sticky bits (0o1777), or Go FileMode type bits
-// (os.ModeSticky); os.Root.MkdirAll/OpenFile reject anything beyond
-// 0o777 with "unsupported file mode". Perm() strips all of it;
-// applyTarMeta's chmod restores setuid/setgid/sticky afterwards.
-func tarPerm(mode int64) os.FileMode {
-	if p := os.FileMode(mode).Perm(); p != 0 {
-		return p
-	}
-	return 0o755
-}
-
-func extractOCITar(r io.Reader, rootfs string) error {
-	root, err := os.OpenRoot(rootfs)
-	if err != nil {
-		return fmt.Errorf("open OCI rootfs: %w", err)
-	}
-	defer root.Close()
-
-	return extractOCITarFromRoot(r, root)
-}
-
-func extractOCITarFromRoot(r io.Reader, root *os.Root) error {
-	tr := tar.NewReader(r)
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return errs.Fail(errs.ExitFailed, "tar layer: %v", err)
-		}
-
-		rel, err := util.SafeArchivePath(hdr.Name)
-		if err != nil {
-			return errs.Fail(errs.ExitFailed, "unsafe OCI layer path: %v", err)
-		}
-		if rel == "." {
-			continue
-		}
-
-		base := filepath.Base(rel)
-		dir := filepath.Dir(rel)
-
-		// OCI opaque whiteout: remove all lower-layer entries in this directory.
-		if base == ".wh..wh..opq" {
-			if rdir, rerr := util.ResolveInRoot(root, dir, true); rerr == nil {
-				dir = rdir
-			}
-			f, err := root.Open(dir)
-			if err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				return fmt.Errorf("open opaque whiteout directory %s: %w", dir, err)
-			}
-
-			entries, readErr := f.ReadDir(-1)
-			closeErr := f.Close()
-			if readErr != nil {
-				return fmt.Errorf("read opaque whiteout directory %s: %w", dir, readErr)
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-
-			for _, entry := range entries {
-				target := filepath.Join(dir, entry.Name())
-				if err := root.RemoveAll(target); err != nil {
-					return fmt.Errorf("apply opaque whiteout %s: %w", target, err)
-				}
-			}
-			continue
-		}
-
-		// OCI normal whiteout: remove the matching lower-layer entry.
-		if strings.HasPrefix(base, ".wh.") {
-			targetName := strings.TrimPrefix(base, ".wh.")
-			if targetName == "" || targetName == "." || targetName == ".." {
-				return fmt.Errorf("invalid OCI whiteout: %s", rel)
-			}
-
-			target := filepath.Join(dir, targetName)
-			if rtarget, rerr := util.ResolveInRoot(root, target, false); rerr == nil {
-				target = rtarget
-			}
-			if err := root.RemoveAll(target); err != nil {
-				return fmt.Errorf("apply whiteout %s: %w", target, err)
-			}
-			continue
-		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if rrel, rerr := util.ResolveInRoot(root, rel, true); rerr == nil {
-				rel = rrel
-			}
-			if err := root.MkdirAll(rel, tarPerm(hdr.Mode)); err != nil {
-				// Belt and braces: never let a mode quirk break a
-				// pull (alpine tmp/ 0o1777); chmod restores bits.
-				if err2 := root.MkdirAll(rel, 0o755); err2 != nil {
-					return fmt.Errorf("create OCI directory %s (mode %#o): %w", rel, hdr.Mode, err)
-				}
-			}
-			applyTarMeta(root, rel, hdr)
-
-		case tar.TypeSymlink:
-			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
-				return fmt.Errorf("create symlink parent %s: %w", rel, rerr)
-			} else {
-				rel = rrel
-			}
-			if err := root.RemoveAll(rel); err != nil {
-				return fmt.Errorf("replace symlink %s: %w", rel, err)
-			}
-			// Preserve the link target as image data. os.Root prevents later
-			// extraction operations from following it outside rootfs.
-			if err := root.Symlink(hdr.Linkname, rel); err != nil {
-				return fmt.Errorf("create OCI symlink %s: %w", rel, err)
-			}
-
-		case tar.TypeLink:
-			target, err := util.SafeArchivePath(hdr.Linkname)
-			if err != nil || target == "." {
-				return fmt.Errorf("unsafe OCI hard-link target %q", hdr.Linkname)
-			}
-
-			if rtarget, rerr := util.ResolveInRoot(root, target, true); rerr == nil {
-				target = rtarget
-			}
-			info, err := root.Stat(target)
-			if err != nil {
-				return fmt.Errorf("OCI hard-link target %s: %w", target, err)
-			}
-			if !info.Mode().IsRegular() {
-				return fmt.Errorf("OCI hard-link target is not a regular file: %s", target)
-			}
-
-			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
-				return rerr
-			} else {
-				rel = rrel
-			}
-			if err := root.RemoveAll(rel); err != nil {
-				return err
-			}
-			if err := root.Link(target, rel); err != nil {
-				return fmt.Errorf("create OCI hard link %s: %w", rel, err)
-			}
-
-		case tar.TypeReg, tar.TypeRegA:
-			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
-				return fmt.Errorf("create OCI file parent %s: %w", rel, rerr)
-			} else {
-				rel = rrel
-			}
-			// A regular file replacing a symlink must not write
-			// through it (absolute targets escape os.Root).
-			if info, lerr := root.Lstat(rel); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
-				_ = root.RemoveAll(rel)
-			}
-
-			f, err := root.OpenFile(
-				rel,
-				os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
-				tarPerm(hdr.Mode),
-			)
-			if err != nil {
-				return fmt.Errorf("write OCI file %s: %w", rel, err)
-			}
-
-			copyErr := copySparse(f, tr)
-			closeErr := f.Close()
-
-			if copyErr != nil {
-				return fmt.Errorf("extract OCI file %s: %w", rel, copyErr)
-			}
-			if closeErr != nil {
-				return fmt.Errorf("close OCI file %s: %w", rel, closeErr)
-			}
-			applyTarMeta(root, rel, hdr)
-		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			if rrel, rerr := util.EnsureParentInRoot(root, rel); rerr != nil {
-				return fmt.Errorf("create device parent %s: %w", rel, rerr)
-			} else {
-				rel = rrel
-			}
-			_ = root.RemoveAll(rel)
-			mode := uint32(hdr.Mode) & 0o7777
-			dev := 0
-			switch hdr.Typeflag {
-			case tar.TypeChar:
-				mode |= syscall.S_IFCHR
-				dev = int(unixMkdev(uint32(hdr.Devmajor), uint32(hdr.Devminor)))
-			case tar.TypeBlock:
-				mode |= syscall.S_IFBLK
-				dev = int(unixMkdev(uint32(hdr.Devmajor), uint32(hdr.Devminor)))
-			case tar.TypeFifo:
-				mode |= syscall.S_IFIFO
-			}
-			// Device nodes need privilege on the host; inside the guest
-			// devtmpfs provides /dev anyway. Skip with a clear note
-			// rather than failing the whole conversion.
-			if err := syscall.Mknod(filepath.Join(root.Name(), rel), mode, dev); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: skipping device node %s (%v); guest devtmpfs provides /dev at boot\n", rel, err)
-			} else {
-				applyTarMeta(root, rel, hdr)
-			}
-		default:
-			return fmt.Errorf("unsupported OCI layer entry type %d for %s: cannot convert faithfully; report this image", hdr.Typeflag, rel)
-		}
-	}
-}
-
-// applyTarMeta preserves ownership (when privileged) and xattrs from
-// PAX records (SCHILY.xattr.*). Best-effort: unprivileged extraction
-// keeps modes, which is what squashfs packing records.
-func applyTarMeta(root *os.Root, rel string, hdr *tar.Header) {
-	// Ownership first: chown clears setuid/setgid bits.
-	if os.Geteuid() == 0 {
-		_ = root.Chown(rel, hdr.Uid, hdr.Gid)
-	}
-	// Preserve setuid/setgid/sticky (OpenFile rejects them at create).
-	_ = syscall.Chmod(filepath.Join(root.Name(), rel), uint32(hdr.Mode)&0o7777)
-	for k, v := range hdr.PAXRecords {
-		if name, ok := strings.CutPrefix(k, "SCHILY.xattr."); ok {
-			_ = lsetxattr(filepath.Join(root.Name(), rel), name, []byte(v))
-		}
-	}
-}
-
-func unixMkdev(major, minor uint32) uint64 {
-	return uint64(major&0xfff)<<8 | uint64(minor&0xff) | uint64(minor&^0xff)<<12 | uint64(major&^0xfff)<<32
-}
-
-// copySparse copies, seeking over all-zero blocks so sparse files in
-// layers stay sparse on disk (and pack smaller).
-func copySparse(dst *os.File, src io.Reader) error {
-	buf := make([]byte, 64<<10)
-	var pending int64
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			chunk := buf[:n]
-			zero := true
-			for _, b := range chunk {
-				if b != 0 {
-					zero = false
-					break
-				}
-			}
-			if zero {
-				pending += int64(n)
-			} else {
-				if pending > 0 {
-					if _, serr := dst.Seek(pending, io.SeekCurrent); serr != nil {
-						return serr
-					}
-					pending = 0
-				}
-				if _, werr := dst.Write(chunk); werr != nil {
-					return werr
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if pending > 0 {
-		// Extend to full size without allocating the zero tail.
-		cur, err := dst.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return err
-		}
-		return dst.Truncate(cur + pending)
-	}
-	return nil
-}
-
-// lsetxattr via raw syscall (no x/sys dependency; slim binary).
-func lsetxattr(path, name string, value []byte) error {
-	num := uintptr(189) // amd64 SYS_LSETXATTR
-	if runtime.GOARCH == "arm64" {
-		num = 6
-	}
-	p, err := syscall.BytePtrFromString(path)
-	if err != nil {
-		return err
-	}
-	n, err := syscall.BytePtrFromString(name)
-	if err != nil {
-		return err
-	}
-	var vp unsafe.Pointer
-	if len(value) > 0 {
-		vp = unsafe.Pointer(&value[0])
-	}
-	_, _, errno := syscall.Syscall6(num, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(n)),
-		uintptr(vp), uintptr(len(value)), 0, 0)
-	if errno != 0 {
-		return errno
-	}
-	return nil
-}
 
 // insecureRegistryAllowed: KOTO_INSECURE_REGISTRY=1 allows HTTP only for
 // loopback; a comma list names exact hosts allowed over HTTP.
@@ -1030,7 +581,7 @@ func insecureRegistryAllowed(host string) bool {
 		return false
 	}
 	if v == "1" {
-		return state.IsLoopbackHost(host)
+		return isLoopbackHost(host)
 	}
 	for _, h := range strings.Split(v, ",") {
 		if strings.TrimSpace(h) == host {

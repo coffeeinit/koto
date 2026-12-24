@@ -1,4 +1,4 @@
-// Package yamlx parses the block-style YAML subset used by koto.yml and compose files.
+// Package yamlx parses the block-style YAML subset used by firecracker.yml and compose files.
 // It supports nested maps, lists of scalars, lists of maps, inline [a, b] lists,
 // inline {} empty maps, quoted strings and comments.
 package yamlx
@@ -59,6 +59,35 @@ func lines(data []byte) ([]yline, error) {
 
 // Parse reads a YAML document whose top level is a map.
 func Parse(data []byte) (map[string]any, error) {
+	// Reject unclosed flow collections (name: [unclosed) instead of
+	// silently treating them as plain strings.
+	for _, line := range strings.Split(string(data), "\n") {
+		depth := 0
+		inS, inD := false, false
+		for i := 0; i < len(line); i++ {
+			switch line[i] {
+			case '\'':
+				if !inD {
+					inS = !inS
+				}
+			case '"':
+				if !inS {
+					inD = !inD
+				}
+			case '[', '{':
+				if !inS && !inD {
+					depth++
+				}
+			case ']', '}':
+				if !inS && !inD {
+					depth--
+				}
+			}
+		}
+		if depth != 0 {
+			return nil, errs.Fail(errs.ExitUsage, "yaml: unclosed flow collection in %q", strings.TrimSpace(line))
+		}
+	}
 	ls, err := lines(data)
 	if err != nil {
 		return nil, err

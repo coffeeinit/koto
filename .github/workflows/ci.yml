@@ -32,13 +32,13 @@ jobs:
 
       - name: CLI smoke + shell syntax
         run: |
-          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto .
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "-s -w" -o bin/koto ./cmd/koto
           bash scripts/v1-smoke.sh bin/koto
           bash -n install.sh scripts/koto-test-all.sh scripts/v1-smoke.sh
 
       - name: Cross-compile static linux/amd64 and linux/arm64
         run: |
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-${arch}" .
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-${arch}" ./cmd/koto
             CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -trimpath -buildvcs=false -ldflags "-s -w" -o "/tmp/koto-init-${arch}" ./guest
           done

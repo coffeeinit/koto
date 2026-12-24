@@ -33,6 +33,17 @@ confirm() { [ "$YES" = 1 ] || [ "$DRY" = 1 ] && return 0
   printf '%s [y/N] ' "$1"; read -r r; case "$r" in y|Y|yes) return 0;; *) return 1;; esac; }
 SUDO=""; [ "$(id -u)" != 0 ] && SUDO="sudo"
 srun() { if [ "$DRY" = 1 ]; then say "DRY-RUN: $SUDO $*"; else $SUDO "$@"; fi; }
+# Atomic replace: copy to a temp file in the same directory, then
+# rename over the destination. Overwriting a running binary in place
+# (cp/install onto it) fails with "Text file busy" while supervisors
+# execute it; rename swaps the inode and running processes keep the
+# old one.
+atomic_install() { # src dest mode
+  local tmp="$2.tmp.$$"
+  srun install -d "$(dirname "$2")"
+  srun install -m "$3" "$1" "$tmp"
+  srun mv -f "$tmp" "$2"
+}
 
 if [ "$UNINSTALL" = 1 ]; then
   # Purge guards (mirror koto uninstall): never rm -rf a broad/env path.
@@ -179,8 +190,8 @@ else
   fetch "https://github.com/firecracker-microvm/firecracker/releases/download/$FC_VERSION/$tgz" "$TMP/$tgz" "$fc_sha" "${KOTO_FC_URL:-}" "KOTO_FC_URL"
   sha_check "$TMP/$tgz" "$fc_sha"
   if [ "$DRY" = 0 ]; then tar -xzf "$TMP/$tgz" -C "$TMP"
-    srun install -m 0755 "$TMP/release-$FC_VERSION-$ARCH/firecracker-$FC_VERSION-$ARCH" "$PREFIX/firecracker"
-    srun install -m 0755 "$TMP/release-$FC_VERSION-$ARCH/jailer-$FC_VERSION-$ARCH" "$PREFIX/jailer"
+    atomic_install "$TMP/release-$FC_VERSION-$ARCH/firecracker-$FC_VERSION-$ARCH" "$PREFIX/firecracker" 0755
+    atomic_install "$TMP/release-$FC_VERSION-$ARCH/jailer-$FC_VERSION-$ARCH" "$PREFIX/jailer" 0755
   else say "DRY-RUN: install firecracker+jailer to $PREFIX"; fi
 fi
 
@@ -191,12 +202,12 @@ elif [ -x "$SCRIPT_DIR/bin/koto" ]; then src="$SCRIPT_DIR/bin/koto"
 elif [ -x "$SCRIPT_DIR/koto" ]; then src="$SCRIPT_DIR/koto"
 elif command -v go >/dev/null && [ -f "$SCRIPT_DIR/go.mod" ]; then
   say "building koto from source (go build)…"
-  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" . \
+  [ "$DRY" = 0 ] && (cd "$SCRIPT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto" ./cmd/koto \
     && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/koto-init" ./guest)
   src="$TMP/koto"
 else echo "no koto binary found: set KOTO_BINARY, put ./bin/koto here, or install Go to build" >&2; exit 4; fi
-srun install -m 0755 "$src" "$PREFIX/koto"
-if [ -x "$(dirname "$src")/koto-init" ]; then srun install -m 0755 "$(dirname "$src")/koto-init" "$PREFIX/koto-init";
+atomic_install "$src" "$PREFIX/koto" 0755
+if [ -x "$(dirname "$src")/koto-init" ]; then atomic_install "$(dirname "$src")/koto-init" "$PREFIX/koto-init" 0755;
 else say "WARN no koto-init next to $src; koto binary doubles as guest init (larger images)"; fi
 
 # --- state layout ---------------------------------------------------------
@@ -214,7 +225,7 @@ else
   fetch "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/$KERNEL_CI/$ARCH/vmlinux-$KERNEL_VERSION" "$TMP/vmlinux" "$k_sha" "${KOTO_KERNEL_URL:-}" "KOTO_KERNEL_URL"
   sha_check "$TMP/vmlinux" "$k_sha"
   srun install -d -m 0700 "$KOTO_HOME/kernels/fc-$KERNEL_VERSION"
-  srun install -m 0600 "$TMP/vmlinux" "$kdest"
+  atomic_install "$TMP/vmlinux" "$kdest" 0600
 fi
 # Register + make default via koto itself (dedup/record/host config).
 if [ "$DRY" = 0 ]; then

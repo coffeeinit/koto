@@ -1,0 +1,255 @@
+# firecracker.yml — RUN only. Updated from old docs/koto.full.yml (shop).
+# Build first: koto build -f firecracker-build.yml .  (or explicit: koto apply --build -f firecracker.yml)
+# Apply: koto apply -f firecracker.yml [--dry-run]
+# firecracker: block = official Swagger FullVmConfiguration hyphen keys
+# same-to-same. networking.firewall = sole koto invention (allowlist);
+# networks: = IP plumbing. Deny by default: no allow = no access.
+koto: 1
+name: shop
+env: {TZ: UTC}
+defaults:
+  restart: always
+  memory: 256M
+  stop_timeout: 20s
+  labels: {team: platform}
+  boot: {args: "console=ttyS0 reboot=k panic=1 pci=off"}
+  vm: {smt: false}
+  entropy: {enabled: true}
+  security: {jailer: true, seccomp: advanced, pid_ns: true}
+  networking:
+    firewall: {mode: deny}
+networks:
+  front:
+    driver: nat
+    subnet: 10.10.0.0/24
+    gateway: 10.10.0.1
+    labels: {zone: public}
+  back:
+    driver: isolated
+    subnet: 10.20.0.0/24
+    gateway: 10.20.0.1
+    mtu: 1500
+    isolate_localhost: true
+    labels: {zone: private}
+    networking:
+      firewall: {mode: deny}
+volumes:
+  uploads: {size: 10G, format: ext4, seed: ./examples/full/seed/uploads}
+  logs: {size: 5G, format: ext4}
+  queue-data: {size: 5G, format: ext4}
+  pgdata: {size: 20G, format: ext4}
+  redis-data: {size: 1G, format: ext4}
+  models: {format: squashfs, seed: ./examples/full/seed/models, read_only: true}
+  session-cache: {size: 64M, format: raw}
+  api-data: {size: 1G, format: ext4}
+  api-pmem: {size: 256M, format: ext4}
+services:
+  web:
+    image: web-static
+    cpus: 1
+    memory: 256M
+    replicas: 2
+    networks: [front, back]
+    depends_on: [api]
+    volumes: ["uploads:/data:ro"]
+    tmpfs: ["/tmp:size=64M", "/var/cache/nginx:size=32M", "/var/run:size=1M"]
+    stop_signal: SIGTERM
+    stop_timeout: 30s
+    labels: {role: edge}
+    networking:
+      firewall:
+        mode: allowlist
+        allow_in: ["0.0.0.0/0:80/tcp"]
+        allow_out: ["10.20.0.12/32:8080/tcp"]
+  api:
+    image: app
+    cpus: 2
+    memory: 512M
+    ip: 10.20.0.12
+    networks: [back]
+    depends_on: [db, cache, migrate]
+    entrypoint: ["/sbin/tini", "--"]
+    user: node
+    hostname: api
+    env: {LOG_LEVEL: info, PORT: "8080"}
+    env_file: [examples/full/.env, examples/full/.env.api]
+    volumes: ["uploads:/data:ro", "models:/models:ro", "session-cache:/run/cache"]
+    tmpfs: ["/tmp:size=128M"]
+    labels: {role: api}
+    networking:
+      firewall:
+        mode: allowlist
+        allow_in: ["10.20.0.0/24:8080/tcp"]
+        allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
+    firecracker:
+      machine-config:
+        vcpu_count: 2
+        mem_size_mib: 512
+        smt: false
+        cpu_template: T2
+        huge_pages: "None"
+        track_dirty_pages: true
+      boot-source:
+        boot_args: "console=ttyS0 reboot=k panic=1 pci=off quiet"
+      cpu-config:
+        kvm_capabilities: ["121", "!122"]
+        cpuid_modifiers:
+          - leaf: "0x0"
+            subleaf: "0x0"
+            flags: 0
+            modifiers:
+              - register: eax
+                bitmap: "0b00000000000000000000000000000001"
+              - register: ebx
+                bitmap: "0bxxxxxxxxxxxxxxxxxxxxxxxxxxxx0001"
+        msr_modifiers:
+          - addr: "0x10a"
+            bitmap: "0b0000000000000000000000000000000000000000000000000000000000000001"
+      balloon:
+        amount_mib: 128
+        deflate_on_oom: true
+        stats_polling_interval_s: 5
+        free_page_reporting: true
+        free_page_hinting: true
+      memory-hotplug:
+        total_size_mib: 1024
+        slot_size_mib: 128
+        block_size_mib: 2
+        requested_size_mib: 512
+      entropy:
+        enabled: true
+        rate_limiter: {bandwidth: {size: 1048576, one_time_burst: 2097152, refill_time: 1000}}
+      serial:
+        rate_limiter: {size: 1048576, one_time_burst: 1048576, refill_time: 1000}
+      logger:
+        level: Warning
+        show_level: true
+        show_log_origin: false
+        module: api_server::request
+      metrics:
+        emit_id: true
+        properties: {env: prod, team: platform}
+      mmds-config:
+        version: V2
+        network_interfaces: [eth0]
+        ipv4_address: 169.254.169.254
+        imds_compat: false
+        disable_host_get: false
+        data: {region: local, tier: api}
+      vsock:
+        guest_cid: 3
+        vsock_id: api_vsock
+      network-interfaces:
+        - iface_id: eth0
+          guest_mac: "AA:FC:00:00:00:01"
+          mtu: 1500
+          rx_rate_limiter: {bandwidth: {size: 6250000, one_time_burst: 12500000, refill_time: 1000}}
+          tx_rate_limiter: {bandwidth: {size: 6250000, one_time_burst: 0, refill_time: 1000}}
+      # Drives/pmem point at declared volumes: — never a fake
+      # host path. Koto is a Firecracker CLI; it does not create
+      # drive files. path_on_host: is accepted only for a real
+      # existing host file.
+      drives:
+        - drive_id: api_data
+          volume: api-data
+          mount: /var/lib/api
+          is_root_device: false
+          is_read_only: false
+          io_engine: Async
+          cache_type: Writeback
+          num_queues: 2
+          blk_size: 512
+          image_format: Raw
+          rate_limiter:
+            bandwidth: {size: 104857600, one_time_burst: 209715200, refill_time: 1000}
+            ops: {size: 5000, one_time_burst: 10000, refill_time: 1000}
+      pmem:
+        - id: pmem0
+          volume: api-pmem
+          root_device: false
+          read_only: false
+          rate_limiter:
+            bandwidth: {size: 52428800, one_time_burst: 0, refill_time: 1000}
+            ops: {size: 2000, one_time_burst: 0, refill_time: 1000}
+      jailer:
+        enabled: true
+        new_pid_ns: true
+        resource_limits: {nofile: 4096}
+      seccomp: {mode: advanced}
+  db:
+    image: db
+    cpus: 2
+    memory: 2G
+    ip: 10.20.0.10
+    networks: [back]
+    env: {POSTGRES_DB: app, POSTGRES_USER: app, PGDATA: /var/lib/postgresql/data/pgdata}
+    env_file: [examples/full/.env.db]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    labels: {tier: data}
+    vm: {smt: false, huge_pages: "2M", track_dirty_pages: false}
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:5432/tcp"]
+  cache:
+    image: cache
+    memory: 256M
+    ip: 10.20.0.11
+    networks: [back]
+    volumes: ["redis-data:/data"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:6379/tcp"]
+  queue:
+    image: queue
+    replicas: 1
+    ip: 10.20.0.13
+    networks: [back]
+    volumes: ["queue-data:/data"]
+    tmpfs: ["/run", "/var/tmp:size=128M"]
+    stop_timeout: 60s
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:5672/tcp"]
+  adminer:
+    image: adminer
+    ip: 10.20.0.50
+    networks: [back]
+    depends_on: [db]
+    ports: ["127.0.0.1:8082:8080"]
+    restart: on-failure
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp"]
+        allow_in: ["10.20.0.1/32:8080/tcp"]
+  migrate:
+    image: app
+    command: ["node", "/app/migrate.js"]
+    networks: [back]
+    depends_on: [db]
+    restart: "no"
+    timeout: 5m
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
+        allow_in: ["10.20.0.0/24:8080/tcp"]
+  nightly-report:
+    image: report
+    memory: 512M
+    networks: [back]
+    depends_on: [db]
+    restart: "no"
+    timeout: 30m
+    volumes: ["logs:/var/log/report", "uploads:/mnt/restore:ro"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp"]
+        allow_in: []

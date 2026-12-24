@@ -26,8 +26,9 @@ type dockerSaveEntry struct {
 	Layers   []string `json:"Layers"`
 }
 
-// unpackConvertSource resolves an exclusive OCI image (oci-layout dir, oci-archive tar, oci://)
-// or Docker image (docker save tar, docker-archive:, docker://) or registry ref into bundleDir.
+// unpackConvertSource resolves an OCI image into bundleDir: local
+// layout/archive, Docker save tar, or oci:// / docker:// refs pulled
+// from the public registry they name (docker.io default).
 func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressReporter) (inferredTag, detectedType string, err error) {
 	if sourceFormat == "" {
 		sourceFormat = "auto"
@@ -61,33 +62,19 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		tag, err := unpackArchiveFile(file, "docker", bundleDir, rep)
 		return tag, "docker-archive", err
 
-	case strings.HasPrefix(src, "oci://"):
-		if sourceFormat == "docker" {
-			return "", "", errs.Fail(errs.ExitUsage, "--source-format docker cannot be used with oci:// URI %s", src)
+	case strings.HasPrefix(src, "oci://"), strings.HasPrefix(src, "docker://"):
+		refName := strings.TrimPrefix(strings.TrimPrefix(src, "oci://"), "docker://")
+		ref, err := ResolvePullRef(refName)
+		if err != nil {
+			return "", "", err
 		}
-		rawRef := strings.TrimPrefix(src, "oci://")
-		ref, rerr := ResolvePullRef(rawRef)
-		if rerr != nil {
-			return "", "", rerr
+		if rep != nil {
+			rep.plain("convert", "resolve "+refName+" (pulling from "+ref.Registry+" via OCI v2)", 0)
 		}
 		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
 			return "", "", err
 		}
 		return ref.String(), "oci-registry", nil
-
-	case strings.HasPrefix(src, "docker://"):
-		if sourceFormat == "oci" {
-			return "", "", errs.Fail(errs.ExitUsage, "--source-format oci exclusively accepts OCI images; cannot pull docker:// URI %s", src)
-		}
-		rawRef := strings.TrimPrefix(src, "docker://")
-		ref, rerr := ResolvePullRef(rawRef)
-		if rerr != nil {
-			return "", "", rerr
-		}
-		if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
-			return "", "", err
-		}
-		return ref.String(), "docker-registry", nil
 	}
 
 	// Local directory (OCI image layout)?
@@ -106,15 +93,7 @@ func unpackConvertSource(src, sourceFormat, bundleDir string, rep *progressRepor
 		return tag, kind, err
 	}
 
-	// Fallback: remote OCI/Docker Distribution v2 registry reference.
-	ref, rerr := ResolvePullRef(src)
-	if rerr != nil {
-		return "", "", rerr
-	}
-	if _, err := pullOCINative(ref, bundleDir, rep); err != nil {
-		return "", "", err
-	}
-	return ref.String(), "registry", nil
+	return "", "", errs.Fail(errs.ExitUsage, "%s is not a local file; pull it first (koto pull %s) or convert oci://%s, a docker save tarball, or oci-archive:/docker-archive:/oci-dir: paths", src, src, src)
 }
 
 func unpackArchiveFile(archivePath, requiredKind, bundleDir string, rep *progressReporter) (string, error) {
@@ -233,7 +212,10 @@ func unpackOCILayoutDir(layoutDir, bundleDir string, rep *progressReporter) (str
 			return "", err
 		}
 	}
-	return "", nil
+	// The image name travels in the index annotation (koto OCI
+	// export writes it); without this, load renamed the image
+	// after the tar filename and its policy looked lost.
+	return desc.Annotations["org.opencontainers.image.ref.name"], nil
 }
 
 // unpackDockerArchiveDir extracts a `docker save` layout (manifest.json + config json + layer tars) into bundleDir.

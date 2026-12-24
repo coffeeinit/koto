@@ -1,15 +1,8 @@
 package image
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/state"
@@ -17,9 +10,10 @@ import (
 )
 
 // php:8.3-cli-alpine ships PHP but NOT Composer, so the packer php
-// provider provisions it into the builder rootfs: pinned official
-// composer.phar, sha256-verified, cached in the blob store so it is
-// downloaded once. Bump version+sha256 together from
+// provider provisions it into the builder rootfs from a pinned
+// official composer.phar in the local blob cache, sha256-verified.
+// Koto never downloads it: the user places it in the cache.
+// Bump version+sha256 together from
 // https://getcomposer.org/download/<version>/composer.phar.sha256sum
 const (
 	composerVersion = "2.11.4"
@@ -36,7 +30,7 @@ func ensureComposer(builderRootfs string, rep *progressReporter) error {
 			return nil
 		}
 	}
-	phar, err := cachedComposerPhar(rep)
+	phar, err := cachedComposerPhar()
 	if err != nil {
 		return err
 	}
@@ -53,73 +47,11 @@ func ensureComposer(builderRootfs string, rep *progressReporter) error {
 	return nil
 }
 
-func cachedComposerPhar(rep *progressReporter) (string, error) {
+func cachedComposerPhar() (string, error) {
 	dir := state.StatePath("blobs", "packer")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
 	dst := filepath.Join(dir, "composer-"+composerVersion+".phar")
 	if sum, err := util.SHA256File(dst); err == nil && sum == composerSHA256 {
 		return dst, nil
 	}
-	if rep != nil {
-		rep.stage("builder-base", "progress", "php builder base has no composer; fetching pinned composer "+composerVersion+" phar (one-time, cached)...")
-	}
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * time.Second)
-		}
-		if err := downloadComposer(dst); err != nil {
-			lastErr = err
-			continue
-		}
-		sum, err := util.SHA256File(dst)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if sum != composerSHA256 {
-			_ = os.Remove(dst)
-			return "", errs.Fail(errs.ExitBuild, "composer phar sha256 mismatch: got %s want %s (refusing unverified download from %s)", sum, composerSHA256, composerURL)
-		}
-		return dst, nil
-	}
-	return "", errs.Fail(errs.ExitBuild, "fetch composer %s from %s: %v (check network, or set KOTO_BUILDER_ROOTFS to a php rootfs that already has composer)", composerVersion, composerURL, lastErr)
-}
-
-func downloadComposer(dst string) error {
-	client := &http.Client{Timeout: 120 * time.Second}
-	req, err := http.NewRequest(http.MethodGet, composerURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %s", resp.Status)
-	}
-	tmp := dst + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(f, h), resp.Body); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != strings.TrimPrefix(composerSHA256, "sha256:") {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("sha256 mismatch during download")
-	}
-	return os.Rename(tmp, dst)
+	return "", errs.Fail(errs.ExitBuild, "composer %s phar not in local cache %s (koto never downloads toolchains); download it yourself from %s and place it there, or set KOTO_BUILDER_ROOTFS to a php rootfs that already has composer", composerVersion, dst, composerURL)
 }

@@ -1,0 +1,3 @@
+#!/bin/sh
+echo app-db app: replace with your server on :8080
+exec sleep infinity

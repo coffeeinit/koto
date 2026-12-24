@@ -3,62 +3,87 @@ package image
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
+	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/yamlx"
 )
 
-// YMLVolume is one entry under volumes: in koto.yml.
+// YMLVolume is one entry under volumes: in firecracker.yml.
 type YMLVolume struct {
 	Name, Mount, Size, Seed, Format string
 	Label, MkfsOpts                 string
 	ReadOnly                        bool
 }
 
-// YMLNetwork describes a network under networks: in koto.yml (koto: 1).
+// YMLNetwork describes a network under networks: in firecracker.yml (koto: 1).
 type YMLNetwork struct {
-	Name             string
-	Driver           string // nat|isolated|bridged
-	Bridge           string
-	Subnet           string
-	Gateway          string
-	IPv6CIDR         string
-	MTU              int
-	DNS              []string
-	IsolateLocalhost *bool
-	Outbound         string // nat|none|restricted
-	OutboundAllow    []string
-	OutboundDeny     []string
-	Inbound          string // deny|allow
-	InboundAllow     []string
-	Labels           map[string]string
+	Name                 string
+	Driver               string // nat|isolated|bridged
+	Bridge               string
+	Subnet               string
+	Gateway              string
+	IPv6CIDR             string
+	MTU                  int
+	DNS                  []string
+	IsolateLocalhost     *bool
+	Outbound             string // nat|none|restricted
+	OutboundAllow        []string
+	OutboundDeny         []string
+	Inbound              string // deny|allow
+	InboundAllow         []string
+	NetworkingMode       string
+	NetworkingErr        string
+	NetworkingDeprecated bool
+	Labels               map[string]string
 }
 
-// YMLCopy describes a host-to-guest file copy step inside koto.yml images.
+// YMLCopy describes a host-to-guest file copy step inside firecracker.yml images.
 type YMLCopy struct {
-	Src string
-	Dst string
+	Src   string
+	Dst   string
+	Mode  string // copy mode: octal chmod applied to copied file(s), e.g. "0755"
+	Chown string // copy chown: "uid:gid" applied in rootfs
 }
 
-// YMLJailer describes Firecracker jailer & sandbox parameters inside koto.yml.
+// YMLJailer describes Firecracker jailer & sandbox parameters inside firecracker.yml.
+// It is the parsed form of both the legacy jailer:/security: blocks and
+// firecracker.jailer (swagger/jailer-CLI names: chroot_base_dir,
+// new_pid_ns, resource_limits, cgroups).
 type YMLJailer struct {
-	Enabled   bool
-	UID       int
-	GID       int
-	ChrootDir string
-	NetNS     string
-	PIDNS     bool
-	CgroupCPU string
-	CgroupMem string
+	Enabled       bool
+	ID            string // jailer --id (default: VM name)
+	ExecFile      string // jailer --exec-file (default: firecracker binary)
+	UID           int
+	UIDAuto       bool // uid: auto — per-VM allocated uid, never root
+	UIDSet        bool // uid key present (explicit 0 is an error)
+	GID           int
+	GIDSet        bool
+	ExtraArgs     []string // extra jailer argv, allowlist-validated
+	ChrootDir     string   // chroot_dir (legacy) or chroot_base_dir (firecracker.jailer)
+	NetNS         string
+	PIDNS         bool
+	NewPidNS      *bool // firecracker.jailer.new_pid_ns (explicit false honoured)
+	Daemonize     *bool
+	CgroupVersion string
+	ParentCgroup  string
+	NoFile        int               // resource_limits.no_file
+	FSizeBytes    int64             // resource_limits.fsize (bytes; "2G" also accepted)
+	Cgroups       map[string]string // cgroups: {file: value} -> jailer --cgroup file=value
+	CgroupCPU     string
+	CgroupMem     string
 }
 
-// YMLImage describes a YAML-native microVM image recipe under images: or top-level in koto.yml.
+// YMLImage describes a YAML-native microVM image recipe under images: or top-level in firecracker.yml.
 type YMLImage struct {
 	Name           string
 	From           string
@@ -79,12 +104,26 @@ type YMLImage struct {
 	User           string
 	Workdir        string
 	StopSignal     string
+	Exposed        []string          // exposed:/expose: ports baked into image config
+	Args           map[string]string // args:/build_args: defaults, ${VAR} substitution
+	Healthcheck    string            // healthcheck: baked into image config
+	Volumes        []string          // volumes: guest paths declared as volumes
 	Strip          []string
 	Keep           []string
 	UsesDockerfile bool
+	// Per-image baked firewall (images.<name>.firewall): each agent
+	// type carries its own allowlist, even in a multi-image file.
+	Profile              string
+	Egress               string
+	AllowOut             []string
+	AllowIn              []string
+	HasFirewall          bool
+	NetworkingMode       string
+	NetworkingErr        string
+	NetworkingDeprecated bool
 }
 
-// YMLKernel describes a kernel under kernels: in koto.yml (koto: 1).
+// YMLKernel describes a kernel under kernels: in firecracker.yml (koto: 1).
 type YMLKernel struct {
 	Name, Path, URL, Version, Arch, SHA256 string
 	Default                                bool
@@ -93,71 +132,265 @@ type YMLKernel struct {
 // YMLDrive describes an extra block drive on a service.
 type YMLDrive struct {
 	ID, Volume, Path, Mount, IOEngine, CacheType, ImageFormat, PartUUID string
-	ReadOnly, Discard                                                   bool
+	Socket                                                              string
+	ReadOnly, Discard, IsRoot                                           bool
 	NumQueues, BlkSize, DmbSizeMiB                                      int
+	RateLimiter                                                         *fc.RateLimiter
+	Topology                                                            *fc.DriveTopology
 }
 
-// YMLService describes a service/VM under services: or top-level runtime defaults in koto.yml.
+// YMLPmem describes a virtio-pmem device on a service (pmem: or devices.pmem:).
+type YMLPmem struct {
+	ID, Path, Volume  string
+	ReadOnly, RootDev bool
+	RateLimiter       *fc.RateLimiter
+}
+
+// YMLPassthrough describes a device-passthrough device on a service.
+type YMLPassthrough struct {
+	ID, Type, HostDevice, PCIAddress, IOMMUGroup string
+	MSIVectors, BarSizeMiB                       int
+}
+
+// YMLService describes a service/VM under services: or top-level runtime defaults in firecracker.yml.
 type YMLService struct {
-	Name             string
-	Image            string
-	Kernel           string
-	BuildContext     string
-	Command          []string
-	Entrypoint       []string
-	User             string
-	WorkingDir       string
-	StopSignal       string
-	StopTimeout      int
-	Hostname         string
-	Env              map[string]string
-	EnvFile          []string
-	Ports            []string
-	Volumes          []string
-	Tmpfs            []string
-	Networks         []string
-	DNS              []string
-	IP               string
-	DependsOn        []string
-	Restart          string
-	AutoRemove       bool
-	Protected        bool
-	Locked           bool
-	Labels           map[string]string
-	Annotations      map[string]string
-	CPUs             int
-	Memory           string
-	SMT              bool
+	Name                 string
+	Image                string
+	Kernel               string
+	BuildContext         string
+	Command              []string
+	Entrypoint           []string
+	User                 string
+	WorkingDir           string
+	StopSignal           string
+	StopTimeout          int
+	Hostname             string
+	Env                  map[string]string
+	EnvFile              []string
+	Ports                []string
+	Volumes              []string
+	Tmpfs                []string
+	Networks             []string
+	DNS                  []string
+	IP                   string
+	DependsOn            []string
+	Restart              string
+	AutoRemove           bool
+	Protected            bool
+	Locked               bool
+	Labels               map[string]string
+	Annotations          map[string]string
+	CPUs                 int
+	Memory               string
+	SMT                  bool
+	CPUTemplate          string
+	CPUConfig            string // path to cpu-config.json OR key in CustomCPUTemplates
+	HugePages            string
+	TrackDirtyPages      bool
+	PCIeHotplugPorts     int
+	BootArgs             string
+	InitPath             string
+	Initrd               string
+	BalloonTarget        string
+	MemHotplugTotal      string
+	EntropyEnabled       bool
+	MMDSVersion          string
+	MMDSDisableHost      bool
+	EnclaveEnabled       bool
+	Jailer               *YMLJailer
+	Seccomp              string // advanced|basic|off|FILE
+	SeccompFilter        string // firecracker.seccomp.filter_path
+	Firecracker          *YMLFirecracker
+	Egress               string // nat|none|restricted (empty = deny-default)
+	EgressAllow          []string
+	EgressDeny           []string
+	InboundAllow         []string
+	NetworkingMode       string
+	NetworkingErr        string
+	NetworkingDeprecated bool
+	Profile              string // e.g. ai-agent
+	Replicas             int    // replicas: N -> name-001..name-NNN (0/1 = single VM)
+	TTL                  string // e.g. 30m, 2h (supervisor kills VM after)
+	IsolateLocalhost     *bool
+	Drives               []YMLDrive
+	Pmem                 []YMLPmem
+	Passthrough          []YMLPassthrough
+}
+
+// YMLFirecracker is the canonical firecracker: block: raw Firecracker
+// config mirroring the swagger FullVmConfiguration. The hyphenated
+// FullVmConfiguration keys (machine-config, boot-source, cpu-config,
+// memory-hotplug, mmds-config, network-interfaces, drives, pmem,
+// device-passthrough) are canonical; the underscore spellings
+// (machine_config, boot_source, cpu_config, memory_hotplug, mmds,
+// network_interface) are accepted aliases. Pointer fields
+// distinguish "unset" (inherit/default) from an explicit false/0.
+// The legacy shortcut blocks (balloon:, memory_hotplug:, entropy:,
+// enclave:, metadata.mmds:, boot:) are folded into this struct at
+// parse time, with firecracker: winning on conflict, so hydration has
+// exactly one source. Per-service, also under defaults: (inherited).
+type YMLFirecracker struct {
+	Machine           *YMLFCMachine
+	Boot              *YMLFCBoot
+	CPUConfig         *fc.CpuConfig // inline cpu_config: map (PUT /cpu-config)
+	Balloon           *YMLFCBalloon
+	MemoryHotplug     *YMLFCHotplug
+	Entropy           *YMLFCEntropy
+	Serial            *YMLFCSerial
+	Logger            *YMLFCLogger
+	Metrics           *YMLFCMetrics
+	MMDS              *YMLFCMMDS
+	Vsock             *YMLFCVsock
+	Enclave           *YMLFCEnclave
+	NetworkInterface  *YMLFCNetIface   // eth0 (singular network_interface, or the eth0 network-interfaces[] entry)
+	NetworkInterfaces []YMLFCNetIface  // network-interfaces[] verbatim (eth0 + extras)
+	Drives            []YMLDrive       // firecracker.drives[] — folded into service Drives
+	Pmem              []YMLPmem        // firecracker.pmem[] — folded into service Pmem
+	Passthrough       []YMLPassthrough // firecracker.device-passthrough[] — folded into service Passthrough
+	RootDrive         *YMLFCRootDrive
+	Jailer            *YMLJailer
+	Seccomp           *YMLFCSeccomp
+	Process           *YMLFCProcess
+}
+
+// YMLFCProcess mirrors the Firecracker process flags (argv, not API):
+// firecracker: {api_sock, config_file, seccomp_filter, enable_pci,
+// log_path, metrics_path, level, show_level, show_log_origin,
+// boot_timer, http_api_max_payload_size, mmds_size_limit, no_api,
+// metadata}. Pointer bools distinguish unset from explicit false.
+type YMLFCProcess struct {
+	APISock               string
+	ConfigFile            string
+	SeccompFilter         string
+	EnablePCI             *bool
+	LogPath               string
+	MetricsPath           string
+	Level                 string
+	ShowLevel             *bool
+	ShowLogOrigin         *bool
+	BootTimer             *bool
+	HTTPAPIMaxPayloadSize int64
+	MMDSSizeLimit         int64
+	NoAPI                 *bool
+	Metadata              string
+}
+
+// YMLFCMachine mirrors machine_config (PUT /machine-config).
+type YMLFCMachine struct {
+	VcpuCount        int
+	MemSizeMiB       int
+	SMT              *bool
 	CPUTemplate      string
-	CPUConfig        string // path to cpu-config.json OR key in CustomCPUTemplates
 	HugePages        string
-	TrackDirtyPages  bool
-	PCIeHotplugPorts int
-	BootArgs         string
-	InitPath         string
-	Initrd           string
-	BalloonTarget    string
-	MemHotplugTotal  string
-	EntropyEnabled   bool
-	MMDSVersion      string
-	MMDSDisableHost  bool
-	EnclaveEnabled   bool
-	Jailer           *YMLJailer
-	Seccomp          string // advanced|basic|off|FILE
-	Egress           string // nat|none|restricted
-	EgressAllow      []string
-	EgressDeny       []string
-	InboundAllow     []string
-	IsolateLocalhost *bool
-	Drives           []YMLDrive
-	Pmem             []struct {
-		ID, Path          string
-		ReadOnly, RootDev bool
-	}
-	Passthrough []struct {
-		ID, Type, HostDevice, PCIAddress, IOMMUGroup string
-		MSIVectors, BarSizeMiB                       int
-	}
+	TrackDirtyPages  *bool
+	PCIeHotplugPorts *int
+	MemBackendType   string // mem_backend.backend_type
+	MemBackendPath   string // mem_backend.backend_path
+}
+
+// YMLFCBoot mirrors boot_source (PUT /boot-source).
+type YMLFCBoot struct {
+	KernelImagePath string
+	BootArgs        string
+	InitrdPath      string
+}
+
+// YMLFCBalloon mirrors balloon (PUT /balloon).
+type YMLFCBalloon struct {
+	AmountMiB             *int
+	DeflateOnOOM          *bool
+	StatsPollingIntervalS *int
+	FreePageReporting     *bool
+	FreePageHinting       *bool
+}
+
+// YMLFCHotplug mirrors memory_hotplug (PUT /hotplug/memory).
+type YMLFCHotplug struct {
+	Enabled          *bool // legacy memory_hotplug.enabled only
+	TotalSizeMiB     int
+	SlotSizeMiB      int
+	BlockSizeMiB     int
+	RequestedSizeMiB int
+}
+
+// YMLFCEntropy mirrors entropy (PUT /entropy).
+type YMLFCEntropy struct {
+	Enabled     *bool
+	RateLimiter *fc.RateLimiter
+}
+
+// YMLFCSerial mirrors serial (PUT /serial).
+type YMLFCSerial struct {
+	OutPath     string // serial_out_path
+	RateLimiter *fc.RateLimiter
+}
+
+// YMLFCLogger mirrors logger (PUT /logger).
+type YMLFCLogger struct {
+	LogPath       string
+	Level         string
+	ShowLevel     *bool
+	ShowLogOrigin *bool
+	Module        string
+}
+
+// YMLFCMetrics mirrors metrics (PUT /metrics).
+type YMLFCMetrics struct {
+	MetricsPath string
+	EmitID      *bool
+	Properties  map[string]string
+}
+
+// YMLFCMMDS mirrors mmds (PUT /mmds/config + PUT /mmds for data).
+type YMLFCMMDS struct {
+	Version           string
+	IPv4Address       string
+	NetworkInterfaces []string
+	ImdsCompat        *bool
+	DisableHostGet    *bool
+	Data              map[string]any
+}
+
+// YMLFCVsock mirrors vsock (PUT /vsock).
+type YMLFCVsock struct {
+	GuestCID   int
+	UDSPath    string
+	VsockID    string
+	DmbSizeMiB int
+	Disabled   *bool
+}
+
+// YMLFCEnclave mirrors enclave (PUT /enclave).
+type YMLFCEnclave struct {
+	Enabled *bool
+	Config  map[string]any
+}
+
+// YMLFCNetIface mirrors swagger NetworkInterface
+// (PUT /network-interfaces/{iface_id}). The singular
+// network_interface block is eth0 (iface_id, when set, must be
+// eth0; host_dev_name overrides koto's generated TAP name);
+// network-interfaces[] entries with another iface_id become extra
+// interfaces and must name their host_dev_name (user-managed TAP).
+type YMLFCNetIface struct {
+	IfaceID     string
+	HostDevName string
+	GuestMAC    string
+	MTU         int
+	DmbSizeMiB  int
+	RxRateLimit *fc.RateLimiter
+	TxRateLimit *fc.RateLimiter
+}
+
+// YMLFCRootDrive mirrors root_drive (root drive rate_limiter).
+type YMLFCRootDrive struct {
+	RateLimiter *fc.RateLimiter
+}
+
+// YMLFCSeccomp mirrors seccomp (jailer/Firecracker seccomp selection).
+type YMLFCSeccomp struct {
+	Mode       string // advanced|basic|off
+	FilterPath string
 }
 
 // KotoYML supports both Simple single-image/single-VM YAML mode and Full `koto: 1` manifest mode.
@@ -199,10 +432,14 @@ type KotoYML struct {
 	Ports              []string
 	UsesDockerfile     bool
 	Unused             []string
+	// Warnings are non-fatal schema deprecations found while loading
+	// (e.g. flat networking: keys instead of networking.firewall).
+	Warnings []string
 }
 
-// LoadKotoYML reads, parses, and validates a koto.yml file (Simple Docker-like YAML or Full koto: 1).
+// LoadKotoYML reads, parses, and validates a firecracker.yml file (Simple Docker-like YAML or Full koto: 1).
 func LoadKotoYML(path string) (*KotoYML, error) {
+	WarnLegacyConfigName(path)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, errs.Fail(errs.ExitUsage, "cannot read %s: %v", path, err)
@@ -229,7 +466,7 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	for name, raw := range yamlx.Map(m["cpu_templates"]) {
 		cfgMap := yamlx.Map(raw)
 		if len(cfgMap) > 0 {
-			b, err := json.Marshal(cfgMap)
+			b, err := json.Marshal(cpuConfigValue(cfgMap))
 			if err == nil {
 				var c fc.CpuConfig
 				if json.Unmarshal(b, &c) == nil {
@@ -306,6 +543,7 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			vm := yamlx.Map(raw)
 			y.Volumes = append(y.Volumes, YMLVolume{
 				Name:     name,
+				Mount:    yamlx.Str(vm["mount"]),
 				Size:     yamlx.Str(vm["size"]),
 				Format:   yamlx.Str(vm["format"]),
 				Label:    yamlx.Str(vm["label"]),
@@ -313,6 +551,13 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 				Seed:     yamlx.Str(vm["seed"]),
 				ReadOnly: yamlx.Bool(vm["read_only"]),
 			})
+			if mount := yamlx.Str(vm["mount"]); mount != "" {
+				mountSpec := name + ":" + mount
+				if yamlx.Bool(vm["read_only"]) {
+					mountSpec += ":ro"
+				}
+				y.VolumeMounts = append(y.VolumeMounts, mountSpec)
+			}
 		}
 		sort.Slice(y.Volumes, func(i, j int) bool { return y.Volumes[i].Name < y.Volumes[j].Name })
 	}
@@ -321,20 +566,30 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	for name, raw := range yamlx.Map(m["networks"]) {
 		nm := yamlx.Map(raw)
 		netRec := YMLNetwork{
-			Name:          name,
-			Driver:        yamlx.Str(nm["driver"]),
-			Bridge:        yamlx.Str(nm["bridge"]),
-			Subnet:        yamlx.Str(nm["subnet"]),
-			Gateway:       yamlx.Str(nm["gateway"]),
-			IPv6CIDR:      yamlx.Str(nm["ipv6_cidr"]),
-			MTU:           yamlx.Int(nm["mtu"]),
-			DNS:           yamlx.StrList(nm["dns"]),
-			Outbound:      firstNonEmpty(yamlx.Str(nm["outbound"]), yamlx.Str(nm["egress"])),
-			OutboundAllow: firstNonEmptySlice(yamlx.StrList(nm["outbound_allow"]), yamlx.StrList(nm["egress_allow"])),
-			OutboundDeny:  firstNonEmptySlice(yamlx.StrList(nm["outbound_deny"]), yamlx.StrList(nm["egress_deny"])),
-			Inbound:       yamlx.Str(nm["inbound"]),
-			InboundAllow:  yamlx.StrList(nm["inbound_allow"]),
-			Labels:        strMap(yamlx.Map(nm["labels"])),
+			Name:     name,
+			Driver:   yamlx.Str(nm["driver"]),
+			Bridge:   yamlx.Str(nm["bridge"]),
+			Subnet:   yamlx.Str(nm["subnet"]),
+			Gateway:  yamlx.Str(nm["gateway"]),
+			IPv6CIDR: yamlx.Str(nm["ipv6_cidr"]),
+			MTU:      yamlx.Int(nm["mtu"]),
+			DNS:      yamlx.StrList(nm["dns"]),
+			Labels:   strMap(yamlx.Map(nm["labels"])),
+		}
+		if network.LegacyNetworkingKeys(nm) {
+			netRec.NetworkingErr = network.LegacyNetworkingError
+		}
+		if nw := yamlx.Map(nm["networking"]); len(nw) > 0 {
+			parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(nm))
+			if perr != nil {
+				netRec.NetworkingErr = perr.Error()
+			} else {
+				netRec.NetworkingMode = parsed.Mode
+				netRec.NetworkingDeprecated = parsed.Deprecated
+				netRec.Outbound = parsed.Egress()
+				netRec.OutboundAllow = parsed.AllowOut
+				netRec.InboundAllow = parsed.AllowIn
+			}
 		}
 		if bVal, ok := yamlx.BoolOk(nm["isolate_localhost"]); ok {
 			netRec.IsolateLocalhost = &bVal
@@ -415,7 +670,9 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 	if y.DefaultRun.CPUs > 0 || y.DefaultRun.Memory != "" || y.DefaultRun.CPUTemplate != "" ||
 		y.DefaultRun.CPUConfig != "" || len(y.DefaultRun.Tmpfs) > 0 || len(y.DefaultRun.Ports) > 0 ||
 		len(y.DefaultRun.Volumes) > 0 || len(y.DefaultRun.Networks) > 0 || y.DefaultRun.Jailer != nil ||
-		y.DefaultRun.Seccomp != "" || y.DefaultRun.Egress != "" || y.DefaultRun.IsolateLocalhost != nil {
+		y.DefaultRun.Seccomp != "" || y.DefaultRun.Egress != "" || y.DefaultRun.IsolateLocalhost != nil ||
+		y.DefaultRun.Firecracker != nil || y.DefaultRun.BootArgs != "" || y.DefaultRun.Initrd != "" ||
+		len(y.DefaultRun.Drives) > 0 || len(y.DefaultRun.Pmem) > 0 || len(y.DefaultRun.Passthrough) > 0 {
 		y.HasSimpleRunConfig = true
 	}
 
@@ -432,10 +689,56 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			y.Unused = append(y.Unused, section)
 		}
 	}
-	if errsList := ValidateKotoYML(y); len(errsList) > 0 {
+	// Strict schema: an unknown key is a typo that would otherwise be
+	// silently ignored, so it is an error naming the key and section.
+	// x-* extension keys are allowed anywhere. Legacy networking keys
+	// are allowlisted here so they surface as the migration error from
+	// ValidateKotoYML, not as "unknown key".
+	deprecatedNetworking := y.DefaultRun.NetworkingDeprecated
+	for _, svc := range y.Services {
+		deprecatedNetworking = deprecatedNetworking || svc.NetworkingDeprecated
+	}
+	for _, img := range y.Images {
+		deprecatedNetworking = deprecatedNetworking || img.NetworkingDeprecated
+	}
+	for _, n := range y.Networks {
+		deprecatedNetworking = deprecatedNetworking || n.NetworkingDeprecated
+	}
+	if deprecatedNetworking {
+		w := "networking: {mode, allow_out, allow_in} is deprecated; use networking: {firewall: {mode, allow_out, allow_in}} (firewall allowlist)"
+		y.Warnings = append(y.Warnings, w)
+		util.Logf("warn  %s: %s", path, w)
+	}
+	// Non-fatal but loud: SharedMemfd hands guest memory to another
+	// process; passthrough hands a host PCI device to the guest.
+	for _, svc := range append([]YMLService{y.DefaultRun}, y.Services...) {
+		if svc.Firecracker != nil && svc.Firecracker.Machine != nil &&
+			svc.Firecracker.Machine.MemBackendType == "SharedMemfd" {
+			w := "firecracker.machine_config.mem_backend SharedMemfd: guest memory is shared with the process listening on backend_path; failing to connect fails boot"
+			y.Warnings = append(y.Warnings, w)
+			util.Logf("warn  %s: %s", path, w)
+		}
+		if len(svc.Passthrough) > 0 {
+			w := "devices.passthrough: host PCI device(s) are handed to the guest (VFIO); the guest controls the device — only pass through devices you trust the guest with"
+			y.Warnings = append(y.Warnings, w)
+			util.Logf("warn  %s: %s", path, w)
+		}
+	}
+	errsList := append(validateUnknownKeys(m), ValidateKotoYML(y)...)
+	errsList = append(errsList, validateFileSplit(path, m)...)
+	sort.Strings(errsList)
+	if len(errsList) > 0 {
 		return nil, errs.Fail(errs.ExitUsage, "invalid %s: %s", path, strings.Join(errsList, "; "))
 	}
 	return y, nil
+}
+
+// Firewall returns the service's firewall allowlist as declared in
+// firecracker.yml (networking.firewall): mode plus allow_out/allow_in. This
+// is the baked baseline; a host-operator mutable live override, when
+// present, layers over it at runtime and is not part of this schema.
+func (s YMLService) Firewall() (mode string, allowOut, allowIn []string) {
+	return s.NetworkingMode, s.EgressAllow, s.InboundAllow
 }
 
 func (s YMLService) NetworkNameOrFirst() string {
@@ -458,14 +761,18 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 		Packages:       yamlx.StrList(im["packages"]),
 		Symlinks:       strMap(yamlx.Map(im["symlinks"])),
 		Run:            yamlx.StrList(im["run"]),
-		Steps:          yamlx.StrList(im["steps"]),
+		Steps:          append(yamlx.StrList(im["steps"]), yamlx.StrList(im["raw"])...), // raw: = raw build steps
 		Labels:         strMap(yamlx.Map(im["labels"])),
 		Env:            strMap(yamlx.Map(im["env"])),
 		Cmd:            parseCmdOrString(im["cmd"]),
 		Entrypoint:     parseCmdOrString(im["entrypoint"]),
 		User:           yamlx.Str(im["user"]),
 		Workdir:        yamlx.Str(im["workdir"]),
-		StopSignal:     yamlx.Str(im["stop_signal"]),
+		StopSignal:     firstNonEmpty(yamlx.Str(im["stop_signal"]), yamlx.Str(im["stopsignal"])),
+		Exposed:        append(yamlx.StrList(im["exposed"]), yamlx.StrList(im["expose"])...),
+		Args:           mergeStrMaps(strMap(yamlx.Map(im["args"])), strMap(yamlx.Map(im["build_args"]))),
+		Healthcheck:    parseHealthcheck(im["healthcheck"]),
+		Volumes:        absPathsOnly(yamlx.StrList(im["volumes"])), // declaration; mount strings stay run config
 		Strip:          yamlx.StrList(im["strip"]),
 		Keep:           yamlx.StrList(im["keep"]),
 		UsesDockerfile: yamlx.Str(im["dockerfile"]) != "",
@@ -475,12 +782,31 @@ func parseYMLImageMap(name string, im map[string]any) YMLImage {
 			srcP := firstNonEmpty(yamlx.Str(cm["src"]), yamlx.Str(cm["from"]))
 			dstP := firstNonEmpty(yamlx.Str(cm["dst"]), yamlx.Str(cm["to"]))
 			if srcP != "" && dstP != "" {
-				img.Copy = append(img.Copy, YMLCopy{Src: srcP, Dst: dstP})
+				img.Copy = append(img.Copy, YMLCopy{Src: srcP, Dst: dstP,
+					Mode:  firstNonEmpty(yamlx.Str(cm["mode"]), yamlx.Str(cm["chmod"])),
+					Chown: yamlx.Str(cm["chown"])})
 			}
 		} else if s := yamlx.Str(cpRaw); s != "" {
 			if left, right, ok := strings.Cut(s, ":"); ok {
 				img.Copy = append(img.Copy, YMLCopy{Src: strings.TrimSpace(left), Dst: strings.TrimSpace(right)})
 			}
+		}
+	}
+	img.Profile = yamlx.Str(im["profile"])
+	if network.LegacyNetworkingKeys(im) {
+		img.NetworkingErr = network.LegacyNetworkingError
+	}
+	if nw := yamlx.Map(im["networking"]); len(nw) > 0 {
+		parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(im))
+		if perr != nil {
+			img.NetworkingErr = perr.Error()
+		} else {
+			img.HasFirewall = true
+			img.NetworkingMode = parsed.Mode
+			img.NetworkingDeprecated = parsed.Deprecated
+			img.Egress = parsed.Egress()
+			img.AllowOut = parsed.AllowOut
+			img.AllowIn = parsed.AllowIn
 		}
 	}
 	if bMap := yamlx.Map(im["build"]); len(bMap) > 0 {
@@ -499,27 +825,27 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 		Name:        name,
 		Image:       yamlx.Str(sm["image"]),
 		Kernel:      firstNonEmpty(yamlx.Str(sm["kernel"]), yamlx.Str(defaults["kernel"])),
-		Command:     firstNonEmptySlice(parseCmdOrString(sm["command"]), parseCmdOrString(sm["cmd"])),
-		Entrypoint:  parseCmdOrString(sm["entrypoint"]),
-		User:        yamlx.Str(sm["user"]),
-		WorkingDir:  firstNonEmpty(yamlx.Str(sm["working_dir"]), yamlx.Str(sm["workdir"])),
-		StopSignal:  yamlx.Str(sm["stop_signal"]),
-		StopTimeout: yamlx.Int(sm["stop_timeout"]),
-		Hostname:    yamlx.Str(sm["hostname"]),
-		Env:         strMap(yamlx.Map(sm["env"])),
-		EnvFile:     yamlx.StrList(sm["env_file"]),
+		Command:     firstNonEmptySlice(parseCmdOrString(sm["command"]), parseCmdOrString(sm["cmd"]), parseCmdOrString(defaults["command"]), parseCmdOrString(defaults["cmd"])),
+		Entrypoint:  firstNonEmptySlice(parseCmdOrString(sm["entrypoint"]), parseCmdOrString(defaults["entrypoint"])),
+		User:        firstNonEmpty(yamlx.Str(sm["user"]), yamlx.Str(defaults["user"])),
+		WorkingDir:  firstNonEmpty(yamlx.Str(sm["working_dir"]), yamlx.Str(sm["workdir"]), yamlx.Str(defaults["working_dir"]), yamlx.Str(defaults["workdir"])),
+		StopSignal:  firstNonEmpty(yamlx.Str(sm["stop_signal"]), yamlx.Str(defaults["stop_signal"])),
+		StopTimeout: firstPositive(yamlx.Int(sm["stop_timeout"]), yamlx.Int(defaults["stop_timeout"])),
+		Hostname:    firstNonEmpty(yamlx.Str(sm["hostname"]), yamlx.Str(defaults["hostname"])),
+		Env:         mergeStrMaps(strMap(yamlx.Map(defaults["env"])), strMap(yamlx.Map(sm["env"]))),
+		EnvFile:     firstNonEmptySlice(yamlx.StrList(sm["env_file"]), yamlx.StrList(defaults["env_file"])),
 		Ports:       yamlx.StrList(sm["ports"]),
 		Tmpfs:       firstNonEmptySlice(yamlx.StrList(sm["tmpfs"]), yamlx.StrList(defaults["tmpfs"])),
-		Networks:    yamlx.StrList(sm["networks"]),
+		Networks:    firstNonEmptySlice(yamlx.StrList(sm["networks"]), yamlx.StrList(defaults["networks"])),
 		DNS:         firstNonEmptySlice(yamlx.StrList(sm["dns"]), yamlx.StrList(defaults["dns"])),
 		IP:          yamlx.Str(sm["ip"]),
 		DependsOn:   yamlx.StrList(sm["depends_on"]),
 		Restart:     firstNonEmpty(yamlx.Str(sm["restart"]), yamlx.Str(defaults["restart"])),
-		AutoRemove:  yamlx.Bool(sm["auto_remove"]),
-		Protected:   yamlx.Bool(sm["protected"]),
-		Locked:      yamlx.Bool(sm["locked"]),
-		Labels:      strMap(yamlx.Map(sm["labels"])),
-		Annotations: strMap(yamlx.Map(sm["annotations"])),
+		AutoRemove:  yamlx.Bool(sm["auto_remove"]) || yamlx.Bool(defaults["auto_remove"]),
+		Protected:   yamlx.Bool(sm["protected"]) || yamlx.Bool(defaults["protected"]),
+		Locked:      yamlx.Bool(sm["locked"]) || yamlx.Bool(defaults["locked"]),
+		Labels:      mergeStrMaps(strMap(yamlx.Map(defaults["labels"])), strMap(yamlx.Map(sm["labels"]))),
+		Annotations: mergeStrMaps(strMap(yamlx.Map(defaults["annotations"])), strMap(yamlx.Map(sm["annotations"]))),
 	}
 	if vols, ok := sm["volumes"].([]any); ok {
 		for _, item := range vols {
@@ -534,7 +860,7 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 		}
 	}
 	if len(s.Env) == 0 {
-		s.Env = strMap(yamlx.Map(sm["environment"]))
+		s.Env = mergeStrMaps(strMap(yamlx.Map(defaults["environment"])), strMap(yamlx.Map(sm["environment"])))
 	}
 	switch b := sm["build"].(type) {
 	case string:
@@ -547,12 +873,12 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	defVM := yamlx.Map(defaults["vm"])
 	s.CPUs = firstPositive(yamlx.Int(vm["cpus"]), yamlx.Int(sm["cpus"]), yamlx.Int(defVM["cpus"]), yamlx.Int(defaults["cpus"]))
 	s.Memory = firstNonEmpty(yamlx.Str(vm["memory"]), yamlx.Str(sm["memory"]), yamlx.Str(defVM["memory"]), yamlx.Str(defaults["memory"]))
-	s.SMT = yamlx.Bool(vm["smt"]) || yamlx.Bool(sm["smt"])
+	s.SMT = yamlx.Bool(vm["smt"]) || yamlx.Bool(sm["smt"]) || yamlx.Bool(defVM["smt"]) || yamlx.Bool(defaults["smt"])
 	s.CPUTemplate = firstNonEmpty(yamlx.Str(vm["cpu_template"]), yamlx.Str(sm["cpu_template"]), yamlx.Str(defVM["cpu_template"]), yamlx.Str(defaults["cpu_template"]))
 	s.CPUConfig = firstNonEmpty(yamlx.Str(vm["cpu_config"]), yamlx.Str(sm["cpu_config"]), yamlx.Str(defVM["cpu_config"]), yamlx.Str(defaults["cpu_config"]))
-	s.HugePages = firstNonEmpty(yamlx.Str(vm["huge_pages"]), yamlx.Str(defaults["huge_pages"]))
-	s.TrackDirtyPages = yamlx.Bool(vm["track_dirty_pages"])
-	s.PCIeHotplugPorts = yamlx.Int(vm["pcie_hotplug_ports"])
+	s.HugePages = firstNonEmpty(yamlx.Str(vm["huge_pages"]), yamlx.Str(sm["huge_pages"]), yamlx.Str(defVM["huge_pages"]), yamlx.Str(defaults["huge_pages"]))
+	s.TrackDirtyPages = yamlx.Bool(vm["track_dirty_pages"]) || yamlx.Bool(sm["track_dirty_pages"]) || yamlx.Bool(defVM["track_dirty_pages"]) || yamlx.Bool(defaults["track_dirty_pages"])
+	s.PCIeHotplugPorts = firstPositive(yamlx.Int(vm["pcie_hotplug_ports"]), yamlx.Int(sm["pcie_hotplug_ports"]), yamlx.Int(defVM["pcie_hotplug_ports"]), yamlx.Int(defaults["pcie_hotplug_ports"]))
 
 	// Security block (jailer + seccomp)
 	secMap := yamlx.Map(sm["security"])
@@ -562,96 +888,1222 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLService {
 	s.Seccomp = firstNonEmpty(yamlx.Str(secMap["seccomp"]), yamlx.Str(sm["seccomp"]), yamlx.Str(defaults["seccomp"]))
 	s.Jailer = parseJailer(sm, secMap, defaults)
 
-	// Egress & inbound isolation controls
-	s.Egress = firstNonEmpty(yamlx.Str(sm["egress"]), yamlx.Str(sm["outbound"]), yamlx.Str(defaults["egress"]), yamlx.Str(defaults["outbound"]))
-	s.EgressAllow = firstNonEmptySlice(yamlx.StrList(sm["egress_allow"]), yamlx.StrList(sm["outbound_allow"]), yamlx.StrList(defaults["egress_allow"]))
-	s.EgressDeny = firstNonEmptySlice(yamlx.StrList(sm["egress_deny"]), yamlx.StrList(sm["outbound_deny"]), yamlx.StrList(defaults["egress_deny"]))
-	s.InboundAllow = firstNonEmptySlice(yamlx.StrList(sm["inbound_allow"]), yamlx.StrList(defaults["inbound_allow"]))
+	// Networking: one simple way only (networking: block below).
+	if network.LegacyNetworkingKeys(sm) || network.LegacyNetworkingKeys(defaults) {
+		s.NetworkingErr = network.LegacyNetworkingError
+	}
+	nw := yamlx.Map(sm["networking"])
+	if len(nw) == 0 {
+		nw = yamlx.Map(defaults["networking"])
+	}
+	if len(nw) > 0 {
+		legacy := network.LegacyNetworkingKeys(sm) || network.LegacyNetworkingKeys(defaults)
+		parsed, perr := network.ParseNetworkingBlock(nw, legacy)
+		if perr != nil {
+			s.NetworkingErr = perr.Error()
+		} else {
+			s.NetworkingMode = parsed.Mode
+			s.NetworkingDeprecated = parsed.Deprecated
+			s.Egress = parsed.Egress()
+			s.EgressAllow = parsed.AllowOut
+			s.InboundAllow = parsed.AllowIn
+		}
+	}
+	s.Profile = firstNonEmpty(yamlx.Str(sm["profile"]), yamlx.Str(defaults["profile"]))
+	s.Replicas = yamlx.Int(sm["replicas"])
+	s.TTL = firstNonEmpty(yamlx.Str(sm["ttl"]), yamlx.Str(sm["timeout"]), yamlx.Str(defaults["ttl"]), yamlx.Str(defaults["timeout"]))
+	if s.Profile == "ai-agent" {
+		// AI-agent preset: deny-default networking, jailer+seccomp,
+		// capped size, TTL. Explicit fields in the file still win;
+		// published ports are rejected in validation.
+		if s.Egress == "" {
+			if len(s.EgressAllow) > 0 {
+				s.Egress = "restricted"
+			} else {
+				s.Egress = "none"
+			}
+		}
+		if s.Seccomp == "" {
+			s.Seccomp = "advanced"
+		}
+		if s.CPUs == 0 {
+			s.CPUs = 2
+		}
+		if s.Memory == "" {
+			s.Memory = "512M"
+		}
+		if s.TTL == "" {
+			s.TTL = "30m"
+		}
+		if s.IsolateLocalhost == nil {
+			t := true
+			s.IsolateLocalhost = &t
+		}
+	}
 	if bVal, ok := yamlx.BoolOk(sm["isolate_localhost"]); ok {
 		s.IsolateLocalhost = &bVal
 	} else if bVal, ok := yamlx.BoolOk(defaults["isolate_localhost"]); ok {
 		s.IsolateLocalhost = &bVal
 	}
 
+	// Firecracker config: legacy shortcut blocks and the canonical
+	// firecracker: block fold into one YMLFirecracker. Precedence,
+	// low to high: defaults legacy < defaults firecracker: <
+	// service legacy < service firecracker: (canonical wins).
+	fcCfg := &YMLFirecracker{}
+	overlayFirecracker(fcCfg, legacyFirecracker(defaults))
+	overlayFirecracker(fcCfg, parseFirecrackerBlock(yamlx.Map(defaults["firecracker"])))
+	overlayFirecracker(fcCfg, legacyFirecracker(sm))
+	overlayFirecracker(fcCfg, parseFirecrackerBlock(yamlx.Map(sm["firecracker"])))
+	// The eth0 entry of network-interfaces[] is the primary
+	// interface: fold it into NetworkInterface (the singular
+	// network_interface block wins field-by-field) so eth0 has one
+	// source. Extra entries stay in NetworkInterfaces and are
+	// applied as extra interfaces at hydration.
+	for _, ni := range fcCfg.NetworkInterfaces {
+		if ni.IfaceID != "" && ni.IfaceID != "eth0" {
+			continue
+		}
+		if fcCfg.NetworkInterface == nil {
+			eth0 := ni
+			fcCfg.NetworkInterface = &eth0
+		} else {
+			n := fcCfg.NetworkInterface
+			if n.HostDevName == "" {
+				n.HostDevName = ni.HostDevName
+			}
+			if n.GuestMAC == "" {
+				n.GuestMAC = ni.GuestMAC
+			}
+			if n.MTU == 0 {
+				n.MTU = ni.MTU
+			}
+			if n.DmbSizeMiB == 0 {
+				n.DmbSizeMiB = ni.DmbSizeMiB
+			}
+			if n.RxRateLimit == nil {
+				n.RxRateLimit = ni.RxRateLimit
+			}
+			if n.TxRateLimit == nil {
+				n.TxRateLimit = ni.TxRateLimit
+			}
+		}
+		break
+	}
+	if !firecrackerEmpty(fcCfg) {
+		s.Firecracker = fcCfg
+	}
+	// Legacy scalar fields stay populated for existing consumers,
+	// derived from the folded config so both spellings agree.
+	if fcCfg.Boot != nil {
+		s.BootArgs = fcCfg.Boot.BootArgs
+		s.Initrd = fcCfg.Boot.InitrdPath
+		if fcCfg.Boot.KernelImagePath != "" {
+			s.Kernel = fcCfg.Boot.KernelImagePath
+		}
+	}
 	if boot := yamlx.Map(sm["boot"]); len(boot) > 0 {
-		s.BootArgs = yamlx.Str(boot["args"])
 		s.InitPath = yamlx.Str(boot["init"])
-		s.Initrd = yamlx.Str(boot["initrd"])
-		if s.Kernel == "" {
-			s.Kernel = yamlx.Str(boot["kernel"])
+	} else if boot := yamlx.Map(defaults["boot"]); len(boot) > 0 {
+		s.InitPath = yamlx.Str(boot["init"])
+	}
+	if fcCfg.Balloon != nil && fcCfg.Balloon.AmountMiB != nil {
+		s.BalloonTarget = fmt.Sprintf("%dM", *fcCfg.Balloon.AmountMiB)
+	}
+	if fcCfg.MemoryHotplug != nil && fcCfg.MemoryHotplug.TotalSizeMiB != 0 &&
+		(fcCfg.MemoryHotplug.Enabled == nil || *fcCfg.MemoryHotplug.Enabled) {
+		s.MemHotplugTotal = fmt.Sprintf("%dM", fcCfg.MemoryHotplug.TotalSizeMiB)
+	}
+	if fcCfg.Entropy != nil && fcCfg.Entropy.Enabled != nil {
+		s.EntropyEnabled = *fcCfg.Entropy.Enabled
+	}
+	if fcCfg.Enclave != nil && fcCfg.Enclave.Enabled != nil {
+		s.EnclaveEnabled = *fcCfg.Enclave.Enabled
+	}
+	if fcCfg.MMDS != nil {
+		s.MMDSVersion = fcCfg.MMDS.Version
+		// Host-side GET of MMDS data is off by default: the host
+		// already knows what it seeded, and an open host GET
+		// endpoint is one more surface. Explicit false opts in.
+		s.MMDSDisableHost = true
+		if fcCfg.MMDS.DisableHostGet != nil {
+			s.MMDSDisableHost = *fcCfg.MMDS.DisableHostGet
 		}
 	}
-	if bal := yamlx.Map(sm["balloon"]); len(bal) > 0 {
-		s.BalloonTarget = yamlx.Str(bal["amount_mib"])
-	}
-	if hp := yamlx.Map(sm["memory_hotplug"]); len(hp) > 0 {
-		s.MemHotplugTotal = yamlx.Str(hp["total_size_mib"])
-	}
-	if ent := yamlx.Map(sm["entropy"]); len(ent) > 0 {
-		s.EntropyEnabled = yamlx.Bool(ent["enabled"])
-	}
-	if enc := yamlx.Map(sm["enclave"]); len(enc) > 0 {
-		s.EnclaveEnabled = yamlx.Bool(enc["enabled"])
-	}
-	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
-		if mmds := yamlx.Map(md["mmds"]); len(mmds) > 0 {
-			s.MMDSVersion = yamlx.Str(mmds["version"])
-			s.MMDSDisableHost = yamlx.Bool(mmds["disable_host_get"])
+	// machine_config / seccomp / jailer fold back into the flat
+	// service fields the run/apply flag hydration already consumes;
+	// the canonical block wins over vm:/flat shortcuts.
+	if fcCfg.Machine != nil {
+		mc := fcCfg.Machine
+		if mc.VcpuCount != 0 {
+			s.CPUs = mc.VcpuCount
+		}
+		if mc.MemSizeMiB != 0 {
+			s.Memory = fmt.Sprintf("%dM", mc.MemSizeMiB)
+		}
+		if mc.SMT != nil {
+			s.SMT = *mc.SMT
+		}
+		if mc.CPUTemplate != "" {
+			s.CPUTemplate = mc.CPUTemplate
+		}
+		if mc.HugePages != "" {
+			s.HugePages = mc.HugePages
+		}
+		if mc.TrackDirtyPages != nil {
+			s.TrackDirtyPages = *mc.TrackDirtyPages
+		}
+		if mc.PCIeHotplugPorts != nil {
+			s.PCIeHotplugPorts = *mc.PCIeHotplugPorts
 		}
 	}
-	for _, item := range yamlx.List(sm["drives"]) {
+	if fcCfg.Seccomp != nil {
+		if fcCfg.Seccomp.Mode != "" {
+			s.Seccomp = fcCfg.Seccomp.Mode
+		}
+		if fcCfg.Seccomp.FilterPath != "" {
+			s.SeccompFilter = fcCfg.Seccomp.FilterPath
+		}
+	}
+	if fcCfg.Jailer != nil {
+		// Presence of firecracker.jailer means the jailer is on
+		// unless enabled: false says otherwise; its fields merge
+		// over any legacy jailer:/security: block.
+		if s.Jailer == nil {
+			s.Jailer = fcCfg.Jailer
+		} else {
+			merged := *s.Jailer
+			overlayJailer(&merged, fcCfg.Jailer)
+			s.Jailer = &merged
+		}
+	}
+	s.Drives = append(s.Drives, parseDriveList(yamlx.List(sm["drives"]))...)
+	s.Pmem = append(s.Pmem, parsePmemList(yamlx.List(sm["pmem"]))...)
+	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
+		s.Pmem = append(s.Pmem, parsePmemList(yamlx.List(devs["pmem"]))...)
+		s.Passthrough = append(s.Passthrough, parsePassthroughList(yamlx.List(devs["passthrough"]))...)
+	}
+	// firecracker.drives/pmem/device-passthrough fold into the same
+	// service lists the boot path consumes (appended, never dropped;
+	// duplicate ids fail at boot naming the device).
+	if fcCfg != nil {
+		s.Drives = append(s.Drives, fcCfg.Drives...)
+		s.Pmem = append(s.Pmem, fcCfg.Pmem...)
+		s.Passthrough = append(s.Passthrough, fcCfg.Passthrough...)
+	}
+	return s
+}
+
+// parseDriveList reads drives[] entries (service drives: and
+// firecracker.drives: share the swagger Drive shape + koto aliases).
+func parseDriveList(items []any) []YMLDrive {
+	var out []YMLDrive
+	for _, item := range items {
 		dm := yamlx.Map(item)
-		s.Drives = append(s.Drives, YMLDrive{
-			ID:          yamlx.Str(dm["id"]),
+		d := YMLDrive{
+			ID:          firstNonEmpty(yamlx.Str(dm["drive_id"]), yamlx.Str(dm["id"])),
 			Volume:      yamlx.Str(dm["volume"]),
-			Path:        yamlx.Str(dm["path"]),
+			Path:        firstNonEmpty(yamlx.Str(dm["path"]), yamlx.Str(dm["path_on_host"])),
 			Mount:       yamlx.Str(dm["mount"]),
 			IOEngine:    yamlx.Str(dm["io_engine"]),
 			CacheType:   yamlx.Str(dm["cache_type"]),
 			ImageFormat: yamlx.Str(dm["image_format"]),
 			PartUUID:    yamlx.Str(dm["partuuid"]),
-			ReadOnly:    yamlx.Bool(dm["read_only"]),
+			Socket:      yamlx.Str(dm["socket"]),
+			ReadOnly:    yamlx.Bool(dm["is_read_only"]) || yamlx.Bool(dm["read_only"]),
 			Discard:     yamlx.Bool(dm["discard"]),
+			IsRoot:      yamlx.Bool(dm["is_root_device"]),
 			NumQueues:   yamlx.Int(dm["num_queues"]),
 			BlkSize:     yamlx.Int(dm["blk_size"]),
 			DmbSizeMiB:  yamlx.Int(dm["dmb_size_mib"]),
-		})
+			RateLimiter: parseRateLimiter(yamlx.Map(dm["rate_limiter"])),
+		}
+		if topo := yamlx.Map(dm["topology"]); len(topo) > 0 {
+			d.Topology = &fc.DriveTopology{
+				PhysicalBlockExp: yamlx.Int(topo["physical_block_exp"]),
+				AlignmentOffset:  yamlx.Int(topo["alignment_offset"]),
+				MinIOSize:        yamlx.Int(topo["min_io_size"]),
+				OptIOSize:        yamlx.Int(topo["opt_io_size"]),
+			}
+		}
+		out = append(out, d)
 	}
-	for _, item := range yamlx.List(sm["pmem"]) {
+	return out
+}
+
+// parsePmemList reads pmem[] entries (service pmem:/devices.pmem:
+// and firecracker.pmem: share the swagger Pmem shape).
+func parsePmemList(items []any) []YMLPmem {
+	var out []YMLPmem
+	for _, item := range items {
 		pm := yamlx.Map(item)
-		s.Pmem = append(s.Pmem, struct {
-			ID, Path          string
-			ReadOnly, RootDev bool
-		}{
-			ID:       yamlx.Str(pm["id"]),
-			Path:     yamlx.Str(pm["path"]),
-			ReadOnly: yamlx.Bool(pm["read_only"]),
-			RootDev:  yamlx.Bool(pm["root_device"]),
+		out = append(out, YMLPmem{
+			ID:          yamlx.Str(pm["id"]),
+			Path:        firstNonEmpty(yamlx.Str(pm["path"]), yamlx.Str(pm["path_on_host"])),
+			Volume:      yamlx.Str(pm["volume"]),
+			ReadOnly:    yamlx.Bool(pm["read_only"]),
+			RootDev:     yamlx.Bool(pm["root_device"]),
+			RateLimiter: parseRateLimiter(yamlx.Map(pm["rate_limiter"])),
 		})
 	}
-	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
-		for _, item := range yamlx.List(devs["passthrough"]) {
-			pt := yamlx.Map(item)
-			s.Passthrough = append(s.Passthrough, struct {
-				ID, Type, HostDevice, PCIAddress, IOMMUGroup string
-				MSIVectors, BarSizeMiB                       int
-			}{
-				ID:         yamlx.Str(pt["id"]),
-				Type:       yamlx.Str(pt["type"]),
-				HostDevice: yamlx.Str(pt["host_device"]),
-				PCIAddress: yamlx.Str(pt["pci_address"]),
-				IOMMUGroup: yamlx.Str(pt["iommu_group"]),
-				MSIVectors: yamlx.Int(pt["msi_vectors"]),
-				BarSizeMiB: yamlx.Int(pt["bar_size_mib"]),
-			})
+	return out
+}
+
+// parsePassthroughList reads device-passthrough[] entries (service
+// devices.passthrough: and firecracker.device-passthrough: share
+// the swagger DevicePassthrough shape + koto aliases).
+func parsePassthroughList(items []any) []YMLPassthrough {
+	var out []YMLPassthrough
+	for _, item := range items {
+		pt := yamlx.Map(item)
+		out = append(out, YMLPassthrough{
+			ID:         yamlx.Str(pt["id"]),
+			Type:       yamlx.Str(pt["type"]),
+			HostDevice: yamlx.Str(pt["host_device"]),
+			PCIAddress: firstNonEmpty(yamlx.Str(pt["sbdf"]), yamlx.Str(pt["pci_address"])),
+			IOMMUGroup: yamlx.Str(pt["iommu_group"]),
+			MSIVectors: yamlx.Int(pt["msi_vectors"]),
+			BarSizeMiB: yamlx.Int(pt["bar_size_mib"]),
+		})
+	}
+	return out
+}
+
+// parseNetIfaceMap reads one swagger NetworkInterface map.
+func parseNetIfaceMap(ni map[string]any) YMLFCNetIface {
+	return YMLFCNetIface{
+		IfaceID:     yamlx.Str(ni["iface_id"]),
+		HostDevName: yamlx.Str(ni["host_dev_name"]),
+		GuestMAC:    yamlx.Str(ni["guest_mac"]),
+		MTU:         yamlx.Int(ni["mtu"]),
+		DmbSizeMiB:  yamlx.Int(ni["dmb_size_mib"]),
+		RxRateLimit: parseRateLimiter(yamlx.Map(ni["rx_rate_limiter"])),
+		TxRateLimit: parseRateLimiter(yamlx.Map(ni["tx_rate_limiter"])),
+	}
+}
+
+// firecrackerHyphenKeys maps canonical FullVmConfiguration hyphen
+// keys to the internal underscore names the parser reads. The
+// underscore spellings remain accepted aliases; spelling one block
+// both ways in one firecracker: is an error (checkFirecracker).
+var firecrackerHyphenKeys = map[string]string{
+	"machine-config":     "machine_config",
+	"boot-source":        "boot_source",
+	"cpu-config":         "cpu_config",
+	"memory-hotplug":     "memory_hotplug",
+	"mmds-config":        "mmds",
+	"network-interfaces": "network_interfaces",
+	"device-passthrough": "device_passthrough",
+}
+
+// normalizeFirecrackerBlock returns a copy of one firecracker: map
+// with hyphen keys renamed to the internal underscore names. When
+// both spellings are present the hyphen (canonical) one wins here;
+// checkFirecracker reports the clash as an error.
+func normalizeFirecrackerBlock(fm map[string]any) map[string]any {
+	out := make(map[string]any, len(fm))
+	for k, v := range fm {
+		out[k] = v
+	}
+	for hyphen, under := range firecrackerHyphenKeys {
+		if v, ok := fm[hyphen]; ok {
+			out[under] = v
+			delete(out, hyphen)
 		}
 	}
-	return s
+	return out
+}
+
+func mergeStrMaps(base, over map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range over {
+		out[k] = v
+	}
+	return out
+}
+
+func boolPtr(v any) *bool {
+	if b, ok := yamlx.BoolOk(v); ok {
+		return &b
+	}
+	return nil
+}
+
+func intPtr(v any) *int {
+	if n, ok := yamlx.IntOk(v); ok {
+		return &n
+	}
+	return nil
+}
+
+// parseMiBValue reads a MiB amount written as a plain number (MiB) or
+// a size string ("128M", "1G"). Returns 0 when unset/unparseable;
+// validation of the folded value happens in ValidateKotoYML.
+func parseMiBValue(v any) int {
+	s := strings.TrimSpace(yamlx.Str(v))
+	if s == "" {
+		return 0
+	}
+	if n, ok := yamlx.IntOk(s); ok {
+		return n
+	}
+	if b, err := util.ParseSize(s); err == nil {
+		return int(b >> 20)
+	}
+	return 0
+}
+
+func parseTokenBucket(m map[string]any) *fc.TokenBucket {
+	if len(m) == 0 {
+		return nil
+	}
+	size := func(v any) int64 {
+		s := strings.TrimSpace(yamlx.Str(v))
+		if s == "" {
+			return 0
+		}
+		if b, err := util.ParseSize(s); err == nil {
+			return b
+		}
+		return 0
+	}
+	return &fc.TokenBucket{
+		Size:         size(m["size"]),
+		OneTimeBurst: size(m["one_time_burst"]),
+		RefillTime:   int64(yamlx.Int(m["refill_time"])),
+	}
+}
+
+// parseRateLimiter reads {bandwidth: {size, refill_time, one_time_burst},
+// ops: {...}} — the Firecracker RateLimiter shape used everywhere.
+func parseRateLimiter(m map[string]any) *fc.RateLimiter {
+	if len(m) == 0 {
+		return nil
+	}
+	rl := &fc.RateLimiter{
+		Bandwidth: parseTokenBucket(yamlx.Map(m["bandwidth"])),
+		Ops:       parseTokenBucket(yamlx.Map(m["ops"])),
+	}
+	if rl.Bandwidth == nil && rl.Ops == nil {
+		return nil
+	}
+	return rl
+}
+
+// coerceDataValue turns YAML scalars (all strings) in free-form data
+// (mmds.data, enclave.config) back into JSON types for seeding.
+func coerceDataValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, val := range t {
+			out[k] = coerceDataValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = coerceDataValue(val)
+		}
+		return out
+	case string:
+		if b, ok := yamlx.BoolOk(t); ok {
+			return b
+		}
+		if n, ok := yamlx.IntOk(t); ok {
+			return n
+		}
+		return t
+	default:
+		return v
+	}
+}
+
+func coerceDataMap(m map[string]any) map[string]any {
+	if len(m) == 0 {
+		return nil
+	}
+	out, _ := coerceDataValue(m).(map[string]any)
+	return out
+}
+
+// parseJailerMap reads the map form shared by jailer: and
+// firecracker.jailer (legacy aliases chroot_dir/pid_ns/cgroup_cpu/
+// cgroup_mem plus canonical chroot_base_dir/new_pid_ns/...).
+func parseJailerMap(jm map[string]any) *YMLJailer {
+	j := &YMLJailer{
+		Enabled:       true,
+		ID:            yamlx.Str(jm["id"]),
+		ExecFile:      yamlx.Str(jm["exec_file"]),
+		UID:           yamlx.Int(jm["uid"]),
+		UIDAuto:       strings.EqualFold(yamlx.Str(jm["uid"]), "auto"),
+		GID:           yamlx.Int(jm["gid"]),
+		ExtraArgs:     yamlx.StrList(jm["extra_args"]),
+		ChrootDir:     firstNonEmpty(yamlx.Str(jm["chroot_base_dir"]), yamlx.Str(jm["chroot_dir"])),
+		NetNS:         yamlx.Str(jm["netns"]),
+		PIDNS:         yamlx.Bool(jm["pid_ns"]),
+		NewPidNS:      boolPtr(jm["new_pid_ns"]),
+		Daemonize:     boolPtr(jm["daemonize"]),
+		CgroupVersion: yamlx.Str(jm["cgroup_version"]),
+		ParentCgroup:  yamlx.Str(jm["parent_cgroup"]),
+		CgroupCPU:     yamlx.Str(jm["cgroup_cpu"]),
+		CgroupMem:     yamlx.Str(jm["cgroup_mem"]),
+	}
+	if b, ok := yamlx.BoolOk(jm["enabled"]); ok {
+		j.Enabled = b
+	}
+	_, j.UIDSet = jm["uid"]
+	_, j.GIDSet = jm["gid"]
+	if lim := yamlx.Map(jm["resource_limits"]); len(lim) > 0 {
+		j.NoFile = yamlx.Int(lim["nofile"])
+		if j.NoFile == 0 {
+			j.NoFile = yamlx.Int(lim["no_file"])
+		}
+		if s := strings.TrimSpace(yamlx.Str(lim["fsize"])); s != "" {
+			if b, err := util.ParseSize(s); err == nil {
+				j.FSizeBytes = b
+			}
+		}
+	}
+	if cg := yamlx.Map(jm["cgroups"]); len(cg) > 0 {
+		j.Cgroups = strMap(cg)
+	}
+	// cgroups: ["memory.max=536870912", ...] list form (jailer
+	// --cgroup file=value pairs verbatim).
+	for _, item := range yamlx.List(jm["cgroups"]) {
+		if file, value, ok := strings.Cut(yamlx.Str(item), "="); ok && file != "" {
+			if j.Cgroups == nil {
+				j.Cgroups = map[string]string{}
+			}
+			j.Cgroups[file] = value
+		}
+	}
+	return j
+}
+
+// overlayJailer copies non-zero fields of src over dst.
+func overlayJailer(dst, src *YMLJailer) {
+	if src == nil {
+		return
+	}
+	dst.Enabled = src.Enabled
+	if src.ID != "" {
+		dst.ID = src.ID
+	}
+	if src.ExecFile != "" {
+		dst.ExecFile = src.ExecFile
+	}
+	if src.UIDAuto {
+		dst.UIDAuto = true
+		dst.UID = 0
+	}
+	if src.UIDSet {
+		dst.UIDSet = true
+	}
+	if src.GIDSet {
+		dst.GIDSet = true
+	}
+	if len(src.ExtraArgs) > 0 {
+		dst.ExtraArgs = src.ExtraArgs
+	}
+	if src.UID > 0 {
+		dst.UID = src.UID
+	}
+	if src.GID > 0 {
+		dst.GID = src.GID
+	}
+	if src.ChrootDir != "" {
+		dst.ChrootDir = src.ChrootDir
+	}
+	if src.NetNS != "" {
+		dst.NetNS = src.NetNS
+	}
+	if src.PIDNS {
+		dst.PIDNS = true
+	}
+	if src.NewPidNS != nil {
+		dst.NewPidNS = src.NewPidNS
+	}
+	if src.Daemonize != nil {
+		dst.Daemonize = src.Daemonize
+	}
+	if src.CgroupVersion != "" {
+		dst.CgroupVersion = src.CgroupVersion
+	}
+	if src.ParentCgroup != "" {
+		dst.ParentCgroup = src.ParentCgroup
+	}
+	if src.NoFile > 0 {
+		dst.NoFile = src.NoFile
+	}
+	if src.FSizeBytes > 0 {
+		dst.FSizeBytes = src.FSizeBytes
+	}
+	if len(src.Cgroups) > 0 {
+		if dst.Cgroups == nil {
+			dst.Cgroups = map[string]string{}
+		}
+		for k, v := range src.Cgroups {
+			dst.Cgroups[k] = v
+		}
+	}
+	if src.CgroupCPU != "" {
+		dst.CgroupCPU = src.CgroupCPU
+	}
+	if src.CgroupMem != "" {
+		dst.CgroupMem = src.CgroupMem
+	}
+}
+
+// legacyFirecracker folds the shortcut blocks of one map (service or
+// defaults) into a YMLFirecracker: boot:, balloon:, memory_hotplug:,
+// entropy:, enclave:, metadata.mmds:.
+func legacyFirecracker(sm map[string]any) *YMLFirecracker {
+	out := &YMLFirecracker{}
+	if boot := yamlx.Map(sm["boot"]); len(boot) > 0 {
+		out.Boot = &YMLFCBoot{
+			KernelImagePath: yamlx.Str(boot["kernel"]),
+			BootArgs:        yamlx.Str(boot["args"]),
+			InitrdPath:      yamlx.Str(boot["initrd"]),
+		}
+	}
+	if bal := yamlx.Map(sm["balloon"]); len(bal) > 0 {
+		out.Balloon = parseBalloonMap(bal)
+	}
+	if hp := yamlx.Map(sm["memory_hotplug"]); len(hp) > 0 {
+		out.MemoryHotplug = &YMLFCHotplug{
+			Enabled:          boolPtr(hp["enabled"]),
+			TotalSizeMiB:     parseMiBValue(hp["total_size_mib"]),
+			SlotSizeMiB:      parseMiBValue(hp["slot_size_mib"]),
+			BlockSizeMiB:     parseMiBValue(hp["block_size_mib"]),
+			RequestedSizeMiB: parseMiBValue(hp["requested_size_mib"]),
+		}
+	}
+	if ent := yamlx.Map(sm["entropy"]); len(ent) > 0 {
+		out.Entropy = &YMLFCEntropy{
+			Enabled:     boolPtr(ent["enabled"]),
+			RateLimiter: parseRateLimiter(yamlx.Map(ent["rate_limiter"])),
+		}
+	}
+	if enc := yamlx.Map(sm["enclave"]); len(enc) > 0 {
+		out.Enclave = parseEnclaveMap(enc)
+	}
+	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
+		if mmds := yamlx.Map(md["mmds"]); len(mmds) > 0 {
+			out.MMDS = parseMMDSMap(mmds)
+		}
+	}
+	return out
+}
+
+// parseEnclaveMap reads enclave: in both spellings: the koto toggle
+// {enabled, config: {...}} and the swagger EnclaveConfig fields
+// directly {cpu_ids, debug_mode, direct_mode, cpu_overcommit,
+// cpu_accounting, hotplug_mode, numa_nodes}. Swagger fields present
+// imply enabled unless enabled: false says otherwise.
+func parseEnclaveMap(enc map[string]any) *YMLFCEnclave {
+	out := &YMLFCEnclave{
+		Enabled: boolPtr(enc["enabled"]),
+		Config:  coerceDataMap(yamlx.Map(enc["config"])),
+	}
+	swagger := map[string]any{}
+	for _, k := range []string{"cpu_ids", "debug_mode", "direct_mode",
+		"cpu_overcommit", "cpu_accounting", "hotplug_mode", "numa_nodes"} {
+		if v, ok := enc[k]; ok {
+			swagger[k] = coerceDataValue(v)
+		}
+	}
+	if len(swagger) > 0 {
+		if out.Config == nil {
+			out.Config = map[string]any{}
+		}
+		for k, v := range swagger {
+			out.Config[k] = v
+		}
+		if out.Enabled == nil {
+			t := true
+			out.Enabled = &t
+		}
+	}
+	return out
+}
+
+func parseBalloonMap(bal map[string]any) *YMLFCBalloon {
+	b := &YMLFCBalloon{
+		DeflateOnOOM:          boolPtr(bal["deflate_on_oom"]),
+		StatsPollingIntervalS: intPtr(bal["stats_polling_interval_s"]),
+		FreePageReporting:     boolPtr(bal["free_page_reporting"]),
+		FreePageHinting:       boolPtr(bal["free_page_hinting"]),
+	}
+	if _, ok := bal["amount_mib"]; ok {
+		n := parseMiBValue(bal["amount_mib"])
+		b.AmountMiB = &n
+	}
+	return b
+}
+
+func parseMMDSMap(mmds map[string]any) *YMLFCMMDS {
+	return &YMLFCMMDS{
+		Version:           yamlx.Str(mmds["version"]),
+		IPv4Address:       yamlx.Str(mmds["ipv4_address"]),
+		NetworkInterfaces: yamlx.StrList(mmds["network_interfaces"]),
+		ImdsCompat:        boolPtr(mmds["imds_compat"]),
+		DisableHostGet:    boolPtr(mmds["disable_host_get"]),
+		Data:              coerceDataMap(yamlx.Map(mmds["data"])),
+	}
+}
+
+// cpuConfigValue prepares an inline cpu_config map for JSON
+// round-trip into fc.CpuConfig: YAML scalars are strings, but
+// flags/index are ints in the swagger; everything else stays a
+// string (kvm_capabilities, leaf, bitmap, ...).
+func cpuConfigValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for k, val := range t {
+			if k == "flags" || k == "index" {
+				if n, ok := yamlx.IntOk(yamlx.Str(val)); ok {
+					out[k] = n
+					continue
+				}
+			}
+			out[k] = cpuConfigValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = cpuConfigValue(val)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// normalizeLogLevel canonicalizes a logger level case-insensitively
+// to the swagger spelling (Error|Warning|Info|Debug|Trace|Off, the
+// swagger description says the level is case-insensitive). An
+// unrecognized level is returned as-is for validation to reject.
+func normalizeLogLevel(level string) string {
+	if level == "" {
+		return ""
+	}
+	if canonical, err := fc.NormalizeLogLevel(level); err == nil {
+		return canonical
+	}
+	return level
+}
+
+// parseFirecrackerBlock parses one firecracker: map. Unknown keys are
+// rejected by validateUnknownKeys; this only reads known keys.
+// Canonical FullVmConfiguration hyphen keys are normalized first.
+func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
+	if len(fm) == 0 {
+		return nil
+	}
+	fm = normalizeFirecrackerBlock(fm)
+	out := &YMLFirecracker{}
+	if mc := yamlx.Map(fm["machine_config"]); len(mc) > 0 {
+		m := &YMLFCMachine{
+			VcpuCount:        yamlx.Int(mc["vcpu_count"]),
+			MemSizeMiB:       parseMiBValue(mc["mem_size_mib"]),
+			SMT:              boolPtr(mc["smt"]),
+			CPUTemplate:      yamlx.Str(mc["cpu_template"]),
+			HugePages:        yamlx.Str(mc["huge_pages"]),
+			TrackDirtyPages:  boolPtr(mc["track_dirty_pages"]),
+			PCIeHotplugPorts: intPtr(mc["pcie_hotplug_ports"]),
+		}
+		if mb := yamlx.Map(mc["mem_backend"]); len(mb) > 0 {
+			m.MemBackendType = yamlx.Str(mb["backend_type"])
+			m.MemBackendPath = yamlx.Str(mb["backend_path"])
+		}
+		out.Machine = m
+	}
+	if bs := yamlx.Map(fm["boot_source"]); len(bs) > 0 {
+		out.Boot = &YMLFCBoot{
+			KernelImagePath: yamlx.Str(bs["kernel_image_path"]),
+			BootArgs:        yamlx.Str(bs["boot_args"]),
+			InitrdPath:      yamlx.Str(bs["initrd_path"]),
+		}
+	}
+	if cc := yamlx.Map(fm["cpu_config"]); len(cc) > 0 {
+		// Inline CpuConfig via JSON round-trip (same as cpu_templates:).
+		if b, err := json.Marshal(cpuConfigValue(cc)); err == nil {
+			var c fc.CpuConfig
+			if json.Unmarshal(b, &c) == nil {
+				out.CPUConfig = &c
+			}
+		}
+	}
+	if bal := yamlx.Map(fm["balloon"]); len(bal) > 0 {
+		out.Balloon = parseBalloonMap(bal)
+	}
+	if hp := yamlx.Map(fm["memory_hotplug"]); len(hp) > 0 {
+		out.MemoryHotplug = &YMLFCHotplug{
+			TotalSizeMiB:     parseMiBValue(hp["total_size_mib"]),
+			SlotSizeMiB:      parseMiBValue(hp["slot_size_mib"]),
+			BlockSizeMiB:     parseMiBValue(hp["block_size_mib"]),
+			RequestedSizeMiB: parseMiBValue(hp["requested_size_mib"]),
+		}
+	}
+	if ent := yamlx.Map(fm["entropy"]); len(ent) > 0 {
+		out.Entropy = &YMLFCEntropy{
+			Enabled:     boolPtr(ent["enabled"]),
+			RateLimiter: parseRateLimiter(yamlx.Map(ent["rate_limiter"])),
+		}
+	}
+	if ser := yamlx.Map(fm["serial"]); len(ser) > 0 {
+		out.Serial = &YMLFCSerial{OutPath: yamlx.Str(ser["serial_out_path"])}
+		// Swagger SerialDevice.rate_limiter is a single TokenBucket
+		// {size, refill_time, one_time_burst}; the {bandwidth: {...}}
+		// RateLimiter spelling is also accepted.
+		rl := yamlx.Map(ser["rate_limiter"])
+		if _, ok := rl["size"]; ok {
+			if bucket := parseTokenBucket(rl); bucket != nil {
+				out.Serial.RateLimiter = &fc.RateLimiter{Bandwidth: bucket}
+			}
+		} else {
+			out.Serial.RateLimiter = parseRateLimiter(rl)
+		}
+	}
+	if lg := yamlx.Map(fm["logger"]); len(lg) > 0 {
+		out.Logger = &YMLFCLogger{
+			LogPath:       yamlx.Str(lg["log_path"]),
+			Level:         normalizeLogLevel(yamlx.Str(lg["level"])),
+			ShowLevel:     boolPtr(lg["show_level"]),
+			ShowLogOrigin: boolPtr(lg["show_log_origin"]),
+			Module:        yamlx.Str(lg["module"]),
+		}
+	}
+	if mt := yamlx.Map(fm["metrics"]); len(mt) > 0 {
+		out.Metrics = &YMLFCMetrics{
+			MetricsPath: yamlx.Str(mt["metrics_path"]),
+			EmitID:      boolPtr(mt["emit_id"]),
+			Properties:  strMap(yamlx.Map(mt["properties"])),
+		}
+		if len(out.Metrics.Properties) == 0 {
+			out.Metrics.Properties = nil
+		}
+	}
+	if md := yamlx.Map(fm["mmds"]); len(md) > 0 {
+		out.MMDS = parseMMDSMap(md)
+	}
+	if vs := yamlx.Map(fm["vsock"]); len(vs) > 0 {
+		out.Vsock = &YMLFCVsock{
+			GuestCID:   yamlx.Int(vs["guest_cid"]),
+			UDSPath:    yamlx.Str(vs["uds_path"]),
+			VsockID:    yamlx.Str(vs["vsock_id"]),
+			DmbSizeMiB: yamlx.Int(vs["dmb_size_mib"]),
+			Disabled:   boolPtr(vs["disabled"]),
+		}
+	}
+	if enc := yamlx.Map(fm["enclave"]); len(enc) > 0 {
+		out.Enclave = parseEnclaveMap(enc)
+	}
+	if ni := yamlx.Map(fm["network_interface"]); len(ni) > 0 {
+		parsed := parseNetIfaceMap(ni)
+		out.NetworkInterface = &parsed
+	}
+	for _, item := range yamlx.List(fm["network_interfaces"]) {
+		out.NetworkInterfaces = append(out.NetworkInterfaces, parseNetIfaceMap(yamlx.Map(item)))
+	}
+	out.Drives = parseDriveList(yamlx.List(fm["drives"]))
+	out.Pmem = parsePmemList(yamlx.List(fm["pmem"]))
+	out.Passthrough = parsePassthroughList(yamlx.List(fm["device_passthrough"]))
+	if rd := yamlx.Map(fm["root_drive"]); len(rd) > 0 {
+		out.RootDrive = &YMLFCRootDrive{RateLimiter: parseRateLimiter(yamlx.Map(rd["rate_limiter"]))}
+	}
+	if bVal, ok := yamlx.BoolOk(fm["jailer"]); ok {
+		out.Jailer = &YMLJailer{Enabled: bVal}
+	} else if jm := yamlx.Map(fm["jailer"]); len(jm) > 0 {
+		out.Jailer = parseJailerMap(jm)
+	}
+	// Process flags live flat in firecracker: (argv names, snake_case).
+	if hasAnyKey(fm, processKeys...) {
+		size := func(v any) int64 {
+			if b, err := util.ParseSize(strings.TrimSpace(yamlx.Str(v))); err == nil {
+				return b
+			}
+			return 0
+		}
+		out.Process = &YMLFCProcess{
+			APISock:               yamlx.Str(fm["api_sock"]),
+			ConfigFile:            yamlx.Str(fm["config_file"]),
+			SeccompFilter:         yamlx.Str(fm["seccomp_filter"]),
+			EnablePCI:             boolPtr(fm["enable_pci"]),
+			LogPath:               yamlx.Str(fm["log_path"]),
+			MetricsPath:           yamlx.Str(fm["metrics_path"]),
+			Level:                 normalizeLogLevel(yamlx.Str(fm["level"])),
+			ShowLevel:             boolPtr(fm["show_level"]),
+			ShowLogOrigin:         boolPtr(fm["show_log_origin"]),
+			BootTimer:             boolPtr(fm["boot_timer"]),
+			HTTPAPIMaxPayloadSize: size(fm["http_api_max_payload_size"]),
+			MMDSSizeLimit:         size(fm["mmds_size_limit"]),
+			NoAPI:                 boolPtr(fm["no_api"]),
+			Metadata:              yamlx.Str(fm["metadata"]),
+		}
+	}
+	if sc := yamlx.Map(fm["seccomp"]); len(sc) > 0 {
+		out.Seccomp = &YMLFCSeccomp{
+			Mode:       yamlx.Str(sc["mode"]),
+			FilterPath: yamlx.Str(sc["filter_path"]),
+		}
+	}
+	return out
+}
+
+func firecrackerEmpty(f *YMLFirecracker) bool {
+	return f == nil || (f.Machine == nil && f.Boot == nil && f.CPUConfig == nil &&
+		f.Balloon == nil && f.MemoryHotplug == nil && f.Entropy == nil &&
+		f.Serial == nil && f.Logger == nil && f.Metrics == nil && f.MMDS == nil &&
+		f.Vsock == nil && f.Enclave == nil && f.NetworkInterface == nil &&
+		len(f.NetworkInterfaces) == 0 && len(f.Drives) == 0 &&
+		len(f.Pmem) == 0 && len(f.Passthrough) == 0 &&
+		f.RootDrive == nil && f.Jailer == nil && f.Seccomp == nil && f.Process == nil)
+}
+
+// overlayFirecracker copies set fields of src over dst (src wins).
+func overlayFirecracker(dst, src *YMLFirecracker) {
+	if src == nil {
+		return
+	}
+	if src.Machine != nil {
+		if dst.Machine == nil {
+			dst.Machine = &YMLFCMachine{}
+		}
+		m, s := dst.Machine, src.Machine
+		if s.VcpuCount != 0 { // negative propagates to validation, not dropped
+			m.VcpuCount = s.VcpuCount
+		}
+		if s.MemSizeMiB != 0 {
+			m.MemSizeMiB = s.MemSizeMiB
+		}
+		if s.SMT != nil {
+			m.SMT = s.SMT
+		}
+		if s.CPUTemplate != "" {
+			m.CPUTemplate = s.CPUTemplate
+		}
+		if s.HugePages != "" {
+			m.HugePages = s.HugePages
+		}
+		if s.TrackDirtyPages != nil {
+			m.TrackDirtyPages = s.TrackDirtyPages
+		}
+		if s.PCIeHotplugPorts != nil {
+			m.PCIeHotplugPorts = s.PCIeHotplugPorts
+		}
+		if s.MemBackendType != "" {
+			m.MemBackendType = s.MemBackendType
+		}
+		if s.MemBackendPath != "" {
+			m.MemBackendPath = s.MemBackendPath
+		}
+	}
+	if src.Boot != nil {
+		if dst.Boot == nil {
+			dst.Boot = &YMLFCBoot{}
+		}
+		if src.Boot.KernelImagePath != "" {
+			dst.Boot.KernelImagePath = src.Boot.KernelImagePath
+		}
+		if src.Boot.BootArgs != "" {
+			dst.Boot.BootArgs = src.Boot.BootArgs
+		}
+		if src.Boot.InitrdPath != "" {
+			dst.Boot.InitrdPath = src.Boot.InitrdPath
+		}
+	}
+	if src.CPUConfig != nil {
+		dst.CPUConfig = src.CPUConfig
+	}
+	if src.Balloon != nil {
+		if dst.Balloon == nil {
+			dst.Balloon = &YMLFCBalloon{}
+		}
+		b, s := dst.Balloon, src.Balloon
+		if s.AmountMiB != nil {
+			b.AmountMiB = s.AmountMiB
+		}
+		if s.DeflateOnOOM != nil {
+			b.DeflateOnOOM = s.DeflateOnOOM
+		}
+		if s.StatsPollingIntervalS != nil {
+			b.StatsPollingIntervalS = s.StatsPollingIntervalS
+		}
+		if s.FreePageReporting != nil {
+			b.FreePageReporting = s.FreePageReporting
+		}
+		if s.FreePageHinting != nil {
+			b.FreePageHinting = s.FreePageHinting
+		}
+	}
+	if src.MemoryHotplug != nil {
+		if dst.MemoryHotplug == nil {
+			dst.MemoryHotplug = &YMLFCHotplug{}
+		}
+		h, s := dst.MemoryHotplug, src.MemoryHotplug
+		if s.Enabled != nil {
+			h.Enabled = s.Enabled
+		}
+		if s.TotalSizeMiB != 0 {
+			h.TotalSizeMiB = s.TotalSizeMiB
+		}
+		if s.SlotSizeMiB != 0 {
+			h.SlotSizeMiB = s.SlotSizeMiB
+		}
+		if s.BlockSizeMiB != 0 {
+			h.BlockSizeMiB = s.BlockSizeMiB
+		}
+		if s.RequestedSizeMiB != 0 {
+			h.RequestedSizeMiB = s.RequestedSizeMiB
+		}
+	}
+	if src.Entropy != nil {
+		if dst.Entropy == nil {
+			dst.Entropy = &YMLFCEntropy{}
+		}
+		if src.Entropy.Enabled != nil {
+			dst.Entropy.Enabled = src.Entropy.Enabled
+		}
+		if src.Entropy.RateLimiter != nil {
+			dst.Entropy.RateLimiter = src.Entropy.RateLimiter
+		}
+	}
+	if src.Serial != nil {
+		if dst.Serial == nil {
+			dst.Serial = &YMLFCSerial{}
+		}
+		if src.Serial.OutPath != "" {
+			dst.Serial.OutPath = src.Serial.OutPath
+		}
+		if src.Serial.RateLimiter != nil {
+			dst.Serial.RateLimiter = src.Serial.RateLimiter
+		}
+	}
+	if src.Logger != nil {
+		if dst.Logger == nil {
+			dst.Logger = &YMLFCLogger{}
+		}
+		l, s := dst.Logger, src.Logger
+		if s.LogPath != "" {
+			l.LogPath = s.LogPath
+		}
+		if s.Level != "" {
+			l.Level = s.Level
+		}
+		if s.ShowLevel != nil {
+			l.ShowLevel = s.ShowLevel
+		}
+		if s.ShowLogOrigin != nil {
+			l.ShowLogOrigin = s.ShowLogOrigin
+		}
+		if s.Module != "" {
+			l.Module = s.Module
+		}
+	}
+	if src.Metrics != nil {
+		if dst.Metrics == nil {
+			dst.Metrics = &YMLFCMetrics{}
+		}
+		if src.Metrics.MetricsPath != "" {
+			dst.Metrics.MetricsPath = src.Metrics.MetricsPath
+		}
+		if src.Metrics.EmitID != nil {
+			dst.Metrics.EmitID = src.Metrics.EmitID
+		}
+		if len(src.Metrics.Properties) > 0 {
+			dst.Metrics.Properties = mergeStrMaps(dst.Metrics.Properties, src.Metrics.Properties)
+		}
+	}
+	if src.MMDS != nil {
+		if dst.MMDS == nil {
+			dst.MMDS = &YMLFCMMDS{}
+		}
+		d, s := dst.MMDS, src.MMDS
+		if s.Version != "" {
+			d.Version = s.Version
+		}
+		if s.IPv4Address != "" {
+			d.IPv4Address = s.IPv4Address
+		}
+		if len(s.NetworkInterfaces) > 0 {
+			d.NetworkInterfaces = s.NetworkInterfaces
+		}
+		if s.ImdsCompat != nil {
+			d.ImdsCompat = s.ImdsCompat
+		}
+		if s.DisableHostGet != nil {
+			d.DisableHostGet = s.DisableHostGet
+		}
+		if len(s.Data) > 0 {
+			if d.Data == nil {
+				d.Data = map[string]any{}
+			}
+			for k, v := range s.Data {
+				d.Data[k] = v
+			}
+		}
+	}
+	if src.Vsock != nil {
+		if dst.Vsock == nil {
+			dst.Vsock = &YMLFCVsock{}
+		}
+		v, s := dst.Vsock, src.Vsock
+		if s.GuestCID != 0 {
+			v.GuestCID = s.GuestCID
+		}
+		if s.UDSPath != "" {
+			v.UDSPath = s.UDSPath
+		}
+		if s.VsockID != "" {
+			v.VsockID = s.VsockID
+		}
+		if s.DmbSizeMiB != 0 {
+			v.DmbSizeMiB = s.DmbSizeMiB
+		}
+		if s.Disabled != nil {
+			v.Disabled = s.Disabled
+		}
+	}
+	if src.Enclave != nil {
+		if dst.Enclave == nil {
+			dst.Enclave = &YMLFCEnclave{}
+		}
+		if src.Enclave.Enabled != nil {
+			dst.Enclave.Enabled = src.Enclave.Enabled
+		}
+		if len(src.Enclave.Config) > 0 {
+			if dst.Enclave.Config == nil {
+				dst.Enclave.Config = map[string]any{}
+			}
+			for k, v := range src.Enclave.Config {
+				dst.Enclave.Config[k] = v
+			}
+		}
+	}
+	if src.NetworkInterface != nil {
+		if dst.NetworkInterface == nil {
+			dst.NetworkInterface = &YMLFCNetIface{}
+		}
+		n, s := dst.NetworkInterface, src.NetworkInterface
+		if s.IfaceID != "" {
+			n.IfaceID = s.IfaceID
+		}
+		if s.HostDevName != "" {
+			n.HostDevName = s.HostDevName
+		}
+		if s.GuestMAC != "" {
+			n.GuestMAC = s.GuestMAC
+		}
+		if s.MTU != 0 {
+			n.MTU = s.MTU
+		}
+		if s.DmbSizeMiB != 0 {
+			n.DmbSizeMiB = s.DmbSizeMiB
+		}
+		if s.RxRateLimit != nil {
+			n.RxRateLimit = s.RxRateLimit
+		}
+		if s.TxRateLimit != nil {
+			n.TxRateLimit = s.TxRateLimit
+		}
+	}
+	if len(src.NetworkInterfaces) > 0 {
+		dst.NetworkInterfaces = src.NetworkInterfaces
+	}
+	if len(src.Drives) > 0 {
+		dst.Drives = src.Drives
+	}
+	if len(src.Pmem) > 0 {
+		dst.Pmem = src.Pmem
+	}
+	if len(src.Passthrough) > 0 {
+		dst.Passthrough = src.Passthrough
+	}
+	if src.RootDrive != nil && src.RootDrive.RateLimiter != nil {
+		dst.RootDrive = &YMLFCRootDrive{RateLimiter: src.RootDrive.RateLimiter}
+	}
+	if src.Jailer != nil {
+		if dst.Jailer == nil {
+			j := *src.Jailer
+			dst.Jailer = &j
+		} else {
+			overlayJailer(dst.Jailer, src.Jailer)
+		}
+	}
+	if src.Seccomp != nil {
+		if dst.Seccomp == nil {
+			dst.Seccomp = &YMLFCSeccomp{}
+		}
+		if src.Seccomp.Mode != "" {
+			dst.Seccomp.Mode = src.Seccomp.Mode
+		}
+		if src.Seccomp.FilterPath != "" {
+			dst.Seccomp.FilterPath = src.Seccomp.FilterPath
+		}
+	}
+	if src.Process != nil {
+		if dst.Process == nil {
+			dst.Process = &YMLFCProcess{}
+		}
+		d, p := dst.Process, src.Process
+		if p.APISock != "" {
+			d.APISock = p.APISock
+		}
+		if p.ConfigFile != "" {
+			d.ConfigFile = p.ConfigFile
+		}
+		if p.SeccompFilter != "" {
+			d.SeccompFilter = p.SeccompFilter
+		}
+		if p.EnablePCI != nil {
+			d.EnablePCI = p.EnablePCI
+		}
+		if p.LogPath != "" {
+			d.LogPath = p.LogPath
+		}
+		if p.MetricsPath != "" {
+			d.MetricsPath = p.MetricsPath
+		}
+		if p.Level != "" {
+			d.Level = p.Level
+		}
+		if p.ShowLevel != nil {
+			d.ShowLevel = p.ShowLevel
+		}
+		if p.ShowLogOrigin != nil {
+			d.ShowLogOrigin = p.ShowLogOrigin
+		}
+		if p.BootTimer != nil {
+			d.BootTimer = p.BootTimer
+		}
+		if p.HTTPAPIMaxPayloadSize > 0 {
+			d.HTTPAPIMaxPayloadSize = p.HTTPAPIMaxPayloadSize
+		}
+		if p.MMDSSizeLimit > 0 {
+			d.MMDSSizeLimit = p.MMDSSizeLimit
+		}
+		if p.NoAPI != nil {
+			d.NoAPI = p.NoAPI
+		}
+		if p.Metadata != "" {
+			d.Metadata = p.Metadata
+		}
+	}
 }
 
 func parseJailer(sm, secMap, defaults map[string]any) *YMLJailer {
 	if bVal, ok := yamlx.BoolOk(sm["jailer"]); ok {
 		return &YMLJailer{Enabled: bVal}
+	}
+	if jm := yamlx.Map(sm["jailer"]); len(jm) > 0 {
+		return parseJailerMap(jm)
 	}
 	if bVal, ok := yamlx.BoolOk(secMap["jailer"]); ok {
 		j := &YMLJailer{
@@ -662,20 +2114,17 @@ func parseJailer(sm, secMap, defaults map[string]any) *YMLJailer {
 		if lim := yamlx.Map(secMap["limits"]); len(lim) > 0 {
 			j.CgroupCPU = yamlx.Str(lim["cpu"])
 			j.CgroupMem = yamlx.Str(lim["memory"])
+			j.NoFile = yamlx.Int(lim["nofile"])
+			if s := strings.TrimSpace(yamlx.Str(lim["fsize"])); s != "" {
+				if b, err := util.ParseSize(s); err == nil {
+					j.FSizeBytes = b
+				}
+			}
 		}
 		return j
 	}
-	if jm := yamlx.Map(sm["jailer"]); len(jm) > 0 {
-		return &YMLJailer{
-			Enabled:   true,
-			UID:       yamlx.Int(jm["uid"]),
-			GID:       yamlx.Int(jm["gid"]),
-			ChrootDir: yamlx.Str(jm["chroot_dir"]),
-			NetNS:     yamlx.Str(jm["netns"]),
-			PIDNS:     yamlx.Bool(jm["pid_ns"]),
-			CgroupCPU: yamlx.Str(jm["cgroup_cpu"]),
-			CgroupMem: yamlx.Str(jm["cgroup_mem"]),
-		}
+	if jm := yamlx.Map(defaults["jailer"]); len(jm) > 0 {
+		return parseJailerMap(jm)
 	}
 	if bVal, ok := yamlx.BoolOk(defaults["jailer"]); ok {
 		// defaults: jailer: false is an explicit opt-out of the
@@ -690,8 +2139,16 @@ func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
 	if y == nil {
 		return YMLService{}, false
 	}
+	// Exact service name wins over image match: services sharing one
+	// image (api + migrate on app) must not inherit each other's
+	// drives/pmem/ip/firecracker block.
 	for _, s := range y.Services {
-		if s.Name == imageOrService || s.Image == imageOrService {
+		if s.Name == imageOrService {
+			return s, true
+		}
+	}
+	for _, s := range y.Services {
+		if s.Image == imageOrService {
 			return s, true
 		}
 	}
@@ -704,7 +2161,576 @@ func (y *KotoYML) ResolveRunProfile(imageOrService string) (YMLService, bool) {
 	return YMLService{}, false
 }
 
-// ValidateKotoYML validates koto.yml constraints (Simple mode & koto: 1 Firecracker v1.19.0).
+// ---- strict unknown-key validation ----
+//
+// Every section has an allowlist of the keys the parser actually
+// reads. An unknown key is an error naming key + section (a typo must
+// never silently do nothing); x-* extension keys are allowed
+// anywhere. Free-form maps (env, labels, annotations, symlinks,
+// mmds.data, enclave.config, metrics.properties, jailer.cgroups)
+// are not key-checked; cpu_config internals and enclave
+// numa_nodes[] are strict (swagger shapes, typos must not vanish
+// in the JSON round-trip).
+
+// processKeys are the Firecracker process-flag keys accepted flat in
+// firecracker: (see YMLFCProcess).
+var processKeys = []string{"api_sock", "config_file", "seccomp_filter",
+	"enable_pci", "log_path", "metrics_path", "level", "show_level",
+	"show_log_origin", "boot_timer", "http_api_max_payload_size",
+	"mmds_size_limit", "no_api", "metadata"}
+
+func hasAnyKey(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+var legacyNetworkingKeyList = []string{
+	"firewall", "egress", "outbound", "egress_allow", "outbound_allow",
+	"egress_deny", "outbound_deny", "inbound", "inbound_allow",
+}
+
+func checkKeys(section string, m map[string]any, allowed ...string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	ok := map[string]bool{}
+	for _, k := range allowed {
+		ok[k] = true
+	}
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var issues []string
+	for _, k := range keys {
+		if ok[k] || strings.HasPrefix(k, "x-") {
+			continue
+		}
+		issues = append(issues, fmt.Sprintf("unknown key %q in %s", k, section))
+	}
+	return issues
+}
+
+var (
+	vmKeys = []string{"cpus", "memory", "smt", "cpu_template", "cpu_config",
+		"huge_pages", "track_dirty_pages", "pcie_hotplug_ports"}
+	bootKeys    = []string{"args", "init", "initrd", "kernel"}
+	balloonKeys = []string{"amount_mib", "deflate_on_oom", "stats_polling_interval_s",
+		"free_page_reporting", "free_page_hinting"}
+	hotplugKeys  = []string{"enabled", "total_size_mib", "slot_size_mib", "block_size_mib", "requested_size_mib"}
+	entropyKeys  = []string{"enabled", "rate_limiter"}
+	enclaveKeys  = []string{"enabled", "config", "cpu_ids", "debug_mode", "direct_mode", "cpu_overcommit", "cpu_accounting", "hotplug_mode", "numa_nodes"}
+	mmdsKeys     = []string{"version", "ipv4_address", "network_interfaces", "imds_compat", "disable_host_get", "data"}
+	securityKeys = []string{"seccomp", "jailer", "pid_ns", "netns", "limits"}
+	jailerKeys   = []string{"enabled", "id", "exec_file", "uid", "gid", "chroot_dir", "chroot_base_dir", "netns",
+		"pid_ns", "new_pid_ns", "daemonize", "cgroup_version", "parent_cgroup",
+		"resource_limits", "cgroups", "cgroup_cpu", "cgroup_mem", "extra_args"}
+	networkingKeys = []string{"firewall", "mode", "allow_out", "allow_in"}
+	firewallKeys   = []string{"mode", "allow_out", "allow_in"}
+	driveKeys      = []string{"drive_id", "id", "volume", "path", "path_on_host", "mount", "io_engine",
+		"cache_type", "image_format", "partuuid", "socket", "is_read_only", "read_only", "discard",
+		"is_root_device", "num_queues", "blk_size", "dmb_size_mib", "rate_limiter", "topology"}
+	pmemKeys        = []string{"id", "path", "path_on_host", "volume", "read_only", "root_device", "rate_limiter"}
+	passthroughKeys = []string{"id", "type", "host_device", "pci_address", "sbdf",
+		"iommu_group", "msi_vectors", "bar_size_mib"}
+	cpuConfigKeys = []string{"kvm_capabilities", "cpuid_modifiers", "msr_modifiers",
+		"reg_modifiers", "vcpu_features"}
+	netIfaceKeys = []string{"iface_id", "host_dev_name", "guest_mac", "mtu",
+		"dmb_size_mib", "rx_rate_limiter", "tx_rate_limiter"}
+	rateLimiterKeys = []string{"bandwidth", "ops"}
+	tokenBucketKeys = []string{"size", "refill_time", "one_time_burst"}
+)
+
+// serviceKeys are the keys parseServiceMap reads from a service map
+// (and, for the inheritable subset, from defaults: — defaults uses
+// the same list; service-only keys there are simply inherited or
+// ignored by construction of parseServiceMap, never silently: every
+// key below is read from defaults too except image/ip/depends_on/
+// replicas/ports/volumes/drives/pmem/devices, which are rejected in
+// defaults by validateUnknownKeys).
+var serviceKeys = append([]string{
+	"image", "kernel", "build", "command", "cmd", "entrypoint", "user",
+	"working_dir", "workdir", "stop_signal", "stop_timeout", "hostname",
+	"env", "environment", "env_file", "ports", "volumes", "tmpfs",
+	"network", "networks", "dns", "ip", "depends_on", "restart",
+	"auto_remove", "protected", "locked", "labels", "annotations",
+	"cpus", "memory", "smt", "cpu_template", "cpu_config", "huge_pages",
+	"track_dirty_pages", "pcie_hotplug_ports", "vm", "boot", "balloon",
+	"memory_hotplug", "entropy", "enclave", "metadata", "security",
+	"jailer", "seccomp", "networking", "profile", "replicas", "ttl",
+	"timeout", "isolate_localhost", "drives", "pmem", "devices",
+	"firecracker",
+}, legacyNetworkingKeyList...)
+
+var imageKeys = append([]string{
+	"from", "kernel", "context", "rootfs_format", "format", "size",
+	"squashfs_comp", "packages", "copy", "symlinks", "run", "steps",
+	"labels", "env", "cmd", "entrypoint", "user", "workdir", "raw",
+	"stop_signal", "stopsignal", "exposed", "expose", "strip", "keep", "dockerfile", "profile",
+	"args", "build_args", "healthcheck", "volumes",
+	"networking", "build",
+}, legacyNetworkingKeyList...)
+
+// checkTokenBucket validates one raw token-bucket map: size and
+// refill_time are required and positive, one_time_burst >= 0.
+// Without this, size: -5 / size: 0 / a missing refill_time parsed
+// to a zero bucket and was silently dropped at boot.
+func checkTokenBucket(section string, m map[string]any) []string {
+	if len(m) == 0 {
+		return []string{fmt.Sprintf("%s: token bucket is empty; give size and refill_time or omit the bucket", section)}
+	}
+	var issues []string
+	issues = append(issues, checkKeys(section, m, tokenBucketKeys...)...)
+	size := func(key string, required bool) {
+		raw, ok := m[key]
+		if !ok {
+			if required {
+				issues = append(issues, fmt.Sprintf("%s.%s is required (positive byte count, e.g. 10485760 or 10M)", section, key))
+			}
+			return
+		}
+		s := strings.TrimSpace(yamlx.Str(raw))
+		if s == "0" && !required {
+			return // explicit zero burst
+		}
+		if b, err := util.ParseSize(s); err != nil || b < 1 {
+			issues = append(issues, fmt.Sprintf("%s.%s %q must be a positive byte count (e.g. 10485760 or 10M)", section, key, s))
+		}
+	}
+	size("size", true)
+	size("one_time_burst", false)
+	if raw, ok := m["refill_time"]; !ok {
+		issues = append(issues, fmt.Sprintf("%s.refill_time is required (positive milliseconds, e.g. 1000)", section))
+	} else if n, ok := yamlx.IntOk(raw); !ok || n < 1 {
+		issues = append(issues, fmt.Sprintf("%s.refill_time %q must be a positive number of milliseconds", section, yamlx.Str(raw)))
+	}
+	return issues
+}
+
+func checkRateLimiter(section string, m map[string]any) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	issues := checkKeys(section, m, rateLimiterKeys...)
+	for _, side := range []string{"bandwidth", "ops"} {
+		if _, ok := m[side]; ok {
+			issues = append(issues, checkTokenBucket(section+"."+side, yamlx.Map(m[side]))...)
+		}
+	}
+	return issues
+}
+
+// checkMMDSData requires mmds.data to be a mapping when present:
+// a scalar/list data value was silently dropped by the parser.
+func checkMMDSData(section string, mmds map[string]any) []string {
+	if raw, ok := mmds["data"]; ok {
+		if _, isMap := raw.(map[string]any); !isMap {
+			return []string{fmt.Sprintf("%s.data must be a mapping (JSON object), got %q", section, yamlx.Str(raw))}
+		}
+	}
+	return nil
+}
+
+// checkNetworking validates a networking: block: canonical
+// networking.firewall {mode, allow_out, allow_in}, with the flat
+// keys as a deprecated alias (warned about at load, not here).
+func checkNetworking(section string, m map[string]any) []string {
+	issues := checkKeys(section, m, networkingKeys...)
+	issues = append(issues, checkKeys(section+".firewall", yamlx.Map(m["firewall"]), firewallKeys...)...)
+	return issues
+}
+
+// checkCpuConfig validates one cpu_config map strictly, including
+// the nested swagger modifier shapes: cpuid_modifiers[]
+// {leaf, subleaf, flags, modifiers[{register, bitmap}]},
+// msr_modifiers[]/reg_modifiers[] {addr, bitmap},
+// vcpu_features[] {index, bitmap}, kvm_capabilities[] (strings).
+// register must be the swagger enum eax|ebx|ecx|edx.
+func checkCpuConfig(section string, m map[string]any) []string {
+	issues := checkKeys(section, m, cpuConfigKeys...)
+	for i, item := range yamlx.List(m["cpuid_modifiers"]) {
+		cm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s.cpuid_modifiers[%d]", section, i)
+		issues = append(issues, checkKeys(sec, cm, "leaf", "subleaf", "flags", "modifiers")...)
+		for j, mod := range yamlx.List(cm["modifiers"]) {
+			mm := yamlx.Map(mod)
+			msec := fmt.Sprintf("%s.modifiers[%d]", sec, j)
+			issues = append(issues, checkKeys(msec, mm, "register", "bitmap")...)
+			if reg := yamlx.Str(mm["register"]); reg != "" && !fc.IsValidCpuidRegister(reg) {
+				issues = append(issues, fmt.Sprintf("%s.register %q must be eax|ebx|ecx|edx", msec, reg))
+			}
+		}
+	}
+	for _, listKey := range []string{"msr_modifiers", "reg_modifiers"} {
+		for i, item := range yamlx.List(m[listKey]) {
+			issues = append(issues, checkKeys(
+				fmt.Sprintf("%s.%s[%d]", section, listKey, i),
+				yamlx.Map(item), "addr", "bitmap")...)
+		}
+	}
+	for i, item := range yamlx.List(m["vcpu_features"]) {
+		issues = append(issues, checkKeys(
+			fmt.Sprintf("%s.vcpu_features[%d]", section, i),
+			yamlx.Map(item), "index", "bitmap")...)
+	}
+	return issues
+}
+
+// checkEnclaveNuma validates enclave.numa_nodes[] entries strictly
+// ({parent_numa, vcpu_count, mem_size_mib}), in both the direct
+// swagger spelling and inside the free-form enclave.config map.
+func checkEnclaveNuma(section string, enc map[string]any) []string {
+	var issues []string
+	check := func(sec string, v any) {
+		for i, item := range yamlx.List(v) {
+			issues = append(issues, checkKeys(
+				fmt.Sprintf("%s.numa_nodes[%d]", sec, i),
+				yamlx.Map(item), "parent_numa", "vcpu_count", "mem_size_mib")...)
+		}
+	}
+	check(section, enc["numa_nodes"])
+	if cfg := yamlx.Map(enc["config"]); len(cfg) > 0 {
+		check(section+".config", cfg["numa_nodes"])
+	}
+	return issues
+}
+
+// checkDriveList / checkPmemList / checkPassthroughList validate
+// device list entries wherever they are spelled (service lists and
+// firecracker.drives/pmem/device-passthrough).
+func checkDriveList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		dm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s[%d]", section, i)
+		issues = append(issues, checkKeys(sec, dm, driveKeys...)...)
+		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(dm["rate_limiter"]))...)
+		issues = append(issues, checkKeys(sec+".topology", yamlx.Map(dm["topology"]),
+			"physical_block_exp", "alignment_offset", "min_io_size", "opt_io_size")...)
+	}
+	return issues
+}
+
+func checkPmemList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		pm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s[%d]", section, i)
+		issues = append(issues, checkKeys(sec, pm, pmemKeys...)...)
+		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(pm["rate_limiter"]))...)
+	}
+	return issues
+}
+
+func checkPassthroughList(section string, items []any) []string {
+	var issues []string
+	for i, item := range items {
+		issues = append(issues, checkKeys(
+			fmt.Sprintf("%s[%d]", section, i), yamlx.Map(item), passthroughKeys...)...)
+	}
+	return issues
+}
+
+// checkNetIface validates one NetworkInterface map + its limiters.
+func checkNetIface(section string, ni map[string]any) []string {
+	issues := checkKeys(section, ni, netIfaceKeys...)
+	issues = append(issues, checkRateLimiter(section+".rx_rate_limiter", yamlx.Map(ni["rx_rate_limiter"]))...)
+	issues = append(issues, checkRateLimiter(section+".tx_rate_limiter", yamlx.Map(ni["tx_rate_limiter"]))...)
+	return issues
+}
+
+// checkServiceNested validates the nested blocks of a service/defaults/
+// top-level map. section is the display prefix, e.g. "services.web".
+func checkServiceNested(section string, sm map[string]any) []string {
+	var issues []string
+	issues = append(issues, checkKeys(section+".vm", yamlx.Map(sm["vm"]), vmKeys...)...)
+	issues = append(issues, checkKeys(section+".boot", yamlx.Map(sm["boot"]), bootKeys...)...)
+	issues = append(issues, checkKeys(section+".balloon", yamlx.Map(sm["balloon"]), balloonKeys...)...)
+	issues = append(issues, checkKeys(section+".memory_hotplug", yamlx.Map(sm["memory_hotplug"]), hotplugKeys...)...)
+	issues = append(issues, checkKeys(section+".entropy", yamlx.Map(sm["entropy"]), entropyKeys...)...)
+	if ent := yamlx.Map(sm["entropy"]); len(ent) > 0 {
+		issues = append(issues, checkRateLimiter(section+".entropy.rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
+	}
+	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(sm["enclave"]), enclaveKeys...)...)
+	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(sm["enclave"]))...)
+	issues = append(issues, checkKeys(section+".metadata", yamlx.Map(sm["metadata"]), "mmds")...)
+	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
+		issues = append(issues, checkKeys(section+".metadata.mmds", yamlx.Map(md["mmds"]), mmdsKeys...)...)
+		issues = append(issues, checkMMDSData(section+".metadata.mmds", yamlx.Map(md["mmds"]))...)
+	}
+	issues = append(issues, checkKeys(section+".security", yamlx.Map(sm["security"]), securityKeys...)...)
+	if sec := yamlx.Map(sm["security"]); len(sec) > 0 {
+		issues = append(issues, checkKeys(section+".security.limits", yamlx.Map(sec["limits"]),
+			"cpu", "memory", "nofile", "fsize")...)
+	}
+	issues = append(issues, checkJailer(section+".jailer", sm["jailer"])...)
+	issues = append(issues, checkNetworking(section+".networking", yamlx.Map(sm["networking"]))...)
+	if b := yamlx.Map(sm["build"]); len(b) > 0 {
+		issues = append(issues, checkKeys(section+".build", b, "context")...)
+	}
+	issues = append(issues, checkDriveList(section+".drives", yamlx.List(sm["drives"]))...)
+	issues = append(issues, checkPmemList(section+".pmem", yamlx.List(sm["pmem"]))...)
+	if devs := yamlx.Map(sm["devices"]); len(devs) > 0 {
+		issues = append(issues, checkKeys(section+".devices", devs, "passthrough", "pmem")...)
+		issues = append(issues, checkPassthroughList(section+".devices.passthrough", yamlx.List(devs["passthrough"]))...)
+		issues = append(issues, checkPmemList(section+".devices.pmem", yamlx.List(devs["pmem"]))...)
+	}
+	issues = append(issues, checkFirecracker(section+".firecracker", yamlx.Map(sm["firecracker"]))...)
+	return issues
+}
+
+func checkJailer(section string, v any) []string {
+	jm := yamlx.Map(v)
+	if len(jm) == 0 {
+		return nil // bool form or absent
+	}
+	issues := checkKeys(section, jm, jailerKeys...)
+	issues = append(issues, checkKeys(section+".resource_limits",
+		yamlx.Map(jm["resource_limits"]), "nofile", "no_file", "fsize")...)
+	return issues
+}
+
+// firecrackerKeys is the strict allowlist for one firecracker:
+// block: canonical FullVmConfiguration hyphen keys, their underscore
+// aliases, koto-only additions (serial, mmds, network_interface,
+// root_drive, jailer, seccomp) and the flat process-flag keys.
+// The swagger drift test asserts every FullVmConfiguration key is
+// in this list.
+var firecrackerKeys = append([]string{
+	// FullVmConfiguration (swagger) — hyphen canonical.
+	"balloon", "drives", "boot-source", "cpu-config", "enclave",
+	"logger", "machine-config", "metrics", "memory-hotplug",
+	"mmds-config", "network-interfaces", "pmem", "vsock", "entropy",
+	"device-passthrough",
+	// Underscore aliases for the hyphen keys.
+	"machine_config", "boot_source", "cpu_config", "memory_hotplug",
+	"mmds", "network_interfaces", "device_passthrough",
+	// Koto-only additions (not in FullVmConfiguration).
+	"serial", "network_interface", "root_drive", "jailer", "seccomp",
+}, processKeys...)
+
+// checkFirecracker validates the canonical firecracker: block.
+func checkFirecracker(section string, fm map[string]any) []string {
+	if len(fm) == 0 {
+		return nil
+	}
+	var issues []string
+	issues = append(issues, checkKeys(section, fm, firecrackerKeys...)...)
+	// One block, one spelling: hyphen canonical + underscore alias
+	// together is ambiguous, so it is an error, not a silent merge.
+	for hyphen, under := range firecrackerHyphenKeys {
+		_, hasHyphen := fm[hyphen]
+		_, hasUnder := fm[under]
+		if hasHyphen && hasUnder {
+			issues = append(issues, fmt.Sprintf(
+				"%s: both %q and %q are set; use one spelling (%q is canonical)",
+				section, hyphen, under, hyphen))
+		}
+	}
+	// label names a nested section the way the user spelled it.
+	label := func(under string) string {
+		for hyphen, u := range firecrackerHyphenKeys {
+			if u == under {
+				if _, ok := fm[hyphen]; ok {
+					return section + "." + hyphen
+				}
+			}
+		}
+		return section + "." + under
+	}
+	fm = normalizeFirecrackerBlock(fm)
+	mc := yamlx.Map(fm["machine_config"])
+	issues = append(issues, checkKeys(label("machine_config"), mc,
+		"vcpu_count", "mem_size_mib", "smt", "cpu_template", "huge_pages",
+		"track_dirty_pages", "pcie_hotplug_ports", "mem_backend")...)
+	issues = append(issues, checkKeys(label("machine_config")+".mem_backend",
+		yamlx.Map(mc["mem_backend"]), "backend_type", "backend_path")...)
+	issues = append(issues, checkKeys(label("boot_source"), yamlx.Map(fm["boot_source"]),
+		"kernel_image_path", "boot_args", "initrd_path")...)
+	issues = append(issues, checkCpuConfig(label("cpu_config"), yamlx.Map(fm["cpu_config"]))...)
+	issues = append(issues, checkKeys(section+".balloon", yamlx.Map(fm["balloon"]), balloonKeys...)...)
+	issues = append(issues, checkKeys(label("memory_hotplug"), yamlx.Map(fm["memory_hotplug"]),
+		"total_size_mib", "slot_size_mib", "block_size_mib", "requested_size_mib")...)
+	ent := yamlx.Map(fm["entropy"])
+	issues = append(issues, checkKeys(section+".entropy", ent, entropyKeys...)...)
+	issues = append(issues, checkRateLimiter(section+".entropy.rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
+	ser := yamlx.Map(fm["serial"])
+	issues = append(issues, checkKeys(section+".serial", ser, "serial_out_path", "rate_limiter")...)
+	if srl := yamlx.Map(ser["rate_limiter"]); hasAnyKey(srl, "size", "refill_time", "one_time_burst") {
+		issues = append(issues, checkTokenBucket(section+".serial.rate_limiter", srl)...)
+	} else {
+		// Serial rate_limiter is a single TokenBucket on the wire;
+		// an ops bucket would be silently dropped at boot.
+		if _, hasOps := srl["ops"]; hasOps {
+			issues = append(issues, fmt.Sprintf("%s.serial.rate_limiter.ops is not supported: serial rate_limiter is a single token bucket (use size/refill_time/one_time_burst, or bandwidth:)", section))
+		}
+		issues = append(issues, checkRateLimiter(section+".serial.rate_limiter", srl)...)
+	}
+	issues = append(issues, checkKeys(section+".logger", yamlx.Map(fm["logger"]),
+		"log_path", "level", "show_level", "show_log_origin", "module")...)
+	issues = append(issues, checkKeys(section+".metrics", yamlx.Map(fm["metrics"]),
+		"metrics_path", "emit_id", "properties")...)
+	issues = append(issues, checkKeys(label("mmds"), yamlx.Map(fm["mmds"]), mmdsKeys...)...)
+	issues = append(issues, checkMMDSData(label("mmds"), yamlx.Map(fm["mmds"]))...)
+	issues = append(issues, checkKeys(section+".vsock", yamlx.Map(fm["vsock"]),
+		"guest_cid", "uds_path", "vsock_id", "dmb_size_mib", "disabled")...)
+	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(fm["enclave"]), enclaveKeys...)...)
+	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(fm["enclave"]))...)
+	issues = append(issues, checkNetIface(section+".network_interface", yamlx.Map(fm["network_interface"]))...)
+	for i, item := range yamlx.List(fm["network_interfaces"]) {
+		issues = append(issues, checkNetIface(
+			fmt.Sprintf("%s[%d]", label("network_interfaces"), i), yamlx.Map(item))...)
+	}
+	issues = append(issues, checkDriveList(section+".drives", yamlx.List(fm["drives"]))...)
+	issues = append(issues, checkPmemList(section+".pmem", yamlx.List(fm["pmem"]))...)
+	issues = append(issues, checkPassthroughList(label("device_passthrough"), yamlx.List(fm["device_passthrough"]))...)
+	rd := yamlx.Map(fm["root_drive"])
+	issues = append(issues, checkKeys(section+".root_drive", rd, "rate_limiter")...)
+	issues = append(issues, checkRateLimiter(section+".root_drive.rate_limiter", yamlx.Map(rd["rate_limiter"]))...)
+	issues = append(issues, checkJailer(section+".jailer", fm["jailer"])...)
+	issues = append(issues, checkKeys(section+".seccomp", yamlx.Map(fm["seccomp"]),
+		"mode", "filter_path")...)
+	return issues
+}
+
+// validateUnknownKeys is the strict-schema pass over the raw document.
+func validateUnknownKeys(m map[string]any) []string {
+	var issues []string
+	topKeys := append([]string{
+		"koto", "version", "name", "tag", "include", "defaults", "env",
+		"cpu_templates", "source", "filter", "runtime", "network",
+		"volumes", "networks", "kernels", "images", "services",
+		// Recognised but not yet implemented sections: tracked in
+		// KotoYML.Unused and warned about at build time.
+		"jobs", "databases", "configs", "secrets",
+	}, serviceKeys...)
+	topKeys = append(topKeys, imageKeys...)
+	issues = append(issues, checkKeys("top-level", m, topKeys...)...)
+	issues = append(issues, checkServiceNested("top-level", m)...)
+
+	src := yamlx.Map(m["source"])
+	issues = append(issues, checkKeys("source", src, "image", "kernel", "build")...)
+	issues = append(issues, checkKeys("source.build", yamlx.Map(src["build"]), "context")...)
+	issues = append(issues, checkKeys("filter", yamlx.Map(m["filter"]), "remove", "keep")...)
+	issues = append(issues, checkKeys("runtime", yamlx.Map(m["runtime"]),
+		"user", "command", "entrypoint", "working_dir", "expose", "stop_signal", "environment")...)
+	if net := yamlx.Map(m["network"]); len(net) > 0 {
+		issues = append(issues, checkKeys("network", net, "name", "ports")...)
+	}
+	for name, raw := range yamlx.Map(m["cpu_templates"]) {
+		issues = append(issues, checkCpuConfig("cpu_templates."+name, yamlx.Map(raw))...)
+	}
+
+	// defaults: inheritable service keys only.
+	defaults := yamlx.Map(m["defaults"])
+	if len(defaults) > 0 {
+		var defKeys []string
+		for _, k := range serviceKeys {
+			switch k {
+			case "image", "ip", "depends_on", "replicas", "ports", "volumes", "drives", "pmem", "devices", "build":
+				// per-service only; in defaults they would be silently ignored
+			default:
+				defKeys = append(defKeys, k)
+			}
+		}
+		issues = append(issues, checkKeys("defaults", defaults, defKeys...)...)
+		issues = append(issues, checkServiceNested("defaults", defaults)...)
+	}
+
+	for name, raw := range yamlx.Map(m["services"]) {
+		sm := yamlx.Map(raw)
+		issues = append(issues, checkKeys("services."+name, sm, serviceKeys...)...)
+		issues = append(issues, checkServiceNested("services."+name, sm)...)
+	}
+	for name, raw := range yamlx.Map(m["images"]) {
+		im := yamlx.Map(raw)
+		issues = append(issues, checkKeys("images."+name, im, imageKeys...)...)
+		issues = append(issues, checkNetworking("images."+name+".networking",
+			yamlx.Map(im["networking"]))...)
+		issues = append(issues, checkKeys("images."+name+".build",
+			yamlx.Map(im["build"]), "context", "dockerfile")...)
+		for i, item := range yamlx.List(im["copy"]) {
+			if cm := yamlx.Map(item); len(cm) > 0 {
+				issues = append(issues, checkKeys(
+					fmt.Sprintf("images.%s.copy[%d]", name, i), cm,
+					"src", "from", "dst", "to", "mode", "chmod", "chown")...)
+			}
+		}
+	}
+	// Simple top-level image copy: entries.
+	for i, item := range yamlx.List(m["copy"]) {
+		if cm := yamlx.Map(item); len(cm) > 0 {
+			issues = append(issues, checkKeys(
+				fmt.Sprintf("top-level.copy[%d]", i), cm, "src", "from", "dst", "to", "mode", "chmod", "chown")...)
+		}
+	}
+	for name, raw := range yamlx.Map(m["networks"]) {
+		nm := yamlx.Map(raw)
+		issues = append(issues, checkKeys("networks."+name, nm, append([]string{
+			"driver", "bridge", "subnet", "gateway", "ipv6_cidr", "mtu",
+			"dns", "isolate_localhost", "networking", "labels",
+		}, legacyNetworkingKeyList...)...)...)
+		issues = append(issues, checkNetworking("networks."+name+".networking",
+			yamlx.Map(nm["networking"]))...)
+	}
+	for name, raw := range yamlx.Map(m["kernels"]) {
+		issues = append(issues, checkKeys("kernels."+name, yamlx.Map(raw),
+			"path", "url", "version", "arch", "sha256", "default")...)
+	}
+	volumeKeys := []string{"name", "mount", "size", "seed", "format", "label", "mkfs_opts", "read_only"}
+	switch vols := m["volumes"].(type) {
+	case []any:
+		for i, item := range vols {
+			if vm := yamlx.Map(item); len(vm) > 0 {
+				issues = append(issues, checkKeys(
+					fmt.Sprintf("volumes[%d]", i), vm, volumeKeys...)...)
+			}
+		}
+	case map[string]any:
+		for name, raw := range vols {
+			issues = append(issues, checkKeys("volumes."+name, yamlx.Map(raw), volumeKeys...)...)
+		}
+	}
+	return issues
+}
+
+// validateFileSplit enforces the two-file split by basename:
+// firecracker-build.yml is image-build only, firecracker.yml is
+// run-VM only. Legacy koto.yml (and any other -f name) may mix.
+// Shared keys (name, cmd, entrypoint, env, labels, user, workdir,
+// stop_signal, profile, networking) are allowed in both: image
+// config in the build file, VM override / mutable firewall in the
+// run file.
+func validateFileSplit(path string, m map[string]any) []string {
+	var issues []string
+	if IsBuildConfigName(path) {
+		for _, k := range []string{"services", "defaults", "networks",
+			"kernels", "cpu_templates", "image", "cpus", "memory", "smt",
+			"cpu_template", "cpu_config", "huge_pages", "track_dirty_pages",
+			"pcie_hotplug_ports", "vm", "boot", "balloon", "memory_hotplug",
+			"entropy", "enclave", "metadata", "security", "jailer", "seccomp",
+			"ports", "tmpfs", "dns", "ip", "depends_on", "restart", "replicas",
+			"ttl", "timeout", "isolate_localhost", "drives", "pmem", "devices",
+			"firecracker", "hostname", "annotations", "protected", "locked"} {
+			if _, ok := m[k]; ok {
+				issues = append(issues, fmt.Sprintf("key %q is run-VM config: move it to firecracker.yml (firecracker-build.yml is image build only)", k))
+			}
+		}
+	}
+	// firecracker.yml carry-over: old koto.yml content moved as-is
+	// still loads here, image/build section included. Canonical
+	// placement is firecracker-build.yml (build) + firecracker.yml
+	// (run); known build keys in the run file are accepted, unknown
+	// keys still error via checkKeys.
+	return issues
+}
+
+// ValidateKotoYML validates firecracker.yml constraints (Simple mode & koto: 1 Firecracker v1.19.0).
 func ValidateKotoYML(y *KotoYML) []string {
 	var issues []string
 	if y.UsesDockerfile {
@@ -714,6 +2740,9 @@ func ValidateKotoYML(y *KotoYML) []string {
 		issues = append(issues, fmt.Sprintf("koto schema version must be 1, got %d", y.Koto))
 	}
 	for _, n := range y.Networks {
+		if n.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("network %s: %s", n.Name, n.NetworkingErr))
+		}
 		if err := util.ValidName("network", n.Name); err != nil {
 			issues = append(issues, err.Error())
 		}
@@ -738,6 +2767,20 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 	}
 	for _, img := range y.Images {
+		if IsDistrolessRef(img.From) || img.From == "scratch" {
+			kind := "distroless"
+			if img.From == "scratch" {
+				kind = "scratch"
+			}
+			if len(img.Packages) > 0 || len(img.Run) > 0 {
+				issues = append(issues, fmt.Sprintf("image %s: %s has no shell/apk; packages:/run: cannot run there — copy a prebuilt artifact, or build with alpine then copy the result", img.Name, kind))
+			}
+			for _, st := range img.Steps {
+				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(st)), "RUN ") {
+					issues = append(issues, fmt.Sprintf("image %s: %s has no shell; RUN step cannot run there — copy a prebuilt artifact", img.Name, kind))
+				}
+			}
+		}
 		if img.UsesDockerfile {
 			issues = append(issues, fmt.Sprintf("image %s: Koto uses YAML recipes only (from/packages/copy/symlinks/run/steps); dockerfile is not supported", img.Name))
 		}
@@ -747,8 +2790,34 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if img.SquashfsComp != "" && img.SquashfsComp != "zstd" && img.SquashfsComp != "gzip" && img.SquashfsComp != "xz" && img.SquashfsComp != "lz4" {
 			issues = append(issues, fmt.Sprintf("image %s: invalid squashfs_comp %q (zstd|gzip|xz|lz4)", img.Name, img.SquashfsComp))
 		}
+		for _, v := range img.Volumes {
+			if !strings.HasPrefix(v, "/") {
+				issues = append(issues, fmt.Sprintf("image %s: volumes entry %q must be an absolute guest path", img.Name, v))
+			}
+		}
+		for _, cp := range img.Copy {
+			if cp.Mode != "" {
+				if _, err := strconv.ParseUint(cp.Mode, 8, 32); err != nil {
+					issues = append(issues, fmt.Sprintf("image %s: copy mode %q is not octal (e.g. 0755)", img.Name, cp.Mode))
+				}
+			}
+		}
+	}
+	for _, img := range y.Images {
+		if img.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("image %s: %s", img.Name, img.NetworkingErr))
+		}
+		if _, err := network.ValidateAllowEntries(append(append([]string{}, img.AllowOut...), img.AllowIn...)); err != nil {
+			issues = append(issues, fmt.Sprintf("image %s: %v", img.Name, err))
+		}
+		if img.Profile != "" && img.Profile != "ai-agent" {
+			issues = append(issues, fmt.Sprintf("image %s: unknown profile %q (ai-agent)", img.Name, img.Profile))
+		}
 	}
 	for _, s := range y.Services {
+		if s.NetworkingErr != "" {
+			issues = append(issues, fmt.Sprintf("service %s: %s", s.Name, s.NetworkingErr))
+		}
 		if err := util.ValidName("service", s.Name); err != nil {
 			issues = append(issues, err.Error())
 		}
@@ -763,30 +2832,484 @@ func ValidateKotoYML(y *KotoYML) []string {
 		if s.PCIeHotplugPorts < 0 || s.PCIeHotplugPorts > 31 {
 			issues = append(issues, fmt.Sprintf("service %s: pcie_hotplug_ports %d must be 0..31", s.Name, s.PCIeHotplugPorts))
 		}
-		if s.MMDSVersion != "" && s.MMDSVersion != "V1" && s.MMDSVersion != "V2" {
+		if s.PCIeHotplugPorts > 0 && s.Firecracker != nil && s.Firecracker.Process != nil &&
+			s.Firecracker.Process.EnablePCI != nil && !*s.Firecracker.Process.EnablePCI {
+			issues = append(issues, fmt.Sprintf("service %s: pcie_hotplug_ports %d requires --enable-pci; remove firecracker.enable_pci: false (koto enables PCI automatically when ports > 0)", s.Name, s.PCIeHotplugPorts))
+		}
+		if s.MMDSVersion != "" && !fc.InEnum(fc.MmdsVersions, s.MMDSVersion) {
 			issues = append(issues, fmt.Sprintf("service %s: invalid mmds version %q (V1|V2)", s.Name, s.MMDSVersion))
 		}
 		if s.Egress != "" && s.Egress != "nat" && s.Egress != "none" && s.Egress != "restricted" {
 			issues = append(issues, fmt.Sprintf("service %s: invalid egress %q (nat|none|restricted)", s.Name, s.Egress))
 		}
-		for _, d := range s.Drives {
-			if d.IOEngine != "" && d.IOEngine != "Sync" && d.IOEngine != "Async" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid io_engine %q", s.Name, d.ID, d.IOEngine))
-			}
-			if d.CacheType != "" && d.CacheType != "Unsafe" && d.CacheType != "Writeback" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid cache_type %q", s.Name, d.ID, d.CacheType))
-			}
-			if d.ImageFormat != "" && d.ImageFormat != "Raw" && d.ImageFormat != "Vmdk" {
-				issues = append(issues, fmt.Sprintf("service %s drive %s: invalid image_format %q", s.Name, d.ID, d.ImageFormat))
-			}
+		if _, err := network.ValidateAllowEntries(append(append([]string{}, s.EgressAllow...), s.InboundAllow...)); err != nil {
+			issues = append(issues, fmt.Sprintf("service %s: %v", s.Name, err))
 		}
+		if s.Profile == "ai-agent" && len(s.Ports) > 0 {
+			issues = append(issues, fmt.Sprintf("service %s: profile ai-agent forbids published ports (remove ports: or drop the profile)", s.Name))
+		}
+		if s.Profile != "" && s.Profile != "ai-agent" {
+			issues = append(issues, fmt.Sprintf("service %s: unknown profile %q (ai-agent)", s.Name, s.Profile))
+		}
+		if s.Replicas < 0 || s.Replicas > 1000 {
+			issues = append(issues, fmt.Sprintf("service %s: replicas %d must be 0..1000", s.Name, s.Replicas))
+		}
+		if s.Replicas > 1 && len(s.Ports) > 0 {
+			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot publish host ports (every replica would bind the same port); remove ports: or set replicas: 1", s.Name))
+		}
+		if s.Replicas > 1 && s.IP != "" {
+			issues = append(issues, fmt.Sprintf("service %s: replicas > 1 cannot share a static ip:; remove ip: (IPAM assigns each replica)", s.Name))
+		}
+		if s.CPUs < 0 || s.CPUs > 64 {
+			issues = append(issues, fmt.Sprintf("service %s: cpus %d must be 1..64", s.Name, s.CPUs))
+		}
+		issues = append(issues, validateJailer("service "+s.Name, s.Jailer)...)
+		issues = append(issues, validateYMLDevices("service "+s.Name, s)...)
+	}
+	if y.DefaultRun.NetworkingErr != "" && len(y.Services) == 0 && len(y.Images) == 0 {
+		issues = append(issues, y.DefaultRun.NetworkingErr)
+	}
+	if _, err := network.ValidateAllowEntries(append(append([]string{}, y.DefaultRun.EgressAllow...), y.DefaultRun.InboundAllow...)); err != nil {
+		issues = append(issues, err.Error())
+	}
+	if y.DefaultRun.Profile == "ai-agent" && len(y.DefaultRun.Ports) > 0 {
+		issues = append(issues, "profile ai-agent forbids published ports (remove ports: or drop the profile)")
 	}
 	if y.DefaultRun.CPUTemplate != "" && !fc.IsValidCPUTemplate(y.DefaultRun.CPUTemplate) {
 		if _, ok := y.CustomCPUTemplates[y.DefaultRun.CPUTemplate]; !ok {
 			issues = append(issues, fmt.Sprintf("invalid cpu_template %q", y.DefaultRun.CPUTemplate))
 		}
 	}
+	for name, cfg := range y.CustomCPUTemplates {
+		issues = append(issues, validateCpuConfigRegisters("cpu_templates."+name, &cfg)...)
+	}
+	for _, s := range y.Services {
+		issues = append(issues, validateFirecracker("service "+s.Name, s.Firecracker)...)
+	}
+	issues = append(issues, validateFirecracker("top-level", y.DefaultRun.Firecracker)...)
+	if y.DefaultRun.CPUs < 0 || y.DefaultRun.CPUs > 64 {
+		issues = append(issues, fmt.Sprintf("cpus %d must be 1..64", y.DefaultRun.CPUs))
+	}
+	issues = append(issues, validateJailer("top-level", y.DefaultRun.Jailer)...)
+	issues = append(issues, validateYMLDevices("top-level", y.DefaultRun)...)
 	return issues
+}
+
+// validateYMLDevices checks drives/pmem/passthrough of one service
+// (or the top-level defaults) with the same rules the record
+// validator applies at boot, so a bad device fails at YAML load
+// naming the service instead of at InstanceStart.
+func validateYMLDevices(where string, s YMLService) []string {
+	var issues []string
+	driveIDs := map[string]bool{}
+	for i, d := range s.Drives {
+		sec := fmt.Sprintf("%s drive %s", where, d.ID)
+		if d.ID == "" {
+			sec = fmt.Sprintf("%s drives[%d]", where, i)
+		}
+		// Device ids are sanitized (api-data -> api_data), never
+		// rejected for hyphens; reserved/duplicate checks run on
+		// the sanitized Firecracker id.
+		if sid := fc.SanitizeID(d.ID); d.ID != "" && (sid == "rootfs" || sid == "config" || sid == "overlay") {
+			issues = append(issues, fmt.Sprintf("%s: drive_id %q is reserved for koto's own %s drive; pick another id", sec, d.ID, sid))
+		}
+		effID := d.ID
+		if effID == "" {
+			effID = d.Volume
+		}
+		if effID != "" {
+			if driveIDs[fc.SanitizeID(effID)] {
+				issues = append(issues, fmt.Sprintf("%s: drive_id %q is duplicated after sanitizing to a Firecracker id", sec, effID))
+			}
+			driveIDs[fc.SanitizeID(effID)] = true
+		}
+		if d.IsRoot {
+			issues = append(issues, fmt.Sprintf("%s: is_root_device would be a second root device (koto's rootfs drive is always the root); remove is_root_device", sec))
+		}
+		sources := 0
+		for _, src := range []string{d.Volume, d.Path, d.Socket} {
+			if src != "" {
+				sources++
+			}
+		}
+		if sources != 1 {
+			issues = append(issues, fmt.Sprintf("%s: exactly one drive source is required (volume, path_on_host or socket), got %d", sec, sources))
+		}
+		if d.NumQueues < 0 {
+			issues = append(issues, fmt.Sprintf("%s: num_queues %d must be >= 1", sec, d.NumQueues))
+		}
+		if d.NumQueues > 0 && s.CPUs > 0 && d.NumQueues > s.CPUs {
+			issues = append(issues, fmt.Sprintf("%s: num_queues %d exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", sec, d.NumQueues, s.CPUs))
+		}
+		if d.BlkSize != 0 && (d.BlkSize < 512 || d.BlkSize > 4096 || d.BlkSize&(d.BlkSize-1) != 0) {
+			issues = append(issues, fmt.Sprintf("%s: blk_size %d must be a power of two in 512..4096 (or 0 for the 512 default)", sec, d.BlkSize))
+		}
+		if d.Discard {
+			if d.Socket != "" {
+				issues = append(issues, fmt.Sprintf("%s: discard is not supported on a vhost-user (socket) drive", sec))
+			}
+			if d.ReadOnly {
+				issues = append(issues, fmt.Sprintf("%s: discard requires a writable drive (it is read-only)", sec))
+			}
+			if d.IOEngine == "Async" {
+				issues = append(issues, fmt.Sprintf("%s: discard requires the Sync io_engine", sec))
+			}
+		}
+		if d.IOEngine != "" && !fc.InEnum(fc.DriveIOEngines, d.IOEngine) {
+			issues = append(issues, fmt.Sprintf("%s: invalid io_engine %q (Sync|Async)", sec, d.IOEngine))
+		}
+		if d.CacheType != "" && !fc.InEnum(fc.DriveCacheTypes, d.CacheType) {
+			issues = append(issues, fmt.Sprintf("%s: invalid cache_type %q (Unsafe|Writeback)", sec, d.CacheType))
+		}
+		if d.ImageFormat != "" && !fc.InEnum(fc.DriveImageFormats, d.ImageFormat) {
+			issues = append(issues, fmt.Sprintf("%s: invalid image_format %q (Raw|Vmdk)", sec, d.ImageFormat))
+		}
+		if d.ImageFormat == "Vmdk" && (!d.ReadOnly || d.IOEngine == "Async") {
+			issues = append(issues, fmt.Sprintf("%s: image_format Vmdk must be read-only with the Sync io_engine", sec))
+		}
+		if !validDmbSizeMiB(d.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("%s: dmb_size_mib %d must be 0 or an even number 2..256", sec, d.DmbSizeMiB))
+		}
+		if err := fc.ValidateRateLimiter(sec+" rate_limiter", d.RateLimiter); err != nil {
+			issues = append(issues, err.Error())
+		}
+	}
+	pmemIDs := map[string]bool{}
+	for i, pm := range s.Pmem {
+		sec := fmt.Sprintf("%s pmem %s", where, pm.ID)
+		if pm.ID == "" {
+			issues = append(issues, fmt.Sprintf("%s pmem[%d]: id is required", where, i))
+			continue
+		}
+		if pmemIDs[fc.SanitizeID(pm.ID)] {
+			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pm.ID))
+		}
+		pmemIDs[fc.SanitizeID(pm.ID)] = true
+		if pm.RootDev {
+			issues = append(issues, fmt.Sprintf("%s: root_device would be a second root device (koto's rootfs drive is always the root); remove root_device", sec))
+		}
+		if (pm.Path == "") == (pm.Volume == "") {
+			issues = append(issues, fmt.Sprintf("%s: exactly one pmem source is required (volume or path_on_host)", sec))
+		}
+		if err := fc.ValidateRateLimiter(sec+" rate_limiter", pm.RateLimiter); err != nil {
+			issues = append(issues, err.Error())
+		}
+	}
+	ptIDs := map[string]bool{}
+	for i, pt := range s.Passthrough {
+		sec := fmt.Sprintf("%s device-passthrough %s", where, pt.ID)
+		if pt.ID == "" {
+			issues = append(issues, fmt.Sprintf("%s device-passthrough[%d]: id is required", where, i))
+			continue
+		}
+		if ptIDs[fc.SanitizeID(pt.ID)] {
+			issues = append(issues, fmt.Sprintf("%s: id %q is duplicated", sec, pt.ID))
+		}
+		ptIDs[fc.SanitizeID(pt.ID)] = true
+		if pt.PCIAddress == "" {
+			issues = append(issues, fmt.Sprintf("%s: sbdf is required (PCI address like 0000:01:00.0)", sec))
+		}
+		if pt.MSIVectors < 0 || pt.BarSizeMiB < 0 {
+			issues = append(issues, fmt.Sprintf("%s: msi_vectors/bar_size_mib must be >= 0", sec))
+		}
+	}
+	return issues
+}
+
+// validateJailer checks a parsed jailer block (top-level jailer:,
+// services.<name>.jailer, firecracker.jailer after folding):
+// uid/gid never root, paths absolute, extra_args allowlisted.
+func validateJailer(where string, j *YMLJailer) []string {
+	if j == nil {
+		return nil
+	}
+	var issues []string
+	if j.UIDSet && !j.UIDAuto && j.UID <= 0 {
+		issues = append(issues, fmt.Sprintf("%s: jailer.uid %d must be a nonzero uid or auto (jailer never runs Firecracker as root)", where, j.UID))
+	}
+	if j.GIDSet && j.GID <= 0 {
+		issues = append(issues, fmt.Sprintf("%s: jailer.gid %d must be nonzero (jailer never runs Firecracker as root)", where, j.GID))
+	}
+	for _, pf := range []struct{ name, path string }{
+		{"exec_file", j.ExecFile}, {"chroot_base_dir", j.ChrootDir},
+	} {
+		if pf.path != "" && !filepath.IsAbs(pf.path) {
+			issues = append(issues, fmt.Sprintf("%s: jailer.%s %q must be an absolute path", where, pf.name, pf.path))
+		}
+	}
+	if j.NetNS != "" && strings.Contains(j.NetNS, "/") && !filepath.IsAbs(j.NetNS) {
+		issues = append(issues, fmt.Sprintf("%s: jailer.netns %q must be an absolute path (e.g. /var/run/netns/<name>) or a bare netns name", where, j.NetNS))
+	}
+	if j.CgroupVersion != "" && j.CgroupVersion != "1" && j.CgroupVersion != "2" {
+		issues = append(issues, fmt.Sprintf("%s: jailer.cgroup_version %q must be 1|2", where, j.CgroupVersion))
+	}
+	if j.NoFile < 0 {
+		issues = append(issues, fmt.Sprintf("%s: jailer.resource_limits.nofile %d must be >= 0", where, j.NoFile))
+	}
+	if err := jailer.ValidateExtraArgs(j.ExtraArgs); err != nil {
+		issues = append(issues, fmt.Sprintf("%s: %v", where, err))
+	}
+	return issues
+}
+
+// validateFirecracker checks folded firecracker:/legacy-block values
+// that have a closed value set. Sizes/ranges Firecracker itself
+// enforces at boot are left to it; typos in enums are caught here.
+func validateFirecracker(where string, f *YMLFirecracker) []string {
+	if f == nil {
+		return nil
+	}
+	var issues []string
+	memMiB := 0
+	if f.Machine != nil {
+		memMiB = f.Machine.MemSizeMiB
+		if f.Machine.VcpuCount < 0 || f.Machine.VcpuCount > 64 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.vcpu_count %d must be 1..64", where, f.Machine.VcpuCount))
+		}
+		if f.Machine.MemSizeMiB != 0 && (f.Machine.MemSizeMiB < 16 || f.Machine.MemSizeMiB > util.MaxMemoryMiB) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_size_mib %d must be 16..%d", where, f.Machine.MemSizeMiB, util.MaxMemoryMiB))
+		}
+		if f.Machine.SMT != nil && *f.Machine.SMT && f.Machine.VcpuCount > 1 && f.Machine.VcpuCount%2 != 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.smt requires vcpu_count 1 or even, got %d", where, f.Machine.VcpuCount))
+		}
+		if f.Machine.HugePages == "2M" && memMiB > 0 && memMiB%2 != 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages 2M requires even mem_size_mib, got %d", where, memMiB))
+		}
+		if f.Machine.HugePages != "" && !fc.IsValidHugePages(f.Machine.HugePages) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages %q must be None|Transparent|2M", where, f.Machine.HugePages))
+		}
+		if f.Machine.MemBackendType != "" && f.Machine.MemBackendType != "SharedMemfd" {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_backend.backend_type %q must be SharedMemfd (File/Uffd are snapshot-load only)", where, f.Machine.MemBackendType))
+		}
+	}
+	if f.Balloon != nil {
+		if f.Balloon.AmountMiB != nil && *f.Balloon.AmountMiB < 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d must be >= 0", where, *f.Balloon.AmountMiB))
+		}
+		if f.Balloon.AmountMiB != nil && memMiB > 0 && *f.Balloon.AmountMiB > memMiB {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d exceeds mem_size_mib %d", where, *f.Balloon.AmountMiB, memMiB))
+		}
+		if f.Balloon.StatsPollingIntervalS != nil &&
+			(*f.Balloon.StatsPollingIntervalS < 0 || *f.Balloon.StatsPollingIntervalS > 65535) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.stats_polling_interval_s %d must be 0..65535", where, *f.Balloon.StatsPollingIntervalS))
+		}
+	}
+	if h := f.MemoryHotplug; h != nil && (h.TotalSizeMiB != 0 || h.SlotSizeMiB != 0 || h.BlockSizeMiB != 0 || h.RequestedSizeMiB != 0 || (h.Enabled != nil && *h.Enabled)) {
+		// Same bounds as vm.ValidateRecordForBoot; zero slot/block
+		// mean the Firecracker defaults (128 / 2).
+		slot, block := h.SlotSizeMiB, h.BlockSizeMiB
+		if slot == 0 {
+			slot = 128
+		}
+		if block == 0 {
+			block = 2
+		}
+		switch {
+		case h.TotalSizeMiB <= 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.total_size_mib %d must be > 0", where, h.TotalSizeMiB))
+		case h.SlotSizeMiB < 0 || (h.SlotSizeMiB != 0 && h.SlotSizeMiB < 128):
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be >= 128 (or 0 for the 128 default)", where, h.SlotSizeMiB))
+		case h.BlockSizeMiB < 0 || h.BlockSizeMiB == 1:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.block_size_mib %d must be >= 2 (or 0 for the 2 default)", where, h.BlockSizeMiB))
+		case h.BlockSizeMiB > 0 && h.BlockSizeMiB&(h.BlockSizeMiB-1) != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.block_size_mib %d must be a power of 2 (Firecracker virtio-mem)", where, h.BlockSizeMiB))
+		case slot%block != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.slot_size_mib %d must be a multiple of block_size_mib %d", where, slot, block))
+		case h.TotalSizeMiB%slot != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.total_size_mib %d must be a multiple of slot_size_mib %d", where, h.TotalSizeMiB, slot))
+		case h.RequestedSizeMiB < 0 || h.RequestedSizeMiB > h.TotalSizeMiB:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.requested_size_mib %d must be 0..total_size_mib (%d)", where, h.RequestedSizeMiB, h.TotalSizeMiB))
+		case h.RequestedSizeMiB%block != 0:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.memory_hotplug.requested_size_mib %d must be a multiple of block_size_mib %d", where, h.RequestedSizeMiB, block))
+		}
+	}
+	if f.MMDS != nil {
+		if f.MMDS.Version != "" && !fc.InEnum(fc.MmdsVersions, f.MMDS.Version) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.version %q must be V1|V2", where, f.MMDS.Version))
+		}
+		if f.MMDS.IPv4Address != "" {
+			ip4 := net.ParseIP(f.MMDS.IPv4Address).To4()
+			if ip4 == nil || ip4[0] != 169 || ip4[1] != 254 ||
+				(ip4[2] == 0 && ip4[3] == 0) || (ip4[2] == 255 && ip4[3] == 255) {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.ipv4_address %q must be a link-local 169.254.0.0/16 address (default 169.254.169.254)", where, f.MMDS.IPv4Address))
+			}
+		}
+		declared := map[string]bool{"eth0": true}
+		for _, ni := range f.NetworkInterfaces {
+			declared[fc.SanitizeID(ni.IfaceID)] = true
+		}
+		seenRef := map[string]bool{}
+		for _, rawID := range f.MMDS.NetworkInterfaces {
+			id := fc.SanitizeID(rawID)
+			if seenRef[id] {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces lists %q twice", where, rawID))
+			}
+			seenRef[id] = true
+			if !declared[id] {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.mmds.network_interfaces %q is not a declared interface (eth0 or a firecracker.network-interfaces[] iface_id)", where, rawID))
+			}
+		}
+	}
+	if f.Vsock != nil {
+		if f.Vsock.GuestCID != 0 && (f.Vsock.GuestCID < 3 || int64(f.Vsock.GuestCID) > 4294967295) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.guest_cid %d must be 3..4294967295", where, f.Vsock.GuestCID))
+		}
+		// vsock_id sanitized like every device id (api-vsock ->
+		// api_vsock) when the record is saved.
+		if !validDmbSizeMiB(f.Vsock.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.vsock.dmb_size_mib %d must be 0 or an even number 2..256", where, f.Vsock.DmbSizeMiB))
+		}
+	}
+	if f.CPUConfig != nil {
+		issues = append(issues, validateCpuConfigRegisters(where+": firecracker.cpu_config", f.CPUConfig)...)
+	}
+	validateNetIface := func(sec string, ni YMLFCNetIface) {
+		if ni.MTU != 0 && (ni.MTU < 68 || ni.MTU > 65535) {
+			issues = append(issues, fmt.Sprintf("%s: %s.mtu %d must be 0 or 68..65535", where, sec, ni.MTU))
+		}
+		if !validDmbSizeMiB(ni.DmbSizeMiB) {
+			issues = append(issues, fmt.Sprintf("%s: %s.dmb_size_mib %d must be 0 or an even number 2..256", where, sec, ni.DmbSizeMiB))
+		}
+		if ni.GuestMAC != "" && !validMAC(ni.GuestMAC) {
+			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is not a MAC address", where, sec, ni.GuestMAC))
+		} else if ni.GuestMAC != "" && !unicastMAC(ni.GuestMAC) {
+			issues = append(issues, fmt.Sprintf("%s: %s.guest_mac %q is a multicast/broadcast/zero MAC; guest_mac must be unicast", where, sec, ni.GuestMAC))
+		}
+		// iface_id sanitized like every device id (net-1 -> net_1).
+		if ni.HostDevName != "" && !validHostDevName(ni.HostDevName) {
+			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name %q must be a host interface name (1..15 chars, no / or whitespace)", where, sec, ni.HostDevName))
+		}
+	}
+	if f.NetworkInterface != nil {
+		ni := *f.NetworkInterface
+		if ni.IfaceID != "" && ni.IfaceID != "eth0" {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.network_interface.iface_id %q must be eth0 (the singular block is the primary interface; use firecracker.network-interfaces[] for extra interfaces)", where, ni.IfaceID))
+		}
+		validateNetIface("firecracker.network_interface", ni)
+	}
+	seenIface := map[string]bool{}
+	for i, ni := range f.NetworkInterfaces {
+		sec := fmt.Sprintf("firecracker.network-interfaces[%d]", i)
+		validateNetIface(sec, ni)
+		if ni.IfaceID == "" {
+			issues = append(issues, fmt.Sprintf("%s: %s.iface_id is required (swagger NetworkInterface.iface_id)", where, sec))
+			continue
+		}
+		if seenIface[fc.SanitizeID(ni.IfaceID)] {
+			issues = append(issues, fmt.Sprintf("%s: %s.iface_id %q is duplicated", where, sec, ni.IfaceID))
+		}
+		seenIface[fc.SanitizeID(ni.IfaceID)] = true
+		if fc.SanitizeID(ni.IfaceID) != "eth0" && ni.HostDevName == "" {
+			issues = append(issues, fmt.Sprintf("%s: %s.host_dev_name is required for extra interface %q (koto owns only the eth0 TAP; extra interfaces attach to a user-managed host TAP)", where, sec, ni.IfaceID))
+		}
+	}
+	if f.Logger != nil && f.Logger.Level != "" {
+		if _, err := fc.NormalizeLogLevel(f.Logger.Level); err != nil {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.logger.level %q must be Error|Warning|Info|Debug|Trace|Off (case-insensitive)", where, f.Logger.Level))
+		}
+	}
+	if f.Seccomp != nil && f.Seccomp.Mode != "" {
+		switch strings.ToLower(f.Seccomp.Mode) {
+		case "advanced", "basic", "off":
+		default:
+			issues = append(issues, fmt.Sprintf("%s: firecracker.seccomp.mode %q must be advanced|basic|off (use filter_path for a custom filter)", where, f.Seccomp.Mode))
+		}
+	}
+	if f.Process != nil {
+		pr := f.Process
+		if pr.APISock != "" && !filepath.IsAbs(pr.APISock) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.api_sock %q must be an absolute path", where, pr.APISock))
+		}
+		if pr.Level != "" {
+			if _, err := fc.NormalizeLogLevel(pr.Level); err != nil {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.level %q must be Error|Warning|Info|Debug|Trace|Off", where, pr.Level))
+			}
+			if pr.LogPath == "" {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.level requires firecracker.log_path (--level only configures the logger with --log-path)", where))
+			}
+		}
+		if pr.NoAPI != nil && *pr.NoAPI {
+			if pr.ConfigFile == "" {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.no_api requires firecracker.config_file", where))
+			}
+			if pr.APISock != "" {
+				issues = append(issues, fmt.Sprintf("%s: firecracker.api_sock cannot be combined with firecracker.no_api", where))
+			}
+		}
+		if pr.LogPath != "" && pr.LogPath == pr.MetricsPath {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.log_path and firecracker.metrics_path must be different files", where))
+		}
+	}
+	return issues
+}
+
+// validDmbSizeMiB checks swagger DmbSizeMib: unset (0) or an even
+// number in 2..256.
+func validDmbSizeMiB(n int) bool {
+	return n == 0 || (n >= 2 && n <= 256 && n%2 == 0)
+}
+
+// validHostDevName checks a host interface (TAP) name: Linux
+// IFNAMSIZ is 16 including the NUL, so at most 15 chars, and no
+// slash or whitespace.
+func validHostDevName(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	for _, c := range s {
+		if c == '/' || c == ' ' || c == '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateCpuConfigRegisters checks the swagger register enum on a
+// parsed cpu_config (the raw-map check in checkCpuConfig covers
+// YAML; this covers cpu_templates: after the JSON round-trip).
+func validateCpuConfigRegisters(where string, cfg *fc.CpuConfig) []string {
+	if cfg == nil {
+		return nil
+	}
+	var issues []string
+	for i, leaf := range cfg.CpuidModifiers {
+		for j, mod := range leaf.Modifiers {
+			if mod.Register != "" && !fc.IsValidCpuidRegister(mod.Register) {
+				issues = append(issues, fmt.Sprintf(
+					"%s.cpuid_modifiers[%d].modifiers[%d].register %q must be eax|ebx|ecx|edx",
+					where, i, j, mod.Register))
+			}
+		}
+	}
+	return issues
+}
+
+// unicastMAC reports whether a valid colon-hex MAC is unicast
+// (multicast bit clear) and non-zero.
+func unicastMAC(s string) bool {
+	if strings.EqualFold(s, "00:00:00:00:00:00") {
+		return false
+	}
+	n, err := strconv.ParseUint(s[:2], 16, 8)
+	return err == nil && n&1 == 0
+}
+
+func validMAC(s string) bool {
+	parts := strings.Split(s, ":")
+	if len(parts) != 6 {
+		return false
+	}
+	for _, p := range parts {
+		if len(p) != 2 {
+			return false
+		}
+		for _, c := range p {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func strMap(m map[string]any) map[string]string {
@@ -836,7 +3359,7 @@ func firstPositive(vals ...int) int {
 	return 0
 }
 
-// ApplyYMLRuntime copies the runtime settings from koto.yml onto an image config.
+// ApplyYMLRuntime copies the runtime settings from firecracker.yml onto an image config.
 func ApplyYMLRuntime(ic *ImageConfig, y *KotoYML) {
 	if y == nil {
 		return
@@ -867,4 +3390,53 @@ func ApplyYMLRuntime(ic *ImageConfig, y *KotoYML) {
 	for _, k := range keys {
 		ic.Env = append(ic.Env, k+"="+y.Environment[k])
 	}
+}
+
+// parseHealthcheck accepts a string command or a map
+// {test, interval, timeout, retries, start_period} and returns the
+// canonical stored form.
+func parseHealthcheck(v any) string {
+	if s := yamlx.Str(v); s != "" {
+		return s
+	}
+	hm := yamlx.Map(v)
+	if len(hm) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, k := range []string{"interval", "timeout", "start_period"} {
+		if val := yamlx.Str(hm[k]); val != "" {
+			parts = append(parts, "--"+strings.ReplaceAll(k, "_", "-")+"="+val)
+		}
+	}
+	if r := yamlx.Str(hm["retries"]); r != "" {
+		parts = append(parts, "--retries="+r)
+	}
+	test := parseCmdOrString(hm["test"])
+	if len(test) > 0 {
+		parts = append(parts, "CMD "+strings.Join(test, " "))
+	}
+	return strings.Join(parts, " ")
+}
+
+// SubstituteBuildArgs replaces ${VAR} and $VAR for declared args
+// only; undeclared $VAR (shell vars in run:) is left untouched.
+func SubstituteBuildArgs(s string, args map[string]string) string {
+	for k, v := range args {
+		s = strings.ReplaceAll(s, "${"+k+"}", v)
+		s = strings.ReplaceAll(s, "$"+k, v)
+	}
+	return s
+}
+
+// absPathsOnly keeps absolute guest-path volume declarations;
+// "name:/path" mount strings are run config, not declarations.
+func absPathsOnly(in []string) []string {
+	var out []string
+	for _, v := range in {
+		if strings.HasPrefix(v, "/") {
+			out = append(out, v)
+		}
+	}
+	return out
 }

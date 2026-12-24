@@ -32,6 +32,8 @@ type StartOptions struct {
 	NoAPI                 bool   `json:"NoAPI,omitempty"`                 // --no-api; requires ConfigFile
 	EnablePCI             bool   `json:"EnablePCI,omitempty"`             // --enable-pci; required for PCIe hotplug/passthrough
 	Metadata              string `json:"Metadata,omitempty"`              // --metadata FILE; MMDS seed JSON file
+	ShowLevel             bool   `json:"ShowLevel,omitempty"`             // --show-level
+	ShowLogOrigin         bool   `json:"ShowLogOrigin,omitempty"`         // --show-log-origin
 }
 
 // LogLevels are the Firecracker logger levels accepted by --level and
@@ -205,6 +207,12 @@ func (o *StartOptions) ArgsExtra(seccompArgs []string) []string {
 		}
 		if o.Metadata != "" {
 			args = append(args, "--metadata", o.Metadata)
+		}
+		if o.ShowLevel {
+			args = append(args, "--show-level")
+		}
+		if o.ShowLogOrigin {
+			args = append(args, "--show-log-origin")
 		}
 	}
 	return append(args, seccompArgs...)

@@ -1,0 +1,38 @@
+# Image build only: koto build -f firecracker-build.yml .
+# App + Postgres + Redis deployment. DB/cache have NO published
+# port and accept connections only from the app VM's IP; the app
+# may egress only to db/cache. Static IPs stand in for service DNS
+# (not yet served in-guest; see docs/SCALE.md roadmap).
+# Change CHANGE_ME before any real use; secrets: field is roadmap,
+# today the password is plaintext env in this file and vm.json.
+koto: 1
+name: app-db
+images:
+  app:
+    from: oci://alpine:3.20
+    format: squashfs
+    packages: [ca-certificates, tini]
+    copy:
+      - src: ./app
+        dst: /app
+    cmd: ["/app"]
+    exposed: ["8080/tcp"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["172.30.0.10/32:5432/tcp", "172.30.0.11/32:6379/tcp"]
+        allow_in: ["172.30.0.1/32:8080/tcp"]
+  postgres:
+    from: oci://postgres:16-alpine
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["172.30.0.12/32:5432/tcp"]
+  redis:
+    from: oci://redis:7-alpine
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["172.30.0.12/32:6379/tcp"]

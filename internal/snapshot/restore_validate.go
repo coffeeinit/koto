@@ -49,6 +49,19 @@ func validateRestore(v *VMInfo, label string, o restoreOptions) (fc.SnapshotLoad
 	if o.hugePages != "" && o.hugePages != "Snapshot" && !fc.IsValidHugePages(o.hugePages) {
 		return params, errs.Fail(errs.ExitUsage, "invalid --huge-pages %q (Snapshot, None, Transparent or 2M)", o.hugePages)
 	}
+	// Swagger SnapshotLoadParams.huge_pages: explicit hugetlbfs
+	// (2M) pages require the Uffd or SharedMemfd memory backend.
+	if o.hugePages == "2M" && memBackend == "File" {
+		return params, errs.Fail(errs.ExitUsage,
+			"--huge-pages 2M requires --mem-backend Uffd or SharedMemfd (explicit hugetlbfs pages cannot use the File backend)")
+	}
+	if o.enableDiff && !o.trackDirty {
+		return params, errs.Fail(errs.ExitUsage,
+			"--diff (enable_diff_snapshots) requires --track-dirty-pages; diff snapshots need dirty-page tracking")
+	}
+	if o.memPath != "" && (!filepath.IsAbs(o.memPath) || filepath.Clean(o.memPath) != o.memPath) {
+		return params, errs.Fail(errs.ExitUsage, "invalid --mem-path %q (want a canonical absolute path)", o.memPath)
+	}
 
 	driveOverrides, err := parsePathOverrides("--drive-override", o.driveSpecs)
 	if err != nil {
@@ -78,7 +91,14 @@ func validateRestore(v *VMInfo, label string, o restoreOptions) (fc.SnapshotLoad
 
 	backendPath := o.memPath
 	if backendPath == "" {
-		backendPath = filepath.Join(snap, "mem")
+		if memBackend == "Uffd" || memBackend == "SharedMemfd" {
+			// No external handler named: koto's own handler serves
+			// the faults from the snapshot mem file (supervisor
+			// binds this socket before snapshot/load).
+			backendPath = ManagedUFFDSocket(v.Name)
+		} else {
+			backendPath = filepath.Join(snap, "mem")
+		}
 	}
 	if err := checkMemBackend(v.Name, label, memBackend, backendPath, o.memPath != ""); err != nil {
 		return params, err
@@ -174,21 +194,39 @@ func checkSnapshotMeta(v *VMInfo, label, path string) error {
 	return nil
 }
 
-// checkMemBackend validates the memory backend path for its type. File and
-// SharedMemfd back guest memory with a regular file; Uffd talks to a
-// userfaultfd handler over a Unix socket, so the snapshot's mem file can
-// never serve as its backend path.
+// checkMemBackend validates the memory backend path for its type.
+// File backs guest memory with a regular file. Uffd and SharedMemfd
+// both name a page-fault handler Unix socket — SharedMemfd is Uffd
+// plus the guest-memory memfd, not a file (docs/snapshotting/
+// shared-memfd.md) — so the snapshot's mem file can never serve as
+// their backend path. With no --mem-path, koto's managed handler
+// socket is used and the snapshot mem file must exist for it to serve
+// from.
 func checkMemBackend(vmName, label, memBackend, backendPath string, userSupplied bool) error {
-	if memBackend == "Uffd" {
-		if !userSupplied {
-			return errs.Fail(errs.ExitUsage, "--mem-backend Uffd needs --mem-path pointing at the userfaultfd handler socket")
+	if memBackend == "Uffd" || memBackend == "SharedMemfd" {
+		if !userSupplied || backendPath == ManagedUFFDSocket(vmName) {
+			return checkSnapshotFile(vmName, label, filepath.Join(snapDir(vmName, label), "mem"), "mem")
+		}
+		if !filepath.IsAbs(backendPath) || len(backendPath) > 107 {
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: want an absolute Unix socket path of at most 107 bytes (or omit --mem-path to use koto's built-in page-fault handler)",
+				backendPath, memBackend)
 		}
 		info, err := os.Stat(backendPath)
 		if err != nil {
-			return errs.Fail(errs.ExitUsage, "invalid --mem-path %q for Uffd: %v", backendPath, err)
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: %v (the external page-fault handler must already be listening; omit --mem-path to use koto's built-in handler)",
+				backendPath, memBackend, err)
 		}
 		if info.Mode()&os.ModeSocket == 0 {
-			return errs.Fail(errs.ExitUsage, "invalid --mem-path %q for Uffd: not a Unix socket", backendPath)
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: not a Unix socket (the backend path names the page-fault handler socket, not the mem file)",
+				backendPath, memBackend)
+		}
+		if info.Mode().Perm()&0o600 == 0 {
+			return errs.Fail(errs.ExitUsage,
+				"invalid --mem-path %q for %s: socket has no read/write permission bits; Firecracker could not connect",
+				backendPath, memBackend)
 		}
 		return nil
 	}
@@ -214,8 +252,14 @@ func parsePathOverrides(flag string, specs []string) ([]pathOverride, error) {
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		id, p, ok := strings.Cut(spec, "=")
-		if !ok || !validOverrideID(id) || p == "" {
+		if !ok || id == "" || p == "" {
 			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q (want ID=PATH)", flag, spec)
+		}
+		// Sanitize like every device id: api-data names the
+		// api_data device in the snapshot.
+		id = fc.SanitizeID(id)
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+			return nil, errs.Fail(errs.ExitUsage, "invalid %s %q: path %q must be a canonical absolute path", flag, spec, p)
 		}
 		if seen[id] {
 			return nil, errs.Fail(errs.ExitUsage, "duplicate %s for id %q", flag, id)
@@ -241,9 +285,10 @@ func parseNetOverrides(specs []string) ([]fc.NetworkOverride, error) {
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		id, dev, ok := strings.Cut(spec, "=")
-		if !ok || !validOverrideID(id) || !validHostDev(dev) {
+		if !ok || id == "" || !validHostDev(dev) {
 			return nil, errs.Fail(errs.ExitUsage, "invalid --network-override %q (want ID=HOSTDEV)", spec)
 		}
+		id = fc.SanitizeID(id)
 		if seen[id] {
 			return nil, errs.Fail(errs.ExitUsage, "duplicate --network-override for id %q", id)
 		}
@@ -251,10 +296,6 @@ func parseNetOverrides(specs []string) ([]fc.NetworkOverride, error) {
 		out = append(out, fc.NetworkOverride{IfaceID: id, HostDevName: dev})
 	}
 	return out, nil
-}
-
-func validOverrideID(id string) bool {
-	return id != "" && !strings.ContainsAny(id, " \t/=")
 }
 
 // validHostDev checks the Linux interface-name shape (IFNAMSIZ-1 = 15).
@@ -277,7 +318,7 @@ func validHostDev(dev string) bool {
 // absolute, short enough for sun_path, in an existing directory, and not
 // already occupied by a non-socket file.
 func validateVsockOverride(uds string) error {
-	if !filepath.IsAbs(uds) || len(uds) > 100 {
+	if !filepath.IsAbs(uds) || filepath.Clean(uds) != uds || len(uds) > 100 {
 		return errs.Fail(errs.ExitUsage, "invalid --vsock-override %q (want an absolute path of at most 100 bytes)", uds)
 	}
 	if info, err := os.Stat(filepath.Dir(uds)); err != nil || !info.IsDir() {

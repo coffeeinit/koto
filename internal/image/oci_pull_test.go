@@ -11,25 +11,27 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"sync"
 	"testing"
-
-	"github.com/coffeeinit/koto/internal/state"
 )
 
-func makeGzipTar(t *testing.T, entries map[string]string) []byte {
+func pullTestDigest(b []byte) string {
+	s := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+func pullTestLayer(t *testing.T, files map[string]string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
-	for name, body := range entries {
-		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("tar header %s: %v", name, err)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
 		}
 		if _, err := tw.Write([]byte(body)); err != nil {
-			t.Fatalf("tar write %s: %v", name, err)
+			t.Fatal(err)
 		}
 	}
 	_ = tw.Close()
@@ -37,212 +39,134 @@ func makeGzipTar(t *testing.T, entries map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func shaHex(b []byte) string {
-	s := sha256.Sum256(b)
-	return "sha256:" + hex.EncodeToString(s[:])
-}
-
-func TestPullOCINativeWithLayersAndWhiteouts(t *testing.T) {
+// Public registry pull: bearer auth challenge (anonymous token
+// endpoint, docker.io/ghcr.io style), multi-arch index resolution,
+// config + layer download with digest check, rootfs extraction.
+func TestPullPublicRegistryAuthChallenge(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
-
-	layer1 := makeGzipTar(t, map[string]string{
-		"bin/sh":       "#!/bin/sh\n",
-		"etc/old.conf": "stale",
-		"tmp/a.txt":    "remove-via-whiteout",
-	})
-	layer2 := makeGzipTar(t, map[string]string{
-		"etc/.wh.old.conf": "",
-		"etc/app.conf":     "new=1\n",
-	})
-	l1Digest := shaHex(layer1)
-	l2Digest := shaHex(layer2)
-
-	cfgBytes, _ := json.Marshal(map[string]any{
-		"architecture": "amd64",
-		"os":           "linux",
-		"config": map[string]any{
-			"Cmd":        []string{"/bin/sh"},
-			"WorkingDir": "/workspace",
-			"Labels":     map[string]string{"template.name": "test"},
-		},
-	})
-	cfgDigest := shaHex(cfgBytes)
-
-	manifestBytes, _ := json.Marshal(map[string]any{
+	t.Setenv("KOTO_PULL_TOKEN", "")
+	layer := pullTestLayer(t, map[string]string{"bin/sh": "#!/bin/sh\n", "etc/os-release": "ID=test\n"})
+	layerDigest := pullTestDigest(layer)
+	cfg, _ := json.Marshal(map[string]any{"architecture": runtime.GOARCH, "os": "linux",
+		"config": map[string]any{"Cmd": []string{"/bin/sh"}}})
+	cfgDigest := pullTestDigest(cfg)
+	manifest, _ := json.Marshal(map[string]any{
 		"schemaVersion": 2,
 		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
-		"config":        map[string]any{"digest": cfgDigest, "size": len(cfgBytes)},
-		"layers": []map[string]any{
-			{"digest": l1Digest, "size": len(layer1)},
-			{"digest": l2Digest, "size": len(layer2)},
+		"config":        map[string]any{"digest": cfgDigest, "size": len(cfg)},
+		"layers":        []map[string]any{{"digest": layerDigest, "size": len(layer)}},
+	})
+	manifestDigest := pullTestDigest(manifest)
+	index, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.index.v1+json",
+		"manifests": []map[string]any{
+			{"digest": "sha256:" + strings.Repeat("0", 64), "size": 1,
+				"platform": map[string]any{"os": "linux", "architecture": "s390x"}},
+			{"digest": manifestDigest, "size": len(manifest),
+				"platform": map[string]any{"os": "linux", "architecture": runtime.GOARCH}},
 		},
 	})
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v2/sandbox/base/manifests/latest":
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			_, _ = w.Write(manifestBytes)
-		case r.URL.Path == "/v2/sandbox/base/blobs/"+cfgDigest:
-			_, _ = w.Write(cfgBytes)
-		case r.URL.Path == "/v2/sandbox/base/blobs/"+l1Digest:
-			_, _ = w.Write(layer1)
-		case r.URL.Path == "/v2/sandbox/base/blobs/"+l2Digest:
-			_, _ = w.Write(layer2)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	host := strings.TrimPrefix(srv.URL, "http://")
-	ref := ImageRef{Registry: host, Repo: "sandbox/base", Tag: "latest"}
-	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := PullOCINative(ref, bundle); err != nil {
-		t.Fatalf("PullOCINative: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(bundle, "rootfs", "bin", "sh")); err != nil {
-		t.Fatalf("expected bin/sh: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(bundle, "rootfs", "etc", "old.conf")); !os.IsNotExist(err) {
-		t.Fatalf("expected etc/old.conf removed by .wh.old.conf whiteout")
-	}
-	gotApp, err := os.ReadFile(filepath.Join(bundle, "rootfs", "etc", "app.conf"))
-	if err != nil || string(gotApp) != "new=1\n" {
-		t.Fatalf("unexpected etc/app.conf: %q err=%v", string(gotApp), err)
-	}
-}
-
-func TestPushOCINative(t *testing.T) {
-	t.Setenv("KOTO_INSECURE_REGISTRY", "1")
-	uploadedBlobs := map[string][]byte{}
-	var manifestBody []byte
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/sandbox/py/blobs/uploads/":
-			w.Header().Set("Location", "/v2/sandbox/py/blobs/uploads/u-1")
-			w.WriteHeader(http.StatusAccepted)
-		case r.Method == http.MethodPut && r.URL.Path == "/v2/sandbox/py/blobs/uploads/u-1":
-			dg := r.URL.Query().Get("digest")
-			buf := new(bytes.Buffer)
-			_, _ = buf.ReadFrom(r.Body)
-			uploadedBlobs[dg] = buf.Bytes()
-			w.WriteHeader(http.StatusCreated)
-		case r.Method == http.MethodPut && r.URL.Path == "/v2/sandbox/py/manifests/v1":
-			buf := new(bytes.Buffer)
-			_, _ = buf.ReadFrom(r.Body)
-			manifestBody = buf.Bytes()
-			w.WriteHeader(http.StatusCreated)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	host := strings.TrimPrefix(srv.URL, "http://")
-	ref := ImageRef{Registry: host, Repo: "sandbox/py", Tag: "v1"}
-	layer := makeGzipTar(t, map[string]string{"rootfs.squashfs": "fake-rootfs"})
-	cfg := []byte(`{"Name":"sandbox/py","Tag":"v1"}`)
-
-	mDigest, err := PushOCINative(ref, layer, cfg, "sandbox/py:v1")
-	if err != nil {
-		t.Fatalf("PushOCINative: %v", err)
-	}
-	if !strings.HasPrefix(mDigest, "sha256:") || len(uploadedBlobs) != 2 || len(manifestBody) == 0 {
-		t.Fatalf("unexpected push artifacts: digest=%s blobs=%d manifest=%d", mDigest, len(uploadedBlobs), len(manifestBody))
-	}
-}
-
-func TestBasicAuthAndSavedHTTPRegistryRoundTrip(t *testing.T) {
-	t.Setenv("KOTO_HOME", t.TempDir())
-	if err := state.EnsureHome(); err != nil {
-		t.Fatalf("EnsureHome: %v", err)
-	}
-
-	var mu sync.Mutex
-	blobs := map[string][]byte{}
-	manifests := map[string][]byte{}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, p, ok := r.BasicAuth()
-		if !ok || u != "koto" || p != "secret-pass" {
-			w.Header().Set("WWW-Authenticate", `Basic realm="koto-registry"`)
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			if r.URL.Query().Get("service") != "registry.test" {
+				t.Errorf("token service = %q", r.URL.Query().Get("service"))
+			}
+			_, _ = w.Write([]byte(`{"token":"anon-token"}`))
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/v2/team/app/blobs/uploads/":
-			w.Header().Set("Location", "/v2/team/app/blobs/uploads/u-1")
-			w.WriteHeader(http.StatusAccepted)
-		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/blobs/uploads/u-1":
-			dg := r.URL.Query().Get("digest")
-			buf := new(bytes.Buffer)
-			_, _ = buf.ReadFrom(r.Body)
-			blobs[dg] = buf.Bytes()
-			w.WriteHeader(http.StatusCreated)
-		case r.Method == http.MethodPut && r.URL.Path == "/v2/team/app/manifests/v1":
-			buf := new(bytes.Buffer)
-			_, _ = buf.ReadFrom(r.Body)
-			manifests["v1"] = buf.Bytes()
-			w.WriteHeader(http.StatusCreated)
-		case r.Method == http.MethodGet && r.URL.Path == "/v2/team/app/manifests/v1":
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			_, _ = w.Write(manifests["v1"])
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v2/team/app/blobs/"):
-			dg := strings.TrimPrefix(r.URL.Path, "/v2/team/app/blobs/")
-			_, _ = w.Write(blobs[dg])
+		if r.Header.Get("Authorization") != "Bearer anon-token" {
+			w.Header().Set("WWW-Authenticate",
+				`Bearer realm="`+srv.URL+`/token",service="registry.test",scope="repository:owner/app:pull"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/owner/app/manifests/v1":
+			_, _ = w.Write(index)
+		case "/v2/owner/app/manifests/" + manifestDigest:
+			_, _ = w.Write(manifest)
+		case "/v2/owner/app/blobs/" + cfgDigest:
+			_, _ = w.Write(cfg)
+		case "/v2/owner/app/blobs/" + layerDigest:
+			_, _ = w.Write(layer)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
-
-	// Save registry explicitly as http:// without KOTO_INSECURE_REGISTRY set
 	host := strings.TrimPrefix(srv.URL, "http://")
-	if err := saveRegistries(map[string]RegistryEntry{"local": {Name: "local", URL: srv.URL}}); err != nil {
-		t.Fatalf("saveRegistries: %v", err)
-	}
-	if base, _ := registryBaseURL(ImageRef{Registry: host, Repo: "team/app"}); base != srv.URL {
-		t.Fatalf("expected registryBaseURL=%q, got %q", srv.URL, base)
-	}
-	if err := state.SaveTokens(map[string]state.RegistryToken{
-		host: {Username: "koto", Token: "secret-pass"},
-	}); err != nil {
-		t.Fatalf("SaveTokens: %v", err)
-	}
 
-	rootfsPayload := []byte("ext4-fake-image-bytes")
-	sum := sha256.Sum256(rootfsPayload)
-	imgJSON, _ := json.Marshal(Image{
-		Name:         "team/app",
-		Tag:          "v1",
-		Digest:       "sha256:" + hex.EncodeToString(sum[:]),
-		RootfsFormat: "ext4",
-	})
-	layer := makeGzipTar(t, map[string]string{
-		"image.json":  string(imgJSON),
-		"rootfs.ext4": string(rootfsPayload),
-	})
-	ref := ImageRef{Registry: host, Repo: "team/app", Tag: "v1"}
-
-	if _, err := PushOCINative(ref, layer, imgJSON, "team/app:v1"); err != nil {
-		t.Fatalf("PushOCINative with BasicAuth: %v", err)
-	}
-
-	bundle := filepath.Join(t.TempDir(), "bundle")
-	if err := PullOCINative(ref, bundle); err != nil {
-		t.Fatalf("PullOCINative with BasicAuth: %v", err)
-	}
-	img, err := imageFromBundle(ref, bundle)
+	ref, err := ResolvePullRef(host + "/owner/app:v1")
 	if err != nil {
-		t.Fatalf("imageFromBundle ext4: %v", err)
+		t.Fatal(err)
 	}
-	if img.RootfsFormat != "ext4" || img.Digest != "sha256:"+hex.EncodeToString(sum[:]) {
-		t.Fatalf("unexpected ext4 image restored from bundle: %+v", img)
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	digest, err := pullOCINative(ref, bundle, humanReporter("pull"))
+	if err != nil {
+		t.Fatalf("pullOCINative: %v", err)
+	}
+	if digest != manifestDigest {
+		t.Errorf("manifest digest = %s, want %s", digest, manifestDigest)
+	}
+	if b, err := os.ReadFile(filepath.Join(bundle, "rootfs", "etc", "os-release")); err != nil || !strings.Contains(string(b), "ID=test") {
+		t.Errorf("rootfs not extracted: %v %q", err, b)
+	}
+	if _, err := os.Stat(filepath.Join(bundle, "config.json")); err != nil {
+		t.Errorf("config.json missing: %v", err)
+	}
+	// Second pull: layer served from blob cache.
+	if _, err := pullOCINative(ref, filepath.Join(t.TempDir(), "b2"), humanReporter("pull")); err != nil {
+		t.Fatalf("cached pull: %v", err)
+	}
+}
+
+func TestResolvePullRefRegistries(t *testing.T) {
+	for in, wantReg := range map[string]string{
+		"alpine:3.20":                   "docker.io",
+		"docker.io/library/adminer:4":   "docker.io",
+		"ghcr.io/owner/image:tag":       "ghcr.io",
+		"quay.io/org/tool:latest":       "quay.io",
+		"registry.example.com:5000/a/b": "registry.example.com:5000",
+	} {
+		ref, err := ResolvePullRef(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if ref.Registry != wantReg {
+			t.Errorf("%s registry = %q, want %q", in, ref.Registry, wantReg)
+		}
+	}
+	// docker.io maps to registry-1 + library/ for unqualified repos.
+	base, repo := registryBaseURL(ImageRef{Registry: "docker.io", Repo: "alpine", Tag: "latest"})
+	if base != "https://registry-1.docker.io" || repo != "library/alpine" {
+		t.Errorf("docker.io base/repo = %s %s", base, repo)
+	}
+	base, repo = registryBaseURL(ImageRef{Registry: "ghcr.io", Repo: "owner/image", Tag: "tag"})
+	if base != "https://ghcr.io" || repo != "owner/image" {
+		t.Errorf("ghcr.io base/repo = %s %s", base, repo)
+	}
+}
+
+func TestPullOfflineAndEnvToken(t *testing.T) {
+	t.Setenv("KOTO_NO_PULL", "1")
+	if err := PullCmd([]string{"ghcr.io/owner/image:tag"}); err == nil ||
+		!strings.Contains(err.Error(), "KOTO_NO_PULL") {
+		t.Fatalf("offline pull err = %v", err)
+	}
+	t.Setenv("KOTO_PULL_TOKEN", "secret-token")
+	if envPullToken() != "secret-token" {
+		t.Fatal("env token not read")
+	}
+	t.Setenv("KOTO_PULL_USERNAME", "user")
+	t.Setenv("KOTO_PULL_PASSWORD", "pass")
+	if u, p, ok := envPullCreds(); !ok || u != "user" || p != "pass" {
+		t.Fatalf("env creds = %q %q %v", u, p, ok)
+	}
+	// Own-registry commands stay removed.
+	if err := RegistryRemoved("login"); err == nil || !strings.Contains(err.Error(), "no registry of its own") {
+		t.Fatalf("RegistryRemoved err = %v", err)
 	}
 }

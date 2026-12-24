@@ -44,3 +44,12 @@ services:
 		t.Fatalf("unexpected depends_on: %v", deps)
 	}
 }
+
+func TestParseUnclosedFlow(t *testing.T) {
+	if _, err := Parse([]byte("name: [unclosed\nfrom: scratch\n")); err == nil {
+		t.Fatal("unclosed flow list accepted")
+	}
+	if _, err := Parse([]byte("cmd: [\"/bin/sh\", \"-c\", \"echo [hi]\"]\n")); err != nil {
+		t.Fatalf("quoted brackets rejected: %v", err)
+	}
+}

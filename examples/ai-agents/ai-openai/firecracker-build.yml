@@ -1,0 +1,18 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
+# Image build only: koto build -f firecracker-build.yml -t ai-openai:latest .
+# networking.firewall here = baseline baked into the image.
+# Model agent: OpenAI API only, no package registries.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: ai-openai
+tag: latest
+from: oci://distroless/static
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "api.openai.com:443"
+    allow_in: []

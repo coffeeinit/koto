@@ -165,7 +165,7 @@ func TestLoadComposeRejectsUnsupportedAndInvalid(t *testing.T) {
 		"port no published":        "services:\n  a:\n    image: x\n    ports:\n      - target: 80\n",
 		"port guest only":          "services:\n  a:\n    image: x\n    ports: [\"80\"]\n",
 		"volume relative dst":      "services:\n  a:\n    image: x\n    volumes: [\"data:relative\"]\n",
-		"replicas":                 "services:\n  a:\n    image: x\n    deploy:\n      replicas: 3\n",
+		"replicas zero":            "services:\n  a:\n    image: x\n    deploy:\n      replicas: 0\n",
 		"healthcheck bad interval": "services:\n  a:\n    image: x\n    healthcheck:\n      test: \"true\"\n      interval: 0s\n",
 		"healthcheck bad retries":  "services:\n  a:\n    image: x\n    healthcheck:\n      test: \"true\"\n      retries: 0\n",
 		"network ipv4":             "services:\n  a:\n    image: x\n    networks:\n      n1:\n        ipv4_address: 10.0.0.5\n",
@@ -256,5 +256,31 @@ func TestComposeDockerFormFileBeforeVerb(t *testing.T) {
 	}
 	if err := Group([]string{"-f", p, "ps"}, vm.Cmds{}); err != nil {
 		t.Fatalf("compose -f file ps: %v", err)
+	}
+}
+
+func TestComposeReplicasExpand(t *testing.T) {
+	p := writeCompose(t, "services:\n  agent:\n    image: x\n    deploy:\n      replicas: 3\n")
+	cf, err := loadComposeFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cf.Services[0].Replicas != 3 {
+		t.Fatalf("replicas = %d", cf.Services[0].Replicas)
+	}
+	expanded, err := expandReplicas("pool", cf.Services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expanded) != 3 || expanded[0].ContainerName != "pool-agent-001" || expanded[2].ContainerName != "pool-agent-003" {
+		t.Fatalf("expanded = %+v", expanded)
+	}
+	args := strings.Join(runArgs("pool", expanded[1]), " ")
+	if !strings.Contains(args, "koto.replica.index=2") || !strings.Contains(args, "--name pool-agent-002") {
+		t.Fatalf("runArgs = %q", args)
+	}
+	// Published ports + replicas is an error, not a silent clash.
+	if _, err := expandReplicas("pool", []service{{Name: "a", Replicas: 2, Ports: []string{"8080:80"}}}); err == nil {
+		t.Fatal("ports+replicas accepted")
 	}
 }

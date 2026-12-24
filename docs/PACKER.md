@@ -30,19 +30,18 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
      Django (`manage.py`) → migrate + gunicorn/runserver.
      Verified shape: `github.com/render-examples/flask-hello-world`.
   Other stacks (go/rust/java/…) return nil → fall back to
-  koto.yml (error suggesting it).
+  firecracker.yml (error suggesting it).
 - `exec.go` — cache key = canonical plan + per-file digests, records
   in `$KOTO_HOME/blobs/packer/<key>.json`; native executor assembles
   rootfs with copy/file/path only.
 - CLI: `koto build --builder packer [CONTEXT]`,
   `koto build --plan packer-plan.json [CONTEXT]`
   (`--format ext4|squashfs` direct packing via existing conversion).
-- Dockerfile builds are unsupported (error suggests koto.yml/packer).
+- Dockerfile builds are unsupported (error suggests firecracker.yml/packer).
 - Exec steps run in a builder rootfs: provider base image
   (`node:22-alpine` / `php:8.3-cli-alpine` / `python:3.12-alpine`)
-  auto-pulled with progress on first use and cached in koto's own
-  store (no manual `koto pull` needed), or `KOTO_BUILDER_ROOTFS`.
-  The build only fails if the auto-pull fails.
+  is pulled from docker.io on first use if not in the local store,
+  or use `KOTO_BUILDER_ROOTFS`.
 - **Builder isolation** (`internal/image/builder_isolation.go` +
   `internal/supervisor/builder_vm.go`): on a KVM host (`/dev/kvm`
   accessible) exec steps run in a **throwaway builder microVM** booted
@@ -72,14 +71,14 @@ Exec commands are **never run on the host**. A plan needing exec or a
 base image runs in the builder microVM on KVM hosts, or the labelled
 chroot fallback without KVM / on explicit opt-out; a missing builder
 base is auto-pulled first. Native = copy/file plans only.
-Note: this isolation covers **packer** builds; `koto.yml`
+Note: this isolation covers **packer** builds; `firecracker.yml`
 run/packages steps still execute in a root chroot (trusted recipes).
 
 ## Roadmap / next after MVP
 
 1. KVM proof of the builder microVM backend (JS/PHP/Python build →
    run → curl on a real KVM host; see docs/BETA-CHECKLIST.md), then
-   consider the same isolation for `koto.yml` run/packages steps.
+   consider the same isolation for `firecracker.yml` run/packages steps.
 2. Base-image inputs via koto's own OCI pull → rootfs lower layer.
 3. Layer cache: per-step output blobs in `$KOTO_HOME/blobs` keyed by
    step cache key (today: whole-plan record only), cache mounts for npm/pip/composer.
@@ -90,7 +89,7 @@ run/packages steps still execute in a root chroot (trusted recipes).
 ## Reusable package API (future extraction)
 
 `internal/packer` is designed as a clean standalone Go package
-(zero deps, no koto imports) usable by koto-registry or anyone:
+(zero deps, no koto imports) usable by anyone:
 
 ```go
 plan := packer.Detect(dir)              // nil = unsupported stack

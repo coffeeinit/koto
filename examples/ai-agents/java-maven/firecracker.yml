@@ -1,0 +1,15 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t java-maven:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: java-maven
+image: java-maven:latest
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "repo.maven.apache.org:443"
+      - "repo1.maven.org:443"
+    allow_in: []

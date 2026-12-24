@@ -8,11 +8,29 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
+	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
 )
+
+// psState shows exited reason inline so ps explains vanished VMs.
+func psState(v *KotoVM) string {
+	if v.State == "exited" && v.ExitReason != "" {
+		// Table stays one line; full reason in inspect/--json.
+		reason := v.ExitReason
+		if len(reason) > 48 {
+			reason = reason[:45] + "..."
+		}
+		return "exited (" + reason + ")"
+	}
+	if v.State == "exited" && v.ExitCode != nil {
+		return fmt.Sprintf("exited (code %d; koto logs %s)", *v.ExitCode, v.Name)
+	}
+	return v.State
+}
 
 // PSCmd implements koto ps.
 func PSCmd(rest []string) error {
@@ -35,21 +53,22 @@ func PSCmd(rest []string) error {
 		if selector != "" && !matchSelector(v.Labels, selector) {
 			continue
 		}
-		if !all && v.State != "running" && v.State != "paused" {
+		if !all && v.State != "starting" && v.State != "running" && v.State != "paused" && v.State != "hibernated" && v.State != "exited" {
 			continue
 		}
 		rows = append(rows, map[string]any{
-			"Name": v.Name, "Image": v.Image, "State": v.State,
+			"ID": util.ShortID(v.ID), "FullID": v.ID,
+			"Name": v.Name, "Image": v.Image, "State": psState(v), "ExitReason": v.ExitReason, "ExitCode": v.ExitCode,
 			"CPUs": v.CPUs, "Memory": fmt.Sprintf("%dMiB", v.MemoryMiB),
 			"Ports": v.PortsString(), "IP": v.IP, "Labels": v.Labels,
-			"CreatedAt": v.CreatedAt,
+			"CreatedAt": v.CreatedAt, "networking": v.NetworkingViewOf(),
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"},
 		{Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "Ports", Header: "PORTS"}, {Key: "IP", Header: "IP"},
 	}
-	return cli.RenderRows(rows, cols, lf, "Name")
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 // RmCmd implements koto rm [-f] NAME...
@@ -71,10 +90,14 @@ func RmCmd(rest []string, c Cmds) error {
 	var firstErr error
 	seen := map[string]bool{}
 	for _, name := range args {
-		if seen[name] {
+		key := name
+		if v, err := Load(name); err == nil {
+			key = v.Name
+		}
+		if seen[key] {
 			continue
 		}
-		seen[name] = true
+		seen[key] = true
 		if err := rmOne(name, force, c); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -86,6 +109,19 @@ func RmCmd(rest []string, c Cmds) error {
 var rmKillWait = 5 * time.Second
 
 func rmOne(name string, force bool, c Cmds) error {
+	// Resolve first so the lock, folder and messages all use the
+	// canonical name even when rm was given an ID prefix; locking
+	// the prefix would serialise against nobody.
+	probe, err := Load(name)
+	if err != nil {
+		return err
+	}
+	name = probe.Name
+	unlock, err := LockVM(name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	v, err := Load(name)
 	if err != nil {
 		return err
@@ -93,7 +129,7 @@ func rmOne(name string, force bool, c Cmds) error {
 	if v.Protected {
 		return errs.Fail(errs.ExitFailed, "vm %s is protected; run koto vm unprotect %s first", name, name)
 	}
-	running := v.State == "running" || v.State == "paused"
+	running := v.State == "starting" || v.State == "running" || v.State == "paused"
 	if running && !force {
 		return errs.Fail(errs.ExitFailed, "vm %s is running; stop it first or use -f", name)
 	}
@@ -121,7 +157,7 @@ func rmOne(name string, force bool, c Cmds) error {
 				return err
 			}
 			v = cur
-			if v.State != "running" && v.State != "paused" {
+			if v.State != "starting" && v.State != "running" && v.State != "paused" {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -150,17 +186,39 @@ func RenameCmd(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageRename)
 	}
 	old, newName := args[0], args[1]
-	if old == newName {
-		return errs.Fail(errs.ExitUsage, "vm %q already has that name", old)
-	}
-	v, err := Load(old)
+	probe, err := Load(old)
 	if err != nil {
 		return err
+	}
+	old = probe.Name // canonical: rename by ID prefix renames the real folder
+	if old == newName {
+		return errs.Fail(errs.ExitUsage, "vm %q already has that name", old)
 	}
 	if err := util.ValidName("vm", newName); err != nil {
 		return err
 	}
-	if v.State == "running" || v.State == "paused" {
+	// Lock both names (sorted, so opposite renames cannot deadlock):
+	// the source against lifecycle ops, the target against a
+	// concurrent create/rename landing on it.
+	first, second := old, newName
+	if second < first {
+		first, second = second, first
+	}
+	unlockFirst, err := LockVM(first)
+	if err != nil {
+		return err
+	}
+	defer unlockFirst()
+	unlockSecond, err := LockVM(second)
+	if err != nil {
+		return err
+	}
+	defer unlockSecond()
+	v, err := Load(old)
+	if err != nil {
+		return err
+	}
+	if v.State == "starting" || v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "stop vm %s before renaming (its sockets and drives live under its name)", old)
 	}
 	if util.FileExists(Dir(newName)) {
@@ -189,14 +247,15 @@ func RenameCmd(rest []string) error {
 	return nil
 }
 
-// InspectCmd implements koto inspect [-f FORMAT] NAME... It looks at VMs, volumes, networks and images.
+// InspectCmd implements koto inspect [-f FORMAT] NAME... It looks at VMs, volumes, networks, kernels, snapshots and images.
 func InspectCmd(rest []string) error {
 	var format, output string
-	var asJSON bool
+	var asJSON, showSecrets bool
 	fs := cli.NewFlags()
 	fs.Str("f,format", &format)
 	fs.Str("o,output", &output)
 	fs.Bool("json", &asJSON)
+	fs.Bool("show-secrets", &showSecrets)
 	args, err := fs.Parse(rest, cli.UsageByCmd["inspect"])
 	if err != nil {
 		return err
@@ -209,23 +268,73 @@ func InspectCmd(rest []string) error {
 	}
 	var objs []any
 	for _, name := range args {
+		// Every object carries its Kind so generic inspect output is
+		// unambiguous when names collide across kinds. An ambiguous
+		// ID prefix in any kind is reported, never masked by falling
+		// through to another kind.
 		if v, err := Load(name); err == nil {
+			// Env values that look secret-bearing are masked by
+			// default: inspect output ends up in logs and tickets.
+			// --show-secrets is the explicit opt-in.
+			if !showSecrets {
+				v = v.RedactedCopy()
+			}
 			objs = append(objs, struct {
+				Kind string `json:"Kind"`
 				*KotoVM
-				GuestIP string `json:"GuestIP"`
-			}{v, v.IP})
+				GuestIP    string         `json:"GuestIP"`
+				Networking NetworkingView `json:"networking"`
+			}{"vm", v, v.IP, v.NetworkingViewOf()})
 			continue
+		} else if errs.IsAmbiguous(err) {
+			return err
 		}
 		if vol, err := volume.Load(name); err == nil {
-			objs = append(objs, vol)
+			objs = append(objs, struct {
+				Kind string `json:"Kind"`
+				*volume.Volume
+			}{"volume", vol})
 			continue
+		} else if errs.IsAmbiguous(err) {
+			return err
 		}
 		if n, err := network.Load(name); err == nil {
-			objs = append(objs, n)
+			objs = append(objs, struct {
+				Kind string `json:"Kind"`
+				*network.Network
+			}{"network", n})
 			continue
+		} else if errs.IsAmbiguous(err) {
+			return err
+		}
+		if k, err := kernel.Load(name); err == nil {
+			objs = append(objs, struct {
+				Kind string `json:"Kind"`
+				*kernel.Kernel
+			}{"kernel", k})
+			continue
+		} else if errs.IsAmbiguous(err) {
+			return err
+		}
+		if m, err := snapshot.Find(name); err == nil {
+			objs = append(objs, struct {
+				Kind string `json:"Kind"`
+				*snapshot.Meta
+			}{"snapshot", m})
+			continue
+		} else if errs.IsAmbiguous(err) {
+			return err
 		}
 		if img, err := image.ResolveImage(name); err == nil {
-			objs = append(objs, img)
+			if !showSecrets {
+				cp := *img
+				cp.Config.Env = RedactEnv(img.Config.Env)
+				img = &cp
+			}
+			objs = append(objs, struct {
+				Kind string `json:"Kind"`
+				*image.Image
+			}{"image", img})
 			continue
 		}
 		return errs.NotFound("object", name)

@@ -37,8 +37,13 @@ func Group(rest []string, h Hooks) error {
 		return GroupCmd(args, h)
 	case "tap", "bridge", "ip", "nat", "firewall", "route", "rate-limit":
 		return subresource(verb, args, h)
+	case "allow", "mode", "reset":
+		// Short aliases for network firewall allow|mode|reset.
+		return FirewallCmd(rest, h)
 	case "policy":
 		return PolicyCmd(args)
+	case "audit":
+		return AuditCmd(args)
 	case "dns":
 		return dnsCmd(args, h)
 	case "-h", "--help", "help":
@@ -107,7 +112,7 @@ func createNetwork(args []string) error {
 		} else if len(outAllow) > 0 {
 			outbound = "restricted"
 		} else {
-			outbound = "nat"
+			outbound = "none" // deny-by-default; --outbound nat opens egress explicitly
 		}
 	}
 	if outbound != "nat" && outbound != "none" && outbound != "restricted" {
@@ -192,17 +197,17 @@ func listNetworks(args []string) error {
 			drv = n.Mode
 		}
 		rows = append(rows, map[string]any{
-			"Name": n.Name, "Driver": drv, "Subnet": n.Subnet, "Gateway": n.Gateway,
+			"ID": util.ShortID(n.ID), "FullID": n.ID, "Name": n.Name, "Driver": drv, "Subnet": n.Subnet, "Gateway": n.Gateway,
 			"Bridge": n.Bridge, "Outbound": EffectiveOutbound(n), "Inbound": EffectiveInboundDefault(n),
 			"LocalhostIso": EffectiveIsolateLocalhost(n), "Members": len(n.Members),
 		})
 	}
 	cols := []cli.Column{
-		{Key: "Name", Header: "NAME"}, {Key: "Driver", Header: "DRIVER"}, {Key: "Subnet", Header: "SUBNET"},
+		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Driver", Header: "DRIVER"}, {Key: "Subnet", Header: "SUBNET"},
 		{Key: "Bridge", Header: "BRIDGE"}, {Key: "Outbound", Header: "OUTBOUND"}, {Key: "Inbound", Header: "INBOUND"},
 		{Key: "LocalhostIso", Header: "ISOLATE-LOCALHOST"}, {Key: "Members", Header: "MEMBERS"},
 	}
-	return cli.RenderRows(rows, cols, lf, "Name")
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 func inspectNetwork(args []string, h Hooks) error {
@@ -232,10 +237,11 @@ func connectNetwork(verb string, args []string, h Hooks) error {
 	if h.Connect == nil {
 		return errs.Fail(errs.ExitHost, "network %s needs the VM package hooks", verb)
 	}
-	if _, err := Load(args[0]); err != nil {
+	n, err := Load(args[0])
+	if err != nil {
 		return err
 	}
-	return h.Connect(args[0], args[1], verb == "connect")
+	return h.Connect(n.Name, args[1], verb == "connect")
 }
 
 func removeNetwork(args []string, h Hooks) error {
@@ -254,10 +260,14 @@ func removeNetwork(args []string, h Hooks) error {
 	var firstErr error
 	seen := map[string]bool{}
 	for _, name := range args {
-		if seen[name] {
+		key := name
+		if n, err := Load(name); err == nil {
+			key = n.Name
+		}
+		if seen[key] {
 			continue
 		}
-		seen[name] = true
+		seen[key] = true
 		if err := removeOneNetwork(name, force, h); err != nil {
 			util.Outf("network rm: %v", err)
 			if firstErr == nil {

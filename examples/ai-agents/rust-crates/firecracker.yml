@@ -1,0 +1,16 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t rust-crates:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: rust-crates
+image: rust-crates:latest
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "crates.io:443"
+      - "index.crates.io:443"
+      - "static.crates.io:443"
+    allow_in: []

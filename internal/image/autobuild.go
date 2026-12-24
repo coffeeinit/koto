@@ -18,10 +18,10 @@ import (
 
 // Build source detection (local dir or cloned GitHub repo). Own packer
 // only — NO Railpack, NO BuildKit, no external builder binaries:
-//  1. koto.yml / koto.yaml — native deterministic recipe
+//  1. firecracker-build.yml / firecracker.yaml — native deterministic recipe
 //  2. packer providers     — JS/React, PHP/composer, Python
-//  3. Dockerfile only      — unsupported, error suggesting koto.yml/packer
-//  4. nothing              — clear error suggesting koto.yml
+//  3. Dockerfile only      — unsupported, error suggesting firecracker-build.yml/packer
+//  4. nothing              — clear error suggesting firecracker-build.yml
 //
 // --builder auto|koto|packer forces one path.
 
@@ -35,7 +35,7 @@ const (
 )
 
 func detectBuildSource(dir string) (buildSourceKind, string) {
-	for _, cand := range []string{"koto.yml", "koto.yaml"} {
+	for _, cand := range BuildConfigFileCandidates {
 		if util.FileExists(filepath.Join(dir, cand)) {
 			return sourceKoto, cand
 		}
@@ -58,7 +58,7 @@ func normalizeBuilder(s string) (string, error) {
 	case "koto", "packer":
 		return strings.ToLower(s), nil
 	case "dockerfile", "railpack", "buildkit":
-		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or koto.yml; no Railpack/BuildKit", s)
+		return "", errs.Fail(errs.ExitUsage, "--builder %s removed: koto uses its own packer only (JS/React, PHP, Python) or firecracker-build.yml; no Railpack/BuildKit", s)
 	default:
 		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto|packer)", s)
 	}
@@ -83,7 +83,7 @@ func defaultBuildTag(tag, repoDefaultName, contextDir string) string {
 }
 
 func dockerfileUnsupported(detail string) error {
-	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a koto.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
+	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a firecracker-build.yml recipe, or use packer-supported app (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml)", detail)
 }
 
 // saveRootfsBundle packs bundle/rootfs DIRECTLY to ext4/squashfs.
@@ -128,35 +128,23 @@ func saveRootfsBundle(tag, bundle, fsFormat string, labels, stripPaths []string,
 	return nil
 }
 
-// builderBaseImage is the default toolchain rootfs per provider, pulled
-// with koto's own OCI pull (koto pull <ref>) — no external builder.
+// builderBaseImage is the toolchain rootfs per provider; it must
+// already be in the local store (koto pull <base> first).
 func builderBaseImage(provider string) string {
 	switch provider {
 	case "js", "react":
 		return "node:22-alpine"
-	case "php":
+	case "php", "laravel":
 		return "php:8.3-cli-alpine"
-	case "python":
+	case "python", "django", "flask", "fastapi":
 		return "python:3.12-alpine"
 	}
 	return ""
 }
 
-// pullBuilderBaseImage pulls a missing packer builder base with koto's
-// own OCI pull, streaming the usual pull progress (NDJSON when the
-// build runs with --json). A var so tests can stub the registry.
-var pullBuilderBaseImage = func(base string, rep *progressReporter) error {
-	args := []string{base}
-	if rep != nil && rep.json {
-		args = []string{"--json", base}
-	}
-	return PullCmd(args)
-}
-
 // resolveBuilderRootfs returns a writable builder rootfs dir: explicit
 // KOTO_BUILDER_ROOTFS, else extracted provider base image from store.
-// A missing base image is auto-pulled (node/php/python) with progress;
-// the build only fails if that pull fails.
+// A missing base image is a plain error (never auto-pulled).
 func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, error) {
 	if dir := os.Getenv("KOTO_BUILDER_ROOTFS"); dir != "" {
 		if !util.FileExists(filepath.Join(dir, "bin")) && !util.FileExists(filepath.Join(dir, "usr")) {
@@ -174,25 +162,7 @@ func resolveBuilderRootfs(provider, tmp string, rep *progressReporter) (string, 
 	}
 	img, err := ResolveImage(base)
 	if err != nil {
-		// Zero-config means zero manual pulls: fetch the builder base
-		// ourselves, same as `koto pull <base>`, with progress.
-		if rep == nil {
-			rep = humanReporter("build")
-		}
-		rep.stage("builder-base", "progress", "packer builder base "+base+" not in local store; pulling it now (one-time, cached for next builds)...")
-		if perr := pullBuilderBaseImage(base, rep); perr != nil {
-			return "", errs.Fail(errs.ExitBuild, "packer builder base %s auto-pull failed: %v (check network/registry, or pre-pull with `koto pull %s`, or set KOTO_BUILDER_ROOTFS to a toolchain rootfs); install/build steps run inside a builder rootfs/microVM, never on the host", base, perr, base)
-		}
-		img, err = ResolveImage(base)
-		if err != nil {
-			if pullRef, rerr := ResolvePullRef(base); rerr == nil {
-				img, err = LoadImage(pullRef)
-			}
-		}
-		if err != nil {
-			return "", errs.Fail(errs.ExitBuild, "packer builder base %s pulled but not found in local store: %v", base, err)
-		}
-		rep.stage("builder-base", "completed", "packer builder base "+base+" ready")
+		return "", errs.Fail(errs.ExitBuild, "packer builder base %s not in local store (koto never auto-pulls); pull it first: koto pull %s, or set KOTO_BUILDER_ROOTFS to a toolchain rootfs", base, base)
 	}
 	dst := filepath.Join(tmp, "builder-rootfs")
 	if err := extractRootfsToDir(img, dst); err != nil {
@@ -268,7 +238,7 @@ func buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile string, la
 	} else {
 		plan = packer.Detect(contextDir)
 		if plan == nil {
-			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a koto.yml recipe", contextDir)
+			return errs.Fail(errs.ExitUsage, "packer: no supported app in %s (JS/React package.json, PHP composer.json, Python requirements.txt/pyproject.toml); other stacks need a firecracker-build.yml recipe", contextDir)
 		}
 	}
 	if err := state.EnsureHome(); err != nil {

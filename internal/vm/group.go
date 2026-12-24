@@ -45,6 +45,10 @@ func VMGroup(rest []string, c Cmds) error {
 		return c.Restart(args)
 	case "pause":
 		return c.Pause(args)
+	case "hibernate":
+		return HibernateCmd(args, c)
+	case "wake":
+		return WakeCmd(args, c)
 	case "unpause":
 		return c.Unpause(args)
 	case "kill":
@@ -182,6 +186,10 @@ func VMGroup(rest []string, c Cmds) error {
 		return MachineConfigCmd(args)
 	case "config":
 		if len(args) == 1 {
+			switch args[0] {
+			case "show", "diff", "export", "apply", "validate", "full":
+				return ConfigCmd(args) // verb without VM: usage, not a VM named "show"
+			}
 			return ConfigCmd([]string{"show", args[0]}) // spec §6: vm config NAME
 		}
 		return ConfigCmd(args)
@@ -848,9 +856,32 @@ func DriveCmd(rest []string) error {
 		if socket != "" && ro {
 			return errs.Fail(errs.ExitUsage, "--read-only has no meaning for a socket (vhost-user) drive; is_read_only is omitted on the wire")
 		}
+		if err := requireHotplugPorts(v, "drive attach (hotplug)"); err != nil {
+			return err
+		}
+		if numQueues > 0 && v.CPUs > 0 && numQueues > v.CPUs {
+			return errs.Fail(errs.ExitUsage, "invalid --num-queues %d: exceeds vcpu_count %d (Firecracker: num_queues cannot exceed vCPUs)", numQueues, v.CPUs)
+		}
 		for _, m := range v.Mounts {
 			if m.DriveID == id {
 				return errs.Fail(errs.ExitFailed, "drive %s already attached to vm %s", id, v.Name)
+			}
+			if socket != "" && m.Socket == socket {
+				return errs.Fail(errs.ExitUsage, "drive %s already uses vhost-user socket %s; each vhost-user device needs its own backend socket", m.DriveID, socket)
+			}
+		}
+		if socket != "" {
+			if err := ValidateVhostSocketShape(id, socket); err != nil {
+				return err
+			}
+			if isLive(v) {
+				// Firecracker connects at drive creation on a live VM.
+				if err := ValidateVhostSocket(id, socket, 0, 0); err != nil {
+					return err
+				}
+			}
+			if isLive(v) && !HasVhostDrive(v) {
+				return errs.Fail(errs.ExitFailed, "vm %s was booted without a vhost-user drive; Firecracker cannot hotplug one now (guest memory is not memfd-backed) — stop the vm, attach, and start it again", v.Name)
 			}
 		}
 		orig, err := cloneVM(v)
@@ -862,6 +893,9 @@ func DriveCmd(rest []string) error {
 			IOEngine: ioEngine, CacheType: cacheType, NumQueues: numQueues,
 			BlkSize: blkSize, Discard: discard, ImageFormat: imgFmt, DmbSizeMiB: dmb, PartUUID: partUUID,
 		})
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PutDrive(fc.Drive{
 				DriveID: id, PathOnHost: pathOnHost, Socket: socket, IsRoot: isRoot, IsReadOnly: ro,
@@ -890,6 +924,9 @@ func DriveCmd(rest []string) error {
 			return err
 		}
 		driveID := args[1]
+		if err := requireHotplugPorts(v, "drive detach (hot-unplug)"); err != nil {
+			return err
+		}
 		if v.State == "running" || v.State == "paused" {
 			if err := fc.NewClient(APIPath(v.Name)).DeleteDrive(driveID, force); err != nil {
 				return err
@@ -952,6 +989,16 @@ func DriveCmd(rest []string) error {
 		if socket != "" && isLive(v) {
 			return errs.Fail(errs.ExitFailed, "stop vm %s before switching drive %s to a socket (PATCH /drives cannot change the backing type)", v.Name, rest[2])
 		}
+		if socket != "" {
+			if err := ValidateVhostSocketShape(rest[2], socket); err != nil {
+				return err
+			}
+			for i, m := range v.Mounts {
+				if i != idx && m.Socket == socket {
+					return errs.Fail(errs.ExitUsage, "drive %s already uses vhost-user socket %s; each vhost-user device needs its own backend socket", m.DriveID, socket)
+				}
+			}
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -967,6 +1014,9 @@ func DriveCmd(rest []string) error {
 			v.Mounts[idx].Socket = socket
 			v.Mounts[idx].PathOnHost = ""
 			v.Mounts[idx].RO = false
+		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
 		}
 		if err := recordBeforeAPI(v, orig, isLive(v), func() error {
 			return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: pathOnHost})
@@ -1025,24 +1075,9 @@ func DriveCmd(rest []string) error {
 		if len(rest) != 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDriveSetRoot)
 		}
-		v, err := Load(rest[1])
-		if err != nil {
-			return err
-		}
-		found := false
-		for i := range v.Mounts {
-			isThis := rest[2] == v.Mounts[i].DriveID || rest[2] == v.Mounts[i].Volume
-			v.Mounts[i].IsRoot = isThis
-			found = found || isThis
-		}
-		if !found {
-			return errs.NotFound("drive", rest[2])
-		}
-		if err := saveOrFail(v); err != nil {
-			return err
-		}
-		util.Outf("%s root=%s", v.Name, rest[2])
-		return nil
+		// Koto's rootfs drive is always the root device; marking an
+		// extra drive root would send Firecracker a second root.
+		return errs.Fail(errs.ExitUsage, "drive %s cannot be the root device: koto's rootfs drive is always the root (is_root_device on an extra drive is a second root and Firecracker rejects it)", rest[2])
 	case "path", "partuuid", "readonly", "cache", "io-engine", "num-queues", "blk-size", "discard", "image-format", "dmb-size":
 		// Accepts both `koto vm drive <attr> set VM DRIVE-ID VAL` and `koto vm drive <attr> VM DRIVE-ID --flags`
 		sub := rest[1:]
@@ -1141,6 +1176,9 @@ func DriveCmd(rest []string) error {
 			}
 			v.Mounts[idx].DmbSizeMiB = n
 		}
+		if err := ValidateRecordForBoot(v); err != nil {
+			return err
+		}
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
@@ -1176,6 +1214,9 @@ func DriveCmd(rest []string) error {
 					return errs.Fail(errs.ExitUsage, "topology values must be >= 0")
 				}
 				v.Mounts[i].Topology = &fc.DriveTopology{PhysicalBlockExp: phys, AlignmentOffset: align, MinIOSize: minIO, OptIOSize: optIO}
+				if err := ValidateRecordForBoot(v); err != nil {
+					return err
+				}
 				if err := saveOrFail(v); err != nil {
 					return err
 				}

@@ -25,6 +25,33 @@ func StopOne(v *vm.KotoVM, timeout int) error {
 	if v.State == "created" || v.State == "exited" {
 		return nil
 	}
+	if v.State == "starting" {
+		// No guest to signal yet: mark stop-requested (supervisor
+		// honours it between restarts) and kill the supervisor /
+		// Firecracker if they have recorded pids.
+		v.StopRequested = true
+		if err := vm.Save(v); err != nil {
+			return err
+		}
+		KillProcess(v)
+		for i := 0; i < 15; i++ {
+			cur, err := vm.Load(v.Name)
+			if err != nil {
+				return err
+			}
+			if cur.State == "exited" {
+				return nil
+			}
+			if cur.PID > 0 && !util.PidAlive(cur.PID) {
+				cur.State = "exited"
+				cur.ExitReason = "stopped"
+				cur.FinishedAt = util.NowStamp()
+				return vm.Save(cur)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		return errs.Fail(errs.ExitFailed, "vm %s is still starting after stop; retry koto stop %s", v.Name, v.Name)
+	}
 	img, err := image.ResolveImage(v.Image)
 	if err != nil {
 		return err
@@ -104,12 +131,34 @@ func CmdStart(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageStart)
 	}
 	for _, name := range args {
+		if err := withVMLock(name, func() error { return startOne(name) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// withVMLock runs fn under the per-VM lifecycle lock.
+func withVMLock(name string, fn func() error) error {
+	unlock, err := vm.LockVM(name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
+func startOne(name string) error {
+	{
 		v, err := vm.Load(name)
 		if err != nil {
 			return err
 		}
 		if v.State == "running" || v.State == "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is already running", name)
+		}
+		if v.State == "starting" {
+			return errs.Fail(errs.ExitFailed, "vm %s is already starting (koto ps; koto logs %s)", name, name)
 		}
 		if err := StartVM(v, false); err != nil {
 			return err
@@ -139,10 +188,13 @@ func CmdStop(rest []string) error {
 	}
 	var firstErr error
 	for _, name := range args {
-		v, err := vm.Load(name)
-		if err == nil {
-			err = StopOne(v, timeout)
-		}
+		err := withVMLock(name, func() error {
+			v, err := vm.Load(name)
+			if err != nil {
+				return err
+			}
+			return StopOne(v, timeout)
+		})
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -171,28 +223,35 @@ func CmdRestart(rest []string) error {
 		return err
 	}
 	for _, name := range args {
-		v, err := vm.Load(name)
-		if err != nil {
+		if err := withVMLock(name, func() error { return restartOne(name, timeout) }); err != nil {
 			return err
 		}
-		if err := StopOne(v, timeout); err != nil {
-			return err
-		}
-		v, err = vm.Load(name)
-		if err != nil {
-			return err
-		}
-		if err := StartVM(v, false); err != nil {
-			return err
-		}
-		// StartVM only spawns the supervisor; restart must not report
-		// success until the VM is actually running (or has exited).
-		if err := WaitVMState(name, "running", 30*time.Second); err != nil {
-			return err
-		}
-		state.EmitEvent("vm", name, "restart", "")
-		util.Outf("%s", name)
 	}
+	return nil
+}
+
+func restartOne(name string, timeout int) error {
+	v, err := vm.Load(name)
+	if err != nil {
+		return err
+	}
+	if err := StopOne(v, timeout); err != nil {
+		return err
+	}
+	v, err = vm.Load(name)
+	if err != nil {
+		return err
+	}
+	if err := StartVM(v, false); err != nil {
+		return err
+	}
+	// StartVM only spawns the supervisor; restart must not report
+	// success until the VM is actually running (or has exited).
+	if err := WaitVMState(name, "running", 30*time.Second); err != nil {
+		return err
+	}
+	state.EmitEvent("vm", name, "restart", "")
+	util.Outf("%s", name)
 	return nil
 }
 
@@ -209,6 +268,15 @@ func CmdKill(rest []string) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageKill)
 	}
 	for _, name := range args {
+		if err := withVMLock(name, func() error { return killOne(name, sig) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func killOne(name, sig string) error {
+	{
 		v, err := vm.Load(name)
 		if err != nil {
 			return err
@@ -262,6 +330,17 @@ func pauseUnpause(rest []string, pause bool) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageRoot, verb)
 	}
 	for _, name := range args {
+		if err := withVMLock(name, func() error {
+			return pauseOne(name, pause, verb, want, next)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pauseOne(name string, pause bool, verb, want, next string) error {
+	{
 		v, err := vm.Load(name)
 		if err != nil {
 			return err

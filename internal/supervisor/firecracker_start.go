@@ -26,6 +26,9 @@ func CmdFirecrackerStart(rest []string) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "vm %s is already running", name)
 	}
+	if v.State == "starting" {
+		return errs.Fail(errs.ExitFailed, "vm %s is already starting (koto ps; koto logs %s)", name, name)
+	}
 	merged, mode, filter, err := mergeFirecrackerStart(v, flags)
 	if err != nil {
 		return err

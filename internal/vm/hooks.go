@@ -22,6 +22,7 @@ func NetworkHooks() network.Hooks {
 		RateLimit: func(rest []string) error {
 			return NetworkInterfaceCmd(append([]string{"rate-limit"}, rest...))
 		},
+		FirewallOverride: FirewallOverrideCmd,
 	}
 }
 
@@ -105,11 +106,12 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	if err != nil {
 		return err
 	}
+	volName = vol.Name // canonical: attach by ID prefix mounts the real volume
 	v, err := Load(vmName)
 	if err != nil {
 		return err
 	}
-	if v.State == "running" || v.State == "paused" {
+	if v.State == "starting" || v.State == "running" || v.State == "paused" {
 		return errs.Fail(
 			errs.ExitFailed,
 			"stop vm %s before attaching volume %s",
@@ -129,7 +131,7 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 	ro := readOnly || vol.ReadOnly || fsType == "squashfs"
 	if !ro {
 		for _, other := range VolumeAttachments(volName) {
-			if other.Name != v.Name && (other.State == "running" || other.State == "paused") {
+			if other.Name != v.Name && (other.State == "starting" || other.State == "running" || other.State == "paused") {
 				return errs.Fail(errs.ExitFailed, "volume %s is attached to running vm %s (ext4 is single-writer; use --read-only to share)", volName, other.Name)
 			}
 		}
@@ -148,6 +150,11 @@ func VolumeAttach(volName, vmName, dest string, readOnly bool) error {
 
 // VolumeDetach removes a volume mount from a VM.
 func VolumeDetach(volName, vmName string) error {
+	if vol, err := volume.Load(volName); err == nil {
+		volName = vol.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
 	v, err := Load(vmName)
 	if err != nil {
 		return err

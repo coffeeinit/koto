@@ -54,7 +54,12 @@ type service struct {
 	HealthRetries     int
 	HealthStartPeriod time.Duration
 	Labels            map[string]string
+	Replicas          int // deploy.replicas (0/1 = single VM)
+	ReplicaIndex      int // 1-based when expanded by up()
 	DependsOn         []string
+	NetworkingMode    string
+	AllowOut          []string
+	AllowIn           []string
 	DependsCond       map[string]string // service -> condition
 }
 
@@ -84,7 +89,8 @@ var serviceKeys = map[string]bool{
 	"memory": true, "deploy": true, "restart": true, "depends_on": true,
 	"networks": true, "hostname": true, "container_name": true,
 	"working_dir": true, "user": true, "dns": true, "stop_signal": true,
-	"stop_grace_period": true, "healthcheck": true,
+	"stop_grace_period": true, "healthcheck": true, "networking": true,
+	"firewall": true, "egress": true, "egress_allow": true, "inbound_allow": true,
 }
 
 func unsupported(where, key string) error {
@@ -315,6 +321,17 @@ func parseService(name string, sm map[string]any, dir string, cf *composeFile) (
 	if err := parseHealthcheck(where, sm["healthcheck"], &s); err != nil {
 		return service{}, err
 	}
+	if nw := yamlx.Map(sm["networking"]); len(nw) > 0 {
+		parsed, perr := network.ParseNetworkingBlock(nw, network.LegacyNetworkingKeys(sm))
+		if perr != nil {
+			return service{}, errs.Fail(errs.ExitUsage, "%s: %v", where, perr)
+		}
+		s.NetworkingMode = parsed.Mode
+		s.AllowOut = parsed.AllowOut
+		s.AllowIn = parsed.AllowIn
+	} else if network.LegacyNetworkingKeys(sm) {
+		return service{}, errs.Fail(errs.ExitUsage, "%s: %s", where, network.LegacyNetworkingError)
+	}
 	return s, nil
 }
 
@@ -518,8 +535,12 @@ func parseDeploy(where string, v any, s *service) error {
 	if err := checkKeys(where+" deploy", deploy, map[string]bool{"resources": true, "replicas": true}); err != nil {
 		return err
 	}
-	if r := yamlx.Str(deploy["replicas"]); r != "" && r != "1" {
-		return errs.Fail(errs.ExitUsage, "%s: deploy.replicas %s is not supported (one VM per service)", where, r)
+	if r := yamlx.Str(deploy["replicas"]); r != "" {
+		n, err := strconv.Atoi(r)
+		if err != nil || n < 1 || n > 1000 {
+			return errs.Fail(errs.ExitUsage, "%s: deploy.replicas %q must be 1..1000", where, r)
+		}
+		s.Replicas = n
 	}
 	resources := yamlx.Map(deploy["resources"])
 	if err := checkKeys(where+" deploy.resources", resources, map[string]bool{"limits": true}); err != nil {

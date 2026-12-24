@@ -29,3 +29,30 @@ func TestSnapshotStoreAndRestoreOptsRoundtrip(t *testing.T) {
 	}
 
 }
+
+func TestJailedSnapDirPrepareAndCollect(t *testing.T) {
+	chroot := t.TempDir()
+	fcDir, hostDir, err := prepareJailedSnapDir(chroot, "snap-1", os.Getuid(), os.Getgid())
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if fcDir != "/snapshots/snap-1" || hostDir != filepath.Join(chroot, "snapshots", "snap-1") {
+		t.Fatalf("paths fc=%q host=%q", fcDir, hostDir)
+	}
+	// Simulate jailed Firecracker writing inside the chroot.
+	for _, n := range []string{"vmstate", "mem"} {
+		if err := os.WriteFile(filepath.Join(hostDir, n), []byte(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := t.TempDir()
+	if err := collectJailedSnap(hostDir, snap); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	for _, n := range []string{"vmstate", "mem"} {
+		b, err := os.ReadFile(filepath.Join(snap, n))
+		if err != nil || string(b) != n {
+			t.Fatalf("collected %s: %q %v", n, b, err)
+		}
+	}
+}

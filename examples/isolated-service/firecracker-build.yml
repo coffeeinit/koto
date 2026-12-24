@@ -1,0 +1,18 @@
+# Image build only: koto build -f firecracker-build.yml .
+koto: 1
+name: isolated-stack
+
+images:
+  worker:
+    from: oci://alpine:3.20
+    format: squashfs
+    packages: [busybox, ca-certificates, tini]
+    symlinks:
+      /init: /sbin/tini
+    cmd: ["/bin/sh", "-c", "sleep 3600"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["1.1.1.1/32:443/tcp"]
+        allow_in: []
+

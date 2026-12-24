@@ -1,0 +1,15 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t apk-updatable:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: apk-updatable
+image: apk-updatable:latest
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - dl-cdn.alpinelinux.org:80
+      - dl-cdn.alpinelinux.org:443
+    # Debian/apt equivalent:
+    #   - deb.debian.org:80
+    #   - deb.debian.org:443
+    #   - security.debian.org:80
+    #   - security.debian.org:443

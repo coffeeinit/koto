@@ -13,15 +13,17 @@ import (
 
 // ImageConfig is the runtime config stored with an image.
 type ImageConfig struct {
-	Env        []string          `json:"Env,omitempty"`
-	Cmd        []string          `json:"Cmd,omitempty"`
-	Entrypoint []string          `json:"Entrypoint,omitempty"`
-	User       string            `json:"User,omitempty"`
-	WorkingDir string            `json:"WorkingDir,omitempty"`
-	Exposed    []string          `json:"Exposed,omitempty"`
-	StopSignal string            `json:"StopSignal,omitempty"`
-	Volumes    []string          `json:"Volumes,omitempty"`
-	Labels     map[string]string `json:"Labels,omitempty"`
+	Env         []string          `json:"Env,omitempty"`
+	Cmd         []string          `json:"Cmd,omitempty"`
+	Entrypoint  []string          `json:"Entrypoint,omitempty"`
+	User        string            `json:"User,omitempty"`
+	WorkingDir  string            `json:"WorkingDir,omitempty"`
+	Exposed     []string          `json:"Exposed,omitempty"`
+	StopSignal  string            `json:"StopSignal,omitempty"`
+	Volumes     []string          `json:"Volumes,omitempty"`
+	Healthcheck string            `json:"Healthcheck,omitempty"`
+	Labels      map[string]string `json:"Labels,omitempty"`
+	Policy      *ImagePolicy      `json:"Policy,omitempty"` // baked firewall/isolation policy
 }
 
 // HistoryStep is one build step and its size.
@@ -45,6 +47,7 @@ type Image struct {
 	Digest          string        `json:"Digest"`                    // sha256 of rootfs.squashfs or rootfs.ext4
 	SourceDigest    string        `json:"SourceDigest,omitempty"`    // OCI manifest digest this image was pulled from
 	GuestInitDigest string        `json:"GuestInitDigest,omitempty"` // sha256 of /koto-init baked into rootfs
+	PolicyDigest    string        `json:"PolicyDigest,omitempty"`    // sha256(rootfs digest + canonical config/policy), tamper evidence
 	Size            int64         `json:"Size"`
 	Kernel          string        `json:"Kernel,omitempty"`       // paired vmlinux path or named kernel
 	RootfsFormat    string        `json:"RootfsFormat,omitempty"` // squashfs or ext4
@@ -80,6 +83,9 @@ func LoadImage(ref ImageRef) (*Image, error) {
 	}
 	if img.SchemaVersion > ImageSchemaVersion {
 		return nil, errs.Fail(errs.ExitFailed, "image %s schema_version %d is newer than this koto understands (%d); upgrade koto", ref.String(), img.SchemaVersion, ImageSchemaVersion)
+	}
+	if err := VerifyPolicyDigest(&img); err != nil {
+		return nil, errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	return &img, nil
 }
@@ -127,7 +133,7 @@ func ResolveImagesByID(s string) (imgs []*Image, ok bool, err error) {
 }
 
 // ResolveImage accepts name or name:tag (default tag latest), checking local images first
-// and falling back to images pulled under the configured default registry.
+// and falling back to docker.io-normalized local records.
 // It also accepts an image ID (short/full digest, as printed by
 // `koto images -q`), like Docker.
 func ResolveImage(s string) (*Image, error) {
@@ -149,15 +155,14 @@ func ResolveImage(s string) (*Image, error) {
 		return img, nil
 	}
 	if ref.Registry == "" {
-		if pullRef, perr := ResolvePullRef(s); perr == nil && pullRef != ref {
+		if pullRef, perr := ResolveLocalRef(s); perr == nil && pullRef != ref {
 			if img, lerr := LoadImage(pullRef); lerr == nil {
 				return img, nil
 			}
 		}
 		// Fall back to any local image with same repo:tag (e.g.
-		// pulled as docker.io/alpine while a default registry is
-		// configured): local lookup must never depend on registry
-		// config. Prefer docker.io, then local, then first match.
+		// imported as docker.io/alpine): local lookup only.
+		// Prefer docker.io, then local, then first match.
 		var fallback *Image
 		for _, img := range ListImages() {
 			if img.Name == ref.Repo && img.Tag == ref.Tag {
@@ -190,6 +195,27 @@ func ResolveImage(s string) (*Image, error) {
 // physical file and the duplicate bytes are dropped.
 func SaveImage(img *Image) error {
 	img.SchemaVersion = ImageSchemaVersion
+	// Deny by default IN THE IMAGE ITSELF: every creation path
+	// (firecracker.yml build, packer, OCI pull, convert, load) funnels
+	// through SaveImage, so an image with no policy gets an
+	// explicit deny policy stamped here — never a silent open
+	// image, never a runtime-only default. Source labels carrying
+	// a koto policy (OCI export of a koto image) are honoured.
+	if img.Config.Policy == nil {
+		if p := PolicyFromLabels(img.Config.Labels); p != nil {
+			img.Config.Policy = p
+		} else {
+			img.Config.Policy = &ImagePolicy{
+				Default: "deny", Jailer: true, Seccomp: "advanced",
+				User: img.Config.User, RootfsFormat: img.RootfsFormat,
+				Exposed: append([]string{}, img.Config.Exposed...),
+			}
+		}
+	}
+	mirrorPolicyLabels(img)
+	if img.Config.Policy != nil {
+		img.PolicyDigest = ComputePolicyDigest(img)
+	}
 	if img.Digest != "" && util.FileExists(img.Rootfs()) {
 		for _, other := range ListImages() {
 			if other.Digest == img.Digest && other.Dir() != img.Dir() && util.FileExists(other.Rootfs()) {

@@ -12,6 +12,7 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/fc"
+	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 )
@@ -42,7 +43,7 @@ func Group(rest []string, h Hooks) error {
 	case "restore":
 		return restore(args, h)
 	case "rm":
-		return removeSnap(args)
+		return removeSnap(args, h)
 	case "-h", "--help", "help":
 		fmt.Print(cli.UsageByCmd["snapshot"])
 		return nil
@@ -71,6 +72,9 @@ func create(args []string, h Hooks) error {
 	if v.State != "running" {
 		return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
 	}
+	if n := vhostDriveCount(v.Name); n > 0 {
+		return errs.Fail(errs.ExitFailed, "vm %s has %d vhost-user drive(s); Firecracker cannot snapshot a microVM with vhost-user devices — detach them first (koto vm drive detach)", v.Name, n)
+	}
 	if v.Passthrough > 0 {
 		return errs.Fail(errs.ExitFailed, "vm %s has %d device-passthrough device(s) attached; Firecracker cannot snapshot it — detach first (koto vm device-passthrough rm)", v.Name, v.Passthrough)
 	}
@@ -91,25 +95,60 @@ func create(args []string, h Hooks) error {
 	if diff {
 		snapType = "Diff"
 	}
+	// Jailed Firecracker cannot see host paths: it writes the
+	// snapshot inside its chroot, so give it a chroot-relative dir
+	// (created + owned by the jailer uid/gid) and collect the files
+	// into the host snapshot dir afterwards. Restore already stages
+	// the same way in reverse.
+	statePath, memPath := filepath.Join(snap, "vmstate"), filepath.Join(snap, "mem")
+	var jailDir string
+	if spec, serr := jailer.LoadSpec(v.Name); serr != nil {
+		_ = os.RemoveAll(snap)
+		return serr
+	} else if spec.Enabled {
+		uid, gid := spec.UID, spec.GID
+		if uid <= 0 {
+			uid = 1000
+		}
+		if gid <= 0 {
+			gid = 1000
+		}
+		fcDir, hostDir, perr := prepareJailedSnapDir(jailer.ChrootRoot(spec, v.Name), label, uid, gid)
+		if perr != nil {
+			_ = os.RemoveAll(snap)
+			return perr
+		}
+		jailDir = hostDir
+		statePath, memPath = fcDir+"/vmstate", fcDir+"/mem"
+	}
 	client := fc.NewClient(apiSock(v.Name))
 	if err := client.SetState("Paused"); err != nil {
+		_ = os.RemoveAll(snap)
+		_ = os.RemoveAll(jailDir)
 		return err
 	}
 	err = client.CreateSnapshot(fc.SnapshotCreateParams{
 		SnapshotType:      snapType,
-		SnapshotPath:      filepath.Join(snap, "vmstate"),
-		MemFilePath:       filepath.Join(snap, "mem"),
+		SnapshotPath:      statePath,
+		MemFilePath:       memPath,
 		SyncSnapshotFiles: &syncFiles,
 	})
 	resumeErr := client.SetState("Resumed")
 	if err != nil {
 		_ = os.RemoveAll(snap)
+		_ = os.RemoveAll(jailDir)
 		return err
+	}
+	if jailDir != "" {
+		if cerr := collectJailedSnap(jailDir, snap); cerr != nil {
+			return errs.Fail(errs.ExitFailed, "snapshot written in jailer chroot %s but collecting it failed: %v (files kept there)", jailDir, cerr)
+		}
+		_ = os.RemoveAll(jailDir)
 	}
 	if resumeErr != nil {
 		return resumeErr
 	}
-	meta := Meta{VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
+	meta := Meta{ID: util.NewID(), VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
 	if err := util.WriteJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -122,14 +161,75 @@ func inspect(args []string, h Hooks) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotInspect)
 	}
-	for _, vmName := range h.names() {
+	m, err := resolveSnapshot(args[0], h.names())
+	if err != nil {
+		return err
+	}
+	return cli.InspectObjects([]any{m}, "")
+}
+
+// resolveSnapshot finds one snapshot by label, vm/label, or unique
+// ID prefix across the given VMs. An exact label/vm-label match
+// wins over an ID prefix; several matches (same label on two VMs,
+// or an ambiguous ID prefix) are an ambiguity error naming every
+// candidate, never a silent first match.
+func resolveSnapshot(ref string, vmNames []string) (*Meta, error) {
+	var exact, byID []Meta
+	for _, vmName := range vmNames {
 		for _, m := range listFor(vmName) {
-			if m.Label == args[0] || vmName+"/"+m.Label == args[0] {
-				return cli.InspectObjects([]any{m}, "")
+			m.VM = vmName // canonical owner, not a stale record field
+			if m.Label == ref || vmName+"/"+m.Label == ref {
+				exact = append(exact, m)
+			} else if util.IDPrefixMatch(m.ID, ref) {
+				byID = append(byID, m)
 			}
 		}
 	}
-	return errs.NotFound("snapshot", args[0])
+	hits := exact
+	if len(hits) == 0 {
+		hits = byID
+	}
+	switch len(hits) {
+	case 0:
+		return nil, errs.NotFound("snapshot", ref)
+	case 1:
+		return &hits[0], nil
+	}
+	labels := make([]string, len(hits))
+	for i, m := range hits {
+		labels[i] = m.VM + "/" + m.Label + " (" + util.ShortID(m.ID) + ")"
+	}
+	return nil, errs.Ambiguous("snapshot", ref, labels)
+}
+
+// Find resolves a snapshot reference (label, vm/label, unique ID
+// prefix) across every VM on the host, without hooks. Generic
+// inspect uses it.
+func Find(ref string) (*Meta, error) {
+	entries, _ := os.ReadDir(state.StatePath("vms"))
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return resolveSnapshot(ref, names)
+}
+
+// ListAll returns every snapshot on the host, canonical VM set.
+func ListAll() []Meta {
+	entries, _ := os.ReadDir(state.StatePath("vms"))
+	var out []Meta
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, m := range listFor(e.Name()) {
+			m.VM = e.Name()
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func ls(args []string, h Hooks) error {
@@ -140,12 +240,16 @@ func ls(args []string, h Hooks) error {
 	if err != nil {
 		return err
 	}
+	if len(args) > 1 {
+		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotLs)
+	}
 	var names []string
 	if len(args) == 1 {
-		if _, err := loadVM(h, args[0]); err != nil {
+		v, err := loadVM(h, args[0])
+		if err != nil {
 			return err
 		}
-		names = []string{args[0]}
+		names = []string{v.Name} // canonical: ls by ID prefix finds the VM's snapshots
 	} else {
 		names = h.names()
 	}
@@ -157,13 +261,13 @@ func ls(args []string, h Hooks) error {
 				t = "Full"
 			}
 			rows = append(rows, map[string]any{
-				"VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
+				"ID": util.ShortID(m.ID), "FullID": m.ID, "VM": n, "Label": m.Label, "Type": t, "Created": util.Ago(m.Created),
 				"Image": m.Image, "Size": util.HumanSize(m.Size),
 			})
 		}
 	}
-	cols := []cli.Column{{Key: "VM", Header: "VM"}, {Key: "Label", Header: "LABEL"}, {Key: "Type", Header: "TYPE"}, {Key: "Image", Header: "IMAGE"}, {Key: "Size", Header: "SIZE"}, {Key: "Created", Header: "CREATED"}}
-	return cli.RenderRows(rows, cols, lf, "Label")
+	cols := []cli.Column{{Key: "ID", Header: "ID"}, {Key: "VM", Header: "VM"}, {Key: "Label", Header: "LABEL"}, {Key: "Type", Header: "TYPE"}, {Key: "Image", Header: "IMAGE"}, {Key: "Size", Header: "SIZE"}, {Key: "Created", Header: "CREATED"}}
+	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
 func restore(args []string, h Hooks) error {
@@ -200,6 +304,11 @@ func restore(args []string, h Hooks) error {
 
 	v, err := loadVM(h, args[0])
 	if err != nil {
+		return err
+	}
+	if m, err := resolveSnapshot(label, []string{v.Name}); err == nil {
+		label = m.Label
+	} else if errs.IsAmbiguous(err) {
 		return err
 	}
 	if v.State == "running" || v.State == "paused" {
@@ -253,7 +362,7 @@ func restore(args []string, h Hooks) error {
 	return nil
 }
 
-func removeSnap(args []string) error {
+func removeSnap(args []string, h Hooks) error {
 	var label string
 	var force bool
 	fs := cli.NewFlags()
@@ -266,17 +375,39 @@ func removeSnap(args []string) error {
 	if len(args) != 1 || label == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotRm5E9D)
 	}
-	snap := snapDir(args[0], label)
-	if !util.FileExists(snap) {
-		return errs.NotFound("snapshot", args[0]+"/"+label)
+	// Canonical VM name first: rm by VM ID prefix must delete the
+	// real VM's snapshot, not a prefix-named path. Fall back to the
+	// raw name when hooks are absent (orphan snapshot cleanup).
+	vmName := args[0]
+	if v, err := loadVM(h, args[0]); err == nil {
+		vmName = v.Name
+	} else if errs.IsAmbiguous(err) {
+		return err
 	}
-	if err := util.Confirm(force, "remove snapshot "+args[0]+"/"+label); err != nil {
+	if m, err := resolveSnapshot(label, []string{vmName}); err == nil {
+		label = m.Label
+	} else if errs.IsAmbiguous(err) {
+		return err
+	}
+	// Both names become path components under RemoveAll: a label
+	// like ../../.. must never reach the filesystem.
+	if err := util.ValidName("vm", vmName); err != nil {
+		return err
+	}
+	if err := util.ValidName("snapshot", label); err != nil {
+		return err
+	}
+	snap := snapDir(vmName, label)
+	if !util.FileExists(snap) {
+		return errs.NotFound("snapshot", vmName+"/"+label)
+	}
+	if err := util.Confirm(force, "remove snapshot "+vmName+"/"+label); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(snap); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
-	state.EmitEvent("snapshot", args[0]+"/"+label, "rm", "")
+	state.EmitEvent("snapshot", vmName+"/"+label, "rm", "")
 	util.Outf("%s", label)
 	return nil
 }
@@ -297,6 +428,13 @@ func prune(args []string, h Hooks) error {
 	}
 	if !force {
 		return errs.Fail(errs.ExitUsage, "snapshot prune deletes snapshots permanently; pass -f to confirm (optionally: koto snapshot prune -f VM)")
+	}
+	if filter != "" {
+		if v, err := loadVM(h, filter); err == nil {
+			filter = v.Name
+		} else if errs.IsAmbiguous(err) {
+			return err
+		}
 	}
 	count := 0
 	var freed int64
@@ -333,4 +471,43 @@ func loadVM(h Hooks, name string) (*VMInfo, error) {
 		return nil, errs.Fail(errs.ExitHost, "snapshot commands need the VM package hooks")
 	}
 	return h.Load(name)
+}
+
+// prepareJailedSnapDir creates <chroot>/snapshots/<label> owned by the
+// jailer uid/gid and returns its chroot-relative path (what
+// Firecracker sees) plus the host path (where koto collects from).
+func prepareJailedSnapDir(chrootRoot, label string, uid, gid int) (string, string, error) {
+	parent := filepath.Join(chrootRoot, "snapshots")
+	hostDir := filepath.Join(parent, label)
+	_ = os.RemoveAll(hostDir) // stale dir from a failed attempt
+	if err := os.MkdirAll(hostDir, 0o700); err != nil {
+		return "", "", errs.Fail(errs.ExitHost, "create snapshot dir in jailer chroot: %v", err)
+	}
+	for _, d := range []string{parent, hostDir} {
+		if err := os.Chown(d, uid, gid); err != nil {
+			// Non-root koto cannot chown; fall back to group/other
+			// write so the jailer uid can still create the files.
+			if cerr := os.Chmod(d, 0o777); cerr != nil {
+				return "", "", errs.Fail(errs.ExitHost, "make snapshot dir %s writable by jailer uid %d: %v", d, uid, err)
+			}
+		} else {
+			_ = os.Chmod(d, 0o700)
+		}
+	}
+	return "/snapshots/" + label, hostDir, nil
+}
+
+// collectJailedSnap moves vmstate+mem from the chroot dir into the
+// host snapshot dir (rename, copy across filesystems).
+func collectJailedSnap(jailDir, snap string) error {
+	for _, name := range []string{"vmstate", "mem"} {
+		src, dst := filepath.Join(jailDir, name), filepath.Join(snap, name)
+		if err := os.Rename(src, dst); err != nil {
+			if cerr := util.CopyFile(src, dst, 0o600); cerr != nil {
+				return cerr
+			}
+			_ = os.Remove(src)
+		}
+	}
+	return nil
 }

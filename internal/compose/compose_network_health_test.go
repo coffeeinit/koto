@@ -117,7 +117,7 @@ func TestHealthcheckDefaultsAndDisable(t *testing.T) {
 
 func TestAttachDetachNetworks(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
-	for _, name := range []string{"frontend", "backend"} {
+	for _, name := range []string{"frontend", "backend", "default"} {
 		if err := network.Save(&network.Network{Name: name, Subnet: "10.99.0.0/24"}); err != nil {
 			t.Fatal(err)
 		}

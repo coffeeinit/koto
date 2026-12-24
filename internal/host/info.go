@@ -56,20 +56,19 @@ func InfoCmd(rest []string) error {
 		fcVer = "not installed"
 	}
 	info := map[string]any{
-		"KotoVersion":     KotoVersion,
-		"HostCPUs":        runtime.NumCPU(),
-		"HostMemory":      util.HumanSize(int64(HostMemTotal())),
-		"KVM":             util.FileExists("/dev/kvm"),
-		"Firecracker":     fcVer,
-		"Kernel":          config.KernelPath(),
-		"KernelPresent":   util.FileExists(config.KernelPath()),
-		"Home":            homeDir(),
-		"Images":          len(image.ListImages()),
-		"VMs":             len(vm.List()),
-		"Volumes":         len(volume.List()),
-		"Networks":        len(network.List()),
-		"DefaultNetwork":  errs.DefaultSubnet,
-		"DefaultRegistry": config.DefaultRegistry(),
+		"KotoVersion":    KotoVersion,
+		"HostCPUs":       runtime.NumCPU(),
+		"HostMemory":     util.HumanSize(int64(HostMemTotal())),
+		"KVM":            util.FileExists("/dev/kvm"),
+		"Firecracker":    fcVer,
+		"Kernel":         config.KernelPath(),
+		"KernelPresent":  util.FileExists(config.KernelPath()),
+		"Home":           homeDir(),
+		"Images":         len(image.ListImages()),
+		"VMs":            len(vm.List()),
+		"Volumes":        len(volume.List()),
+		"Networks":       len(network.List()),
+		"DefaultNetwork": errs.DefaultSubnet,
 	}
 	if asJSON {
 		b, _ := json.MarshalIndent(info, "", "  ")

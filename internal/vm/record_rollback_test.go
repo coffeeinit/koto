@@ -195,6 +195,8 @@ func fakeLiveVM(t *testing.T) {
 	v := rollbackFixture(t)
 	v.State = "running"
 	v.PID = cmd.Process.Pid
+	v.PCIeHotplugPorts = 4              // live hotplug commands require ports (device matrix)
+	v.MMDS = &MMDSConfig{Version: "V2"} // mmds commands require configured MMDS
 	v.ExtraInterfaces = []VMInterface{{ID: "eth1", HostDev: "tap1"}}
 	v.Pmem = []VMPmemConfig{{ID: "pmem0", PathOnHost: "/tmp/pmem.img"}}
 	if err := Save(v); err != nil {

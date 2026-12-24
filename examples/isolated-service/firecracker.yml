@@ -1,0 +1,46 @@
+# Run VM only: koto apply -f firecracker.yml (build images first: koto build -f firecracker-build.yml .)
+koto: 1
+name: isolated-stack
+
+defaults:
+  cpus: 2
+  memory: 512M
+  jailer: true
+  seccomp: advanced
+  isolate_localhost: true
+  tmpfs:
+    - "/tmp:size=64M,mode=1777"
+
+networks:
+  sandbox-net:
+    driver: nat
+    subnet: 172.24.0.0/24
+    gateway: 172.24.0.1
+    isolate_localhost: true
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out:
+          - "1.1.1.1/32:443/tcp"
+
+volumes:
+  app-assets:
+    format: squashfs
+    label: ASSETS
+    read_only: true
+  scratch:
+    size: 512M
+    format: ext4
+
+services:
+  worker:
+    image: worker:latest
+    networks: [sandbox-net]
+    volumes:
+      - "scratch:/workspace"
+      - "app-assets:/assets:ro"
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out:
+          - "1.1.1.1/32:443/tcp"

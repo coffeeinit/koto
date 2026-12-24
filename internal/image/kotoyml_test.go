@@ -80,7 +80,6 @@ services:
         cache_type: Writeback
         image_format: Raw
         num_queues: 2
-        discard: true
     pmem:
       - id: pmem0
         path: /tmp/pmem0.img
@@ -175,9 +174,10 @@ volumes:
 ports:
   - "127.0.0.1:8080:8080/tcp"
 network: sandbox-net
-egress: restricted
-egress_allow: ["1.1.1.1/32:443"]
-inbound_allow: ["10.0.0.0/8:8080"]
+networking:
+  mode: allowlist
+  allow_out: ["1.1.1.1/32:443"]
+  allow_in: ["10.0.0.0/8:8080"]
 isolate_localhost: true
 jailer: true
 seccomp: advanced
@@ -214,16 +214,17 @@ defaults:
   cpu_template: custom-x86
   seccomp: basic
   jailer: true
-  egress: none
+  networking:
+    mode: deny
 networks:
   isolated-net:
     driver: isolated
     subnet: 172.24.0.0/24
     isolate_localhost: true
-    outbound: restricted
-    outbound_allow: ["1.1.1.1/32:443/tcp"]
-    inbound: deny
-    inbound_allow: ["10.1.0.0/16:8080"]
+    networking:
+      mode: allowlist
+      allow_out: ["1.1.1.1/32:443/tcp"]
+      allow_in: ["10.1.0.0/16:8080"]
 volumes:
   assets:
     format: squashfs
@@ -241,7 +242,7 @@ services:
 	if err != nil {
 		t.Fatalf("LoadKotoYML full defaults failed: %v", err)
 	}
-	if len(yf.Networks) != 1 || yf.Networks[0].Outbound != "restricted" || yf.Networks[0].Inbound != "deny" {
+	if len(yf.Networks) != 1 || yf.Networks[0].Outbound != "restricted" || yf.Networks[0].NetworkingMode != "allowlist" {
 		t.Fatalf("unexpected full network isolation fields: %+v", yf.Networks)
 	}
 	if len(yf.Volumes) != 1 || yf.Volumes[0].Format != "squashfs" || yf.Volumes[0].Label != "ASSETS" {
@@ -285,5 +286,25 @@ func TestKotoYMLJailerFalseIsExplicitOptOut(t *testing.T) {
 		if prof.Jailer == nil || prof.Jailer.Enabled {
 			t.Fatalf("%s: jailer: false must parse as explicit opt-out, got %+v", file, prof.Jailer)
 		}
+	}
+}
+
+func TestPCIePortsExplicitEnablePCIFalseRejected(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "pci.yml")
+	bad := "koto: 1\nservices:\n  db:\n    image: db:latest\n    vm: {pcie_hotplug_ports: 4}\n    firecracker: {enable_pci: false}\n"
+	if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKotoYML(p); err == nil || !strings.Contains(err.Error(), "requires --enable-pci") {
+		t.Fatalf("expected plain enable_pci error, got %v", err)
+	}
+	// Ports without enable_pci is fine: supervisor auto-enables.
+	ok := "koto: 1\nservices:\n  db:\n    image: db:latest\n    vm: {pcie_hotplug_ports: 4}\n"
+	if err := os.WriteFile(p, []byte(ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadKotoYML(p); err != nil {
+		t.Fatalf("ports alone must load (auto --enable-pci): %v", err)
 	}
 }

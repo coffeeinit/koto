@@ -1,0 +1,14 @@
+# Run VM only: koto run -f firecracker.yml (build first: koto build -f firecracker-build.yml -t node-npm:latest .)
+# networking.firewall here = host-operator mutable allowlist.
+name: node-npm
+image: node-npm:latest
+profile: ai-agent
+ttl: 30m
+cpus: 2
+memory: 512M
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "registry.npmjs.org:443"
+    allow_in: []

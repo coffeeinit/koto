@@ -1,8 +1,10 @@
-// Package apply implements declarative koto.yml (koto: 1) orchestration:
-// koto apply -f koto.yml, koto diff -f koto.yml, koto delete -f koto.yml, and koto get.
+// Package apply implements declarative firecracker.yml (koto: 1) orchestration:
+// koto apply -f firecracker.yml, koto diff -f firecracker.yml, koto delete -f firecracker.yml, and koto get.
 package apply
 
 import (
+	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -26,12 +28,10 @@ func resolveManifestFile(file string) (string, error) {
 		}
 		return file, nil
 	}
-	for _, cand := range []string{"koto.yml", "koto.yaml"} {
-		if util.FileExists(cand) {
-			return cand, nil
-		}
+	if found := image.FindConfigFile(""); found != "" {
+		return found, nil
 	}
-	return "", errs.Fail(errs.ExitUsage, "no koto.yml found in current directory; pass -f FILE")
+	return "", errs.Fail(errs.ExitUsage, "no firecracker.yml found in current directory (koto.yml legacy alias also accepted); pass -f FILE")
 }
 
 func projectPrefix(y *image.KotoYML, file string) string {
@@ -53,10 +53,14 @@ func serviceVMName(project, svc string) string {
 // ApplyCmd implements koto apply [-f FILE].
 func ApplyCmd(rest []string, c vm.Cmds) error {
 	var file string
-	var dryRun bool
+	var dryRun, buildImages bool
 	fs := cli.NewFlags()
 	fs.Str("f,file", &file)
 	fs.Bool("dry-run", &dryRun)
+	// --build is the explicit opt-in to build missing images from
+	// the sibling firecracker-build.yml. Without it apply never
+	// auto-builds or auto-rebuilds: plain error with the command.
+	fs.Bool("build", &buildImages)
 	args, err := fs.Parse(rest, cli.UsageApply)
 	if err != nil {
 		return err
@@ -72,7 +76,26 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	if err != nil {
 		return err
 	}
+	if err := preflightPaths(y, file); err != nil {
+		return err
+	}
+	warnings, err := preflightConflicts(y, file)
+	for _, w := range warnings {
+		util.Outf("warning: %s", w)
+	}
+	if err != nil {
+		return err
+	}
 	if y.Koto == 0 && len(y.Services) == 0 && y.SourceImage == "" && len(y.Images) == 0 {
+		// Split example: firecracker.yml (run) + sibling
+		// firecracker-build.yml (build). Missing images build only
+		// with explicit --build; otherwise plain error.
+		if dryRun {
+			return printPlan(y, file)
+		}
+		if err := ensureSplitImages(y, file, buildImages); err != nil {
+			return err
+		}
 		return compose.Group([]string{"up", "-f", file}, c)
 	}
 	if dryRun {
@@ -80,9 +103,30 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 	}
 	baseDir := filepath.Dir(file)
 
+	// 0. Images first: missing/mismatched image is a plain error
+	// before apply creates any network/volume (no partial state).
+	// Builds only with explicit --build.
+	if err := ensureSplitImages(y, file, buildImages); err != nil {
+		return err
+	}
+
 	// 1. Networks
 	for _, n := range y.Networks {
-		if _, err := network.Load(n.Name); err == nil {
+		if n.IPv6CIDR != "" {
+			// Parsed but the host network backend is IPv4-only;
+			// fail loud instead of silently dropping the field.
+			if ip, _, err := net.ParseCIDR(n.IPv6CIDR); err != nil || ip.To4() != nil {
+				return errs.Fail(errs.ExitUsage, "network %s: invalid ipv6_cidr %q (want an IPv6 CIDR)", n.Name, n.IPv6CIDR)
+			}
+			return errs.Fail(errs.ExitUsage, "network %s: ipv6_cidr %q is not supported yet (host networking is IPv4-only); remove ipv6_cidr", n.Name, n.IPv6CIDR)
+		}
+		if existing, err := network.Load(n.Name); err == nil {
+			if len(n.Labels) > 0 {
+				existing.Labels = n.Labels
+				if err := network.Save(existing); err != nil {
+					return errs.Fail(errs.ExitFailed, "network %s labels: %v", n.Name, err)
+				}
+			}
 			util.Outf("network/%s  unchanged", n.Name)
 			continue
 		}
@@ -127,6 +171,16 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if err := network.Group(nargs, vm.NetworkHooks()); err != nil {
 			return err
 		}
+		if len(n.Labels) > 0 {
+			// network create has no --label flag; persist labels
+			// on the record so labels: is applied, not dropped.
+			if rec, err := network.Load(n.Name); err == nil {
+				rec.Labels = n.Labels
+				if err := network.Save(rec); err != nil {
+					return errs.Fail(errs.ExitFailed, "network %s labels: %v", n.Name, err)
+				}
+			}
+		}
 		util.Outf("network/%s  created", n.Name)
 	}
 
@@ -135,7 +189,13 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if v.Name == "" {
 			continue
 		}
-		if _, err := volume.Load(v.Name); err == nil {
+		if v.Mount != "" {
+			util.Outf("warning: volume %s mount: %s is not auto-attached in koto: 1; attach it from a service volumes: [%s:%s]", v.Name, v.Mount, v.Name, v.Mount)
+		}
+		if existing, err := volume.Load(v.Name); err == nil {
+			// Never repack/resize an existing volume: YAML drift is
+			// reported by preflight, the user removes/recreates.
+			_ = existing
 			util.Outf("volume/%s  unchanged", v.Name)
 			continue
 		}
@@ -169,32 +229,64 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		util.Outf("volume/%s  created", v.Name)
 	}
 
-	// 3. Kernels
+	// 3. Kernels (path or url, sha256-verified, arch-checked)
 	for _, k := range y.Kernels {
-		if _, err := kernel.Load(k.Name); err == nil {
+		if err := checkKernelArch(k); err != nil {
+			return err
+		}
+		if existing, err := kernel.Load(k.Name); err == nil {
+			if k.SHA256 != "" && !sha256Matches(existing.Digest, k.SHA256) {
+				return errs.Fail(errs.ExitFailed, "kernel %s already installed with digest %s, want sha256 %s (remove it first)", k.Name, existing.Digest, k.SHA256)
+			}
 			util.Outf("kernel/%s  unchanged", k.Name)
-		} else if k.Path != "" {
-			kPath := k.Path
-			if !filepath.IsAbs(kPath) {
-				kPath = filepath.Join(baseDir, kPath)
+		} else {
+			src := k.Path
+			if src == "" && k.URL != "" {
+				downloaded, err := downloadKernel(k)
+				if err != nil {
+					return err
+				}
+				defer os.Remove(downloaded)
+				src = downloaded
 			}
-			kargs := []string{"install", k.Name, "--file", kPath}
-			if k.Version != "" {
-				kargs = append(kargs, "--version", k.Version)
+			if src != "" {
+				kPath := src
+				if !filepath.IsAbs(kPath) {
+					kPath = filepath.Join(baseDir, kPath)
+				}
+				if k.SHA256 != "" {
+					if err := verifyFileSHA256(kPath, k.SHA256); err != nil {
+						return err
+					}
+				}
+				kargs := []string{"install", k.Name, "--file", kPath}
+				if k.Version != "" {
+					kargs = append(kargs, "--version", k.Version)
+				}
+				if err := kernel.Group(kargs); err != nil {
+					return err
+				}
+				util.Outf("kernel/%s  installed", k.Name)
+			} else if k.SHA256 != "" || k.Version != "" {
+				return errs.Fail(errs.ExitUsage, "kernel %s: sha256/version set but no path: or url: to install from", k.Name)
 			}
-			if err := kernel.Group(kargs); err != nil {
-				return err
-			}
-			util.Outf("kernel/%s  installed", k.Name)
 		}
 		if k.Default {
 			_ = kernel.Group([]string{"use", k.Name})
 		}
 	}
 
-	// 4. Images (pure koto.yml recipes or OCI convert)
+	// 4. Images (pure firecracker.yml recipes or OCI convert)
 	for _, img := range y.Images {
-		hasYMLRecipe := len(img.Packages) > 0 || len(img.Copy) > 0 || len(img.Symlinks) > 0 || len(img.Run) > 0 || len(img.Steps) > 0
+		// Any recipe/config field beyond a bare from: must go
+		// through build (which reads the full recipe); the
+		// convert shortcut would silently drop env/cmd/profile/
+		// networking/etc.
+		hasYMLRecipe := len(img.Packages) > 0 || len(img.Copy) > 0 || len(img.Symlinks) > 0 || len(img.Run) > 0 || len(img.Steps) > 0 ||
+			len(img.Env) > 0 || len(img.Cmd) > 0 || len(img.Entrypoint) > 0 || img.User != "" || img.Workdir != "" ||
+			img.StopSignal != "" || len(img.Exposed) > 0 || len(img.Args) > 0 || img.Healthcheck != "" ||
+			len(img.Volumes) > 0 || len(img.Keep) > 0 || img.Profile != "" || img.NetworkingMode != "" ||
+			len(img.AllowOut) > 0 || len(img.AllowIn) > 0 || img.HasFirewall
 		if img.From != "" && img.Context == "" && !hasYMLRecipe {
 			if _, err := image.ResolveImage(img.Name); err == nil {
 				util.Outf("image/%s  unchanged", img.Name)
@@ -204,9 +296,29 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 			if img.RootfsFormat != "" {
 				cargs = append(cargs, "--rootfs-format", img.RootfsFormat)
 			}
+			if img.Size != "" {
+				cargs = append(cargs, "--size", img.Size)
+			}
+			if img.SquashfsComp != "" {
+				cargs = append(cargs, "--comp", img.SquashfsComp)
+			}
+			if img.Kernel != "" {
+				cargs = append(cargs, "--kernel", img.Kernel)
+			}
+			for _, lk := range sortedKeys(img.Labels) {
+				cargs = append(cargs, "--label", lk+"="+img.Labels[lk])
+			}
+			for _, strip := range img.Strip {
+				cargs = append(cargs, "--strip", strip)
+			}
 			if err := image.ConvertCmd(cargs); err != nil {
 				return err
 			}
+			continue
+		}
+		if _, err := image.ResolveImage(img.Name); err == nil {
+			// Declared image already exists: never auto-rebuild.
+			util.Outf("image/%s  unchanged", img.Name)
 			continue
 		}
 		ctx := img.Context
@@ -219,8 +331,8 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if img.RootfsFormat != "" {
 			bargs = append(bargs, "--fs", img.RootfsFormat)
 		}
-		for k, val := range img.Labels {
-			bargs = append(bargs, "--label", k+"="+val)
+		for _, lk := range sortedKeys(img.Labels) {
+			bargs = append(bargs, "--label", lk+"="+img.Labels[lk])
 		}
 		for _, s := range img.Strip {
 			bargs = append(bargs, "--strip", s)
@@ -237,24 +349,117 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		return err
 	}
 	proj := projectPrefix(y, file)
-	for _, s := range ordered {
-		vmName := serviceVMName(proj, s.Name)
+	// Reserve every static IP before creating anything, so an
+	// auto-IP job (migrate) cannot steal a later service's ip:.
+	reserved := map[string][]string{}
+	for _, s := range y.Services {
+		if s.IP != "" && len(s.Networks) > 0 {
+			reserved[s.Networks[0]] = append(reserved[s.Networks[0]], s.IP)
+		}
+	}
+	vm.ReserveStaticIPs(reserved)
+	defer vm.ReserveStaticIPs(nil)
+	// No per-replica volume invention: replicas sharing a writable
+	// volume is a preflight conflict; declare separate services/
+	// volumes in YAML, or mount read-only.
+	applyOne := func(s image.YMLService, vmName string) error {
 		if existing, err := vm.Load(vmName); err == nil {
 			if existing.State == "running" || existing.State == "paused" {
 				util.Outf("vm/%s  running", vmName)
-				continue
+				return nil
 			}
+			if existing.State == "starting" {
+				util.Outf("vm/%s  starting", vmName)
+				return nil
+			}
+			// restart: "no" + exited 0 is a completed one-shot job
+			// (migrate/report): re-apply must not rerun it. A
+			// nonzero exit still reruns so failures can be retried.
+			policy := s.Restart
+			if policy == "" {
+				policy = existing.Restart
+			}
+			if policy == "no" && existing.State == "exited" && existing.ExitCode != nil && *existing.ExitCode == 0 {
+				util.Outf("vm/%s  exited (0, restart: no) — not rerun", vmName)
+				return nil
+			}
+			// Heal the record from the manifest before restarting:
+			// a record created by an older apply (or from another
+			// service sharing the image) can carry stale drives/
+			// pmem/passthrough the YAML no longer declares — e.g.
+			// shop-migrate carrying api's api_data drive pointing at
+			// a host file that never existed. Devices become exactly
+			// the service's; volume/host mounts stay.
+			// Sizing is YAML truth too: a stale record sized by
+			// another service (migrate at api's 2 CPUs) heals to
+			// this service's cpus/memory (defaults folded in;
+			// unset cpus = 1, unset memory keeps the record's).
+			if s.CPUs > 0 {
+				existing.CPUs = s.CPUs
+			} else {
+				existing.CPUs = 1
+			}
+			if s.Memory != "" {
+				if mib, merr := util.ParseMemory(s.Memory); merr == nil {
+					existing.MemoryMiB = mib
+				}
+			}
+			existing.SMT = s.SMT
+			existing.CPUTemplate = s.CPUTemplate
+			existing.HugePages = s.HugePages
+			existing.TrackDirtyPages = s.TrackDirtyPages
+			existing.PCIeHotplugPorts = s.PCIeHotplugPorts
+			if err := vm.ApplyYMLService(existing, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true, ReplaceDevices: true, BaseDir: baseDir}); err != nil {
+				return err
+			}
+			// IP heal: manifest ip: wins; a stale IP that is another
+			// service's declared static IP is reallocated.
+			if s.IP != "" {
+				existing.IP = s.IP
+			} else if existing.IP != "" && len(s.Networks) > 0 {
+				for _, rip := range reserved[s.Networks[0]] {
+					if rip == existing.IP {
+						if nrec, nerr := network.Load(s.Networks[0]); nerr == nil {
+							used := append([]string{}, reserved[s.Networks[0]]...)
+							for _, other := range vm.List() {
+								if other.Name != vmName && other.Network == s.Networks[0] {
+									used = append(used, other.IP)
+								}
+							}
+							if free, ferr := network.NextFreeIP(nrec, used); ferr == nil {
+								existing.IP = free
+							}
+						}
+					}
+				}
+			}
+			if err := vm.Save(existing); err != nil {
+				return errs.Fail(errs.ExitFailed, "%v", err)
+			}
+			vm.SyncJailerSpec(existing.Name, existing.Jailer)
 			if err := c.StartVM(existing, false); err != nil {
 				return err
 			}
 			util.Outf("vm/%s  started", vmName)
-			continue
+			return nil
 		}
 		if s.Image == "" {
 			return errs.Fail(errs.ExitUsage, "service %s needs an image", s.Name)
 		}
 		rargs := []string{"-f", file, "--name", vmName, "--label", "com.koto.project=" + proj, "--label", "com.koto.service=" + s.Name}
-		if s.Hostname != "" {
+		if s.Replicas > 1 {
+			if idx, ok := vm.ReplicaIndex(serviceVMName(proj, s.Name), vmName); ok {
+				rargs = append(rargs, "--label", "koto.replica.group="+serviceVMName(proj, s.Name),
+					"--label", "koto.replica.index="+strconv.Itoa(idx))
+			}
+		}
+		if s.Profile != "" {
+			rargs = append(rargs, "--profile", s.Profile)
+		}
+		if s.TTL != "" {
+			rargs = append(rargs, "--ttl", s.TTL)
+		}
+		if s.Hostname != "" && s.Replicas <= 1 {
 			rargs = append(rargs, "--hostname", s.Hostname)
 		}
 		if s.CPUs > 0 {
@@ -296,21 +501,11 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if s.StopTimeout > 0 {
 			rargs = append(rargs, "--stop-timeout", strconv.Itoa(s.StopTimeout))
 		}
-		if s.BootArgs != "" {
-			rargs = append(rargs, "--kernel-arg", s.BootArgs)
-		}
-		if s.BalloonTarget != "" {
-			rargs = append(rargs, "--balloon", s.BalloonTarget)
-		}
-		if s.MemHotplugTotal != "" {
-			rargs = append(rargs, "--mem-hotplug", s.MemHotplugTotal)
-		}
-		if s.EntropyEnabled {
-			rargs = append(rargs, "--entropy")
-		}
-		if s.MMDSVersion != "" {
-			rargs = append(rargs, "--mmds")
-		}
+		// Boot args, balloon, memory hotplug, entropy, MMDS,
+		// enclave, drives, pmem, passthrough and the whole
+		// firecracker: block are hydrated onto the record by
+		// vm.ApplyYMLService below — the same helper run -f
+		// uses, so apply and run cannot drift.
 		if s.Jailer != nil && !s.Jailer.Enabled {
 			// Explicit opt-out: without this, the new-VM jailer default
 			// would override jailer: false.
@@ -331,17 +526,26 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		if s.Seccomp != "" {
 			rargs = append(rargs, "--seccomp", s.Seccomp)
 		}
-		if s.Egress != "" {
+		if s.NetworkingMode != "" {
+			rargs = append(rargs, "--networking", s.NetworkingMode)
+			for _, ea := range s.EgressAllow {
+				rargs = append(rargs, "--allow-out", ea)
+			}
+			for _, ia := range s.InboundAllow {
+				rargs = append(rargs, "--allow-in", ia)
+			}
+		} else if s.Egress != "" {
+			// Legacy egress: spelling; was parsed but dropped.
 			rargs = append(rargs, "--egress", s.Egress)
-		}
-		for _, ea := range s.EgressAllow {
-			rargs = append(rargs, "--egress-allow", ea)
+			for _, ea := range s.EgressAllow {
+				rargs = append(rargs, "--allow-out", ea)
+			}
+			for _, ia := range s.InboundAllow {
+				rargs = append(rargs, "--allow-in", ia)
+			}
 		}
 		for _, ed := range s.EgressDeny {
 			rargs = append(rargs, "--egress-deny", ed)
-		}
-		for _, ia := range s.InboundAllow {
-			rargs = append(rargs, "--inbound-allow", ia)
 		}
 		if s.IsolateLocalhost != nil && !*s.IsolateLocalhost {
 			rargs = append(rargs, "--allow-localhost")
@@ -357,6 +561,9 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		}
 		if len(s.Networks) > 0 {
 			rargs = append(rargs, "--network", s.Networks[0])
+			for _, extra := range s.Networks[1:] {
+				rargs = append(rargs, "--extra-network", extra)
+			}
 		}
 		if s.IP != "" {
 			rargs = append(rargs, "--ip", s.IP)
@@ -370,11 +577,20 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		for _, tmp := range s.Tmpfs {
 			rargs = append(rargs, "--tmpfs", tmp)
 		}
-		envKeys := make([]string, 0, len(y.Env)+len(s.Env))
 		mergedEnv := map[string]string{}
+		// env_file: was parsed but never read in apply.
+		// Precedence: env_file < top env: < service env:.
+		fileEnv, err := readEnvFiles(baseDir, s.EnvFile)
+		if err != nil {
+			return err
+		}
+		for k, val := range fileEnv {
+			mergedEnv[k] = val
+		}
 		for k, val := range y.Env {
 			mergedEnv[k] = val
 		}
+		envKeys := make([]string, 0, len(mergedEnv)+len(s.Env))
 		for k, val := range s.Env {
 			mergedEnv[k] = val
 		}
@@ -385,8 +601,8 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 		for _, k := range envKeys {
 			rargs = append(rargs, "-e", k+"="+mergedEnv[k])
 		}
-		for k, val := range s.Labels {
-			rargs = append(rargs, "--label", k+"="+val)
+		for _, lk := range sortedKeys(s.Labels) {
+			rargs = append(rargs, "--label", lk+"="+s.Labels[lk])
 		}
 		rargs = append(rargs, s.Image)
 		rargs = append(rargs, s.Command...)
@@ -404,50 +620,87 @@ func ApplyCmd(rest []string, c vm.Cmds) error {
 				vrec.Kernel = s.Kernel
 			}
 		}
-		vrec.InitPath = s.InitPath
-		vrec.Initrd = s.Initrd
-		vrec.Protected = s.Protected
-		vrec.Locked = s.Locked
-		if len(s.Annotations) > 0 {
-			vrec.Annotations = s.Annotations
-		}
-		if s.EnclaveEnabled {
-			vrec.Enclave = &vm.EnclaveConfig{Enabled: true}
-		}
-		if s.MMDSVersion != "" {
-			if vrec.MMDS == nil {
-				vrec.MMDS = &vm.MMDSConfig{Enabled: true}
-			}
-			vrec.MMDS.Version = s.MMDSVersion
-			vrec.MMDS.DisableHostGet = s.MMDSDisableHost
-		}
-		for _, d := range s.Drives {
-			vrec.Mounts = append(vrec.Mounts, vm.VMMount{
-				DriveID: d.ID, Volume: d.Volume, PathOnHost: d.Path, Dest: d.Mount,
-				RO: d.ReadOnly, IOEngine: d.IOEngine, CacheType: d.CacheType,
-				NumQueues: d.NumQueues, BlkSize: d.BlkSize, Discard: d.Discard,
-				ImageFormat: d.ImageFormat, DmbSizeMiB: d.DmbSizeMiB, PartUUID: d.PartUUID,
-			})
-		}
-		for _, p := range s.Pmem {
-			vrec.Pmem = append(vrec.Pmem, vm.VMPmemConfig{
-				ID: p.ID, PathOnHost: p.Path, ReadOnly: p.ReadOnly, RootDevice: p.RootDev,
-			})
-		}
-		for _, pt := range s.Passthrough {
-			vrec.Passthrough = append(vrec.Passthrough, vm.VMPassthroughConfig{
-				ID: pt.ID, Type: pt.Type, HostDevice: pt.HostDevice,
-				PCIAddress: pt.PCIAddress, IOMMUGroup: pt.IOMMUGroup,
-				MSIVectors: pt.MSIVectors, BarSizeMiB: pt.BarSizeMiB,
-			})
+		if err := vm.ApplyYMLService(vrec, s, vm.YMLHydrateOpts{CreateJailerIfEnabled: true, ReplaceDevices: true, BaseDir: baseDir}); err != nil {
+			return err
 		}
 		if err := vm.Save(vrec); err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
+		vm.SyncJailerSpec(vrec.Name, vrec.Jailer)
 		if err := c.StartVM(vrec, false); err != nil {
 			return err
 		}
 		util.Outf("vm/%s  started", vmName)
+		return nil
+	}
+	var failures []string
+	failed := map[string]bool{}
+	for _, s := range ordered {
+		var badDeps []string
+		for _, dep := range s.DependsOn {
+			if failed[dep] {
+				badDeps = append(badDeps, dep)
+			}
+		}
+		if len(badDeps) > 0 {
+			// Never start a dependent on a failed dependency;
+			// independent services still continue.
+			util.Outf("service/%s  SKIPPED (depends_on failed: %s)", s.Name, strings.Join(badDeps, ", "))
+			failures = append(failures, s.Name+" skipped (depends_on failed: "+strings.Join(badDeps, ", ")+")")
+			failed[s.Name] = true
+			continue
+		}
+		// Scale down first: extra numbered replicas (queue
+		// 3 -> 1) must release their volume/IP before the
+		// desired set starts, not after it.
+		if err := scaleDownReplicas(proj, s, c); err != nil {
+			failures = append(failures, s.Name+" scale-down: "+err.Error())
+			failed[s.Name] = true
+			continue
+		}
+		svcFailed := false
+		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
+			if err := applyOne(s, vmName); err != nil {
+				util.Outf("vm/%s  FAILED: %v (continuing other services; koto logs %s)", vmName, err, vmName)
+				failures = append(failures, vmName+": "+err.Error())
+				svcFailed = true
+			}
+		}
+		if svcFailed {
+			failed[s.Name] = true
+		}
+	}
+	if len(failures) > 0 {
+		return errs.Fail(errs.ExitFailed, "apply: %d service(s) failed: %s", len(failures), strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+// scaleDownReplicas removes numbered replicas beyond the desired
+// count for one service. Only VMs carrying this project/service
+// labels are candidates; the bare service VM is never removed here.
+func scaleDownReplicas(proj string, s image.YMLService, c vm.Cmds) error {
+	base := serviceVMName(proj, s.Name)
+	desired := s.Replicas
+	if desired < 1 {
+		desired = 1
+	}
+	var existing []string
+	byName := map[string]*vm.KotoVM{}
+	for _, v := range vm.List() {
+		if v.Labels["com.koto.project"] == proj && v.Labels["com.koto.service"] == s.Name {
+			existing = append(existing, v.Name)
+			byName[v.Name] = v
+		}
+	}
+	_, remove := vm.ReplicaDelta(base, desired, existing)
+	for _, name := range remove {
+		v := byName[name]
+		if (v.State == "starting" || v.State == "running" || v.State == "paused") && c.ForceKill != nil {
+			c.ForceKill(v)
+		}
+		vm.CleanupVM(v)
+		util.Outf("vm/%s  scaled down (replicas: %d)", name, desired)
 	}
 	return nil
 }
@@ -465,12 +718,7 @@ func DiffCmd(rest []string, c vm.Cmds) error {
 		return errs.Fail(errs.ExitUsage, cli.UsageDiff51Bf)
 	}
 	if file == "" {
-		for _, cand := range []string{"koto.yml", "koto.yaml"} {
-			if util.FileExists(cand) {
-				file = cand
-				break
-			}
-		}
+		file = image.FindConfigFile("")
 	}
 	if file == "" {
 		return compose.DiffCmd(rest, c)
@@ -518,13 +766,21 @@ func printPlan(y *image.KotoYML, file string) error {
 		}
 		util.Outf("image/%s\t%s\t%s", img.Name, action, img.RootfsFormat)
 	}
-	for _, s := range y.Services {
-		vmName := serviceVMName(proj, s.Name)
-		action := "create+start"
-		if cur, err := vm.Load(vmName); err == nil {
-			action = "existing (" + cur.State + ")"
+	if bf := siblingBuildFile(file); bf != "" {
+		for _, ref := range wantedImages(y) {
+			if _, err := image.ResolveImage(ref); err != nil && buildFileDefinesImage(bf, ref) {
+				util.Outf("image/%s\tbuild\tfrom %s (missing locally)", ref, filepath.Base(bf))
+			}
 		}
-		util.Outf("vm/%s\t%s\t%s", vmName, action, s.Image)
+	}
+	for _, s := range y.Services {
+		for _, vmName := range vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas) {
+			action := "create+start"
+			if cur, err := vm.Load(vmName); err == nil {
+				action = "existing (" + cur.State + ")"
+			}
+			util.Outf("vm/%s\t%s\t%s", vmName, action, s.Image)
+		}
 	}
 	return nil
 }
@@ -553,16 +809,26 @@ func DeleteCmd(rest []string, c vm.Cmds) error {
 	}
 	proj := projectPrefix(y, file)
 	for _, s := range y.Services {
-		vmName := serviceVMName(proj, s.Name)
-		if _, err := vm.Load(vmName); err == nil {
-			rmArgs := []string{vmName}
-			if force {
-				rmArgs = append([]string{"-f"}, rmArgs...)
+		var names []string
+		for _, v := range vm.List() {
+			if v.Labels["com.koto.project"] == proj && v.Labels["com.koto.service"] == s.Name {
+				names = append(names, v.Name)
 			}
-			if err := vm.RmCmd(rmArgs, c); err != nil {
-				return err
+		}
+		if len(names) == 0 {
+			names = vm.ReplicaNames(serviceVMName(proj, s.Name), s.Replicas)
+		}
+		for _, vmName := range names {
+			if _, err := vm.Load(vmName); err == nil {
+				rmArgs := []string{vmName}
+				if force {
+					rmArgs = append([]string{"-f"}, rmArgs...)
+				}
+				if err := vm.RmCmd(rmArgs, c); err != nil {
+					return err
+				}
+				util.Outf("vm/%s  deleted", vmName)
 			}
-			util.Outf("vm/%s  deleted", vmName)
 		}
 	}
 	return nil
@@ -615,35 +881,59 @@ func GetCmd(rest []string, c vm.Cmds) error {
 
 func orderServices(services []image.YMLService) ([]image.YMLService, error) {
 	byName := map[string]image.YMLService{}
+	var known []string
 	for _, s := range services {
+		if _, dup := byName[s.Name]; !dup {
+			known = append(known, s.Name)
+		}
 		byName[s.Name] = s
 	}
+	sort.Strings(known)
 	var out []image.YMLService
 	visited := map[string]int{}
-	var visit func(string) error
-	visit = func(name string) error {
+	var stack []string
+	var visit func(name, referrer string) error
+	visit = func(name, referrer string) error {
 		s, ok := byName[name]
 		if !ok {
-			return errs.Fail(errs.ExitUsage, "depends_on references unknown service %q", name)
+			return errs.Fail(errs.ExitUsage, "service %s depends_on unknown service %q (known services: %s)",
+				referrer, name, strings.Join(known, ", "))
 		}
 		switch visited[name] {
 		case 1:
-			return errs.Fail(errs.ExitUsage, "depends_on cycle at service %q", name)
+			// Print the actual cycle: a -> b -> a.
+			start := 0
+			for i, n := range stack {
+				if n == name {
+					start = i
+					break
+				}
+			}
+			cycle := append(append([]string{}, stack[start:]...), name)
+			return errs.Fail(errs.ExitUsage, "depends_on cycle: %s", strings.Join(cycle, " -> "))
 		case 2:
 			return nil
 		}
 		visited[name] = 1
+		stack = append(stack, name)
 		for _, dep := range s.DependsOn {
-			if err := visit(dep); err != nil {
+			if dep == "" {
+				// Map form (depends_on: {db: {condition: ...}})
+				// parses to an empty entry in the koto: 1 schema;
+				// conditions are compose-only.
+				return errs.Fail(errs.ExitUsage, "service %s: depends_on map form is not supported in firecracker.yml apply; use the list form depends_on: [db] (condition: is compose-only)", name)
+			}
+			if err := visit(dep, name); err != nil {
 				return err
 			}
 		}
+		stack = stack[:len(stack)-1]
 		visited[name] = 2
 		out = append(out, s)
 		return nil
 	}
 	for _, s := range services {
-		if err := visit(s.Name); err != nil {
+		if err := visit(s.Name, s.Name); err != nil {
 			return nil, err
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
 )
@@ -112,6 +113,7 @@ func ImportCmd(rest []string) error {
 	if util.FileExists(JSONPath(v.Name)) {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists (use --name)", v.Name)
 	}
+	v.ID = "" // imported VM is a new object; Save assigns a fresh ID
 	v.State = "exited"
 	v.PID, v.FCPID = 0, 0
 	v.StopRequested = false
@@ -171,6 +173,7 @@ func CloneCmd(rest []string) error {
 		return errs.Fail(errs.ExitFailed, "vm %q already exists", rest[1])
 	}
 	dst := *src
+	dst.ID = "" // clone is a new object; never duplicate the source ID
 	dst.Name = rest[1]
 	dst.Hostname = rest[1]
 	dst.State = "created"
@@ -183,6 +186,24 @@ func CloneCmd(rest []string) error {
 	dst.CreatedAt = util.NowStamp()
 	dst.MAC = MacFor(dst.Name)
 	dst.IP = ""
+	// A clone is a new VM: it starts from the baked baseline, not
+	// the source's host-operator firewall override.
+	dst.FirewallOverride = nil
+	// Fresh identity: never inherit vsock CID/path or extra-NIC MAC/IP.
+	usedCIDs := map[int]bool{}
+	for _, other := range List() {
+		usedCIDs[VsockCIDOf(other)] = true
+	}
+	ident, err := state.NewCloneIdentity(dst.Name, usedCIDs)
+	if err != nil {
+		return errs.Fail(errs.ExitFailed, "clone identity: %v", err)
+	}
+	dst.VsockCID = ident.VsockCID
+	dst.VsockPath = ""
+	for i := range dst.ExtraInterfaces {
+		dst.ExtraInterfaces[i].MAC = state.MACForInterface(dst.Name, i+1)
+		dst.ExtraInterfaces[i].IP = ""
+	}
 	var created []string
 	fail := func(e error) error {
 		for _, name := range created {
@@ -216,6 +237,7 @@ func CloneCmd(rest []string) error {
 		}
 		created = append(created, newVolume)
 		cloneVol := *original
+		cloneVol.ID = "" // cloned volume is a new object, fresh ID from Save
 		cloneVol.Name = newVolume
 		cloneVol.Created = util.NowStamp()
 		if err := volume.Save(&cloneVol); err != nil {

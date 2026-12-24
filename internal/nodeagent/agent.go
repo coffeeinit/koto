@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -61,13 +63,26 @@ func (p SyncPolicy) withDefaults() SyncPolicy {
 	return p
 }
 
-// Capacity mirrors the Central node status shape.
+// Capacity mirrors the Central node status shape. The allocatable/
+// allocated fields are additive: Central's scheduler places VMs from
+// VM-record allocation, not host-used noise (docs/SCALE.md).
 type Capacity struct {
 	CPUCores       int `json:"cpu_cores"`
 	MemoryTotalMiB int `json:"memory_total_mib"`
 	MemoryUsedMiB  int `json:"memory_used_mib"`
 	DiskTotalGiB   int `json:"disk_total_gib"`
 	DiskUsedGiB    int `json:"disk_used_gib"`
+	// Allocatable = budget under overcommit limits; Allocated =
+	// sum of non-exited VM records; Free = headroom.
+	AllocatableVCPUs     int   `json:"allocatable_vcpus,omitempty"`
+	AllocatedVCPUs       int   `json:"allocated_vcpus,omitempty"`
+	AllocatableMemoryMiB int64 `json:"allocatable_memory_mib,omitempty"`
+	AllocatedMemoryMiB   int64 `json:"allocated_memory_mib,omitempty"`
+	FreeMemoryMiB        int64 `json:"free_memory_mib,omitempty"`
+	VMsAllocated         int   `json:"vms_allocated,omitempty"`
+	VMsRunning           int   `json:"vms_running,omitempty"`
+	MaxVMs               int   `json:"max_vms,omitempty"`
+	Images               int   `json:"images,omitempty"`
 }
 
 // Status is the heartbeat body. Metrics, VMMetrics and LogLines are
@@ -117,11 +132,42 @@ type Client struct {
 	HTTP  *http.Client
 }
 
+// ValidateCentralURL requires https for Central (join token and
+// bearer travel on this link; commands execute as root). Plain http
+// is allowed only to loopback, for local development.
+func ValidateCentralURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid central URL %q", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("central URL %q must be https (http allowed only to loopback): join token and root commands travel on this link", raw)
+}
+
 func (c *Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 40 * time.Second}
+	return &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("central redirect downgrades https to %s; refusing", req.URL.Scheme)
+		}
+		if len(via) >= 5 {
+			return fmt.Errorf("central: too many redirects")
+		}
+		return nil
+	}}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
@@ -240,6 +286,17 @@ func CollectStatus(region string, labels map[string]string) Status {
 		st.Capacity.DiskTotalGiB = int(total >> 30)
 		st.Capacity.DiskUsedGiB = int((total - free) >> 30)
 	}
+	{
+		r := vm.CapacityReport()
+		st.Capacity.AllocatableVCPUs = r.Allocated.VCPUs + r.FreeVCPUs
+		st.Capacity.AllocatedVCPUs = r.Allocated.VCPUs
+		st.Capacity.AllocatedMemoryMiB = r.Allocated.MemoryMiB
+		st.Capacity.FreeMemoryMiB = r.FreeMemoryMiB
+		st.Capacity.AllocatableMemoryMiB = r.Allocated.MemoryMiB + r.FreeMemoryMiB
+		st.Capacity.VMsAllocated = r.Allocated.VMs
+		st.Capacity.VMsRunning = r.Allocated.Running
+		st.Capacity.MaxVMs = r.Limits.MaxVMs
+	}
 	metrics := CollectNodeMetrics()
 	st.Metrics = &metrics
 	st.VMMetrics = CollectVMMetrics()
@@ -253,7 +310,7 @@ func VMSyncBody(full bool) map[string]any {
 	for _, v := range vm.List() {
 		status := map[string]string{
 			"running": "Running", "paused": "Paused",
-			"created": "Stopped", "exited": "Stopped",
+			"created": "Stopped", "exited": "Stopped", "starting": "Starting",
 		}[v.State]
 		if status == "" {
 			status = v.State
@@ -542,6 +599,9 @@ func joinCmd(args []string) error {
 	if central == "" || token == "" {
 		return errs.Fail(errs.ExitUsage, "join needs --central and --token\n%s", usage)
 	}
+	if err := ValidateCentralURL(central); err != nil {
+		return errs.Fail(errs.ExitUsage, "%v", err)
+	}
 	if name == "" {
 		name, _ = os.Hostname()
 	}
@@ -560,6 +620,9 @@ func runCmd(exec Executor) error {
 	cfg, err := LoadConfig()
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "no agent config at %s; run koto agent join first", ConfigPath())
+	}
+	if err := ValidateCentralURL(cfg.CentralURL); err != nil {
+		return errs.Fail(errs.ExitFailed, "%v; re-join with an https central URL", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

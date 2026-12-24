@@ -1,0 +1,13 @@
+# Image build only: koto build -f firecracker-build.yml -t net-allowlist:latest .
+# networking.firewall here = baseline baked into the image.
+# networking.firewall allowlist (firewall allowlist): user just lists sites/IPs allowed.
+# Everything else deny. Baked into image; runtime cannot change it.
+# Change the list = edit here, rebuild: koto build -t net-allowlist:latest .
+name: net-allowlist
+from: oci://alpine:3.20
+cmd: ["sleep", "infinity"]
+networking:
+  firewall:
+    mode: allowlist
+    allow_out: ["pypi.org:443", "files.pythonhosted.org:443"]
+    allow_in: ["10.0.0.0/8:8080"]

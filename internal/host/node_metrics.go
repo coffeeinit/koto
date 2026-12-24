@@ -781,6 +781,8 @@ func collectVMs() VMNodeAggregate {
 
 		agg.Total++
 		switch v.State {
+		case "starting":
+			agg.Created++ // in-flight start counts with created until running
 		case "created":
 			agg.Created++
 		case "running":

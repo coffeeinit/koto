@@ -13,25 +13,27 @@ import (
 )
 
 // export writes one snapshot to a tar file in the current folder.
+// The reference is a label, vm/label (vm may be an ID prefix), or a
+// unique snapshot ID prefix; ambiguity is an error, never first-hit.
 func export(args []string, h Hooks) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageSnapshotExport)
 	}
-	for _, vmName := range h.names() {
-		label := args[0]
-		if owner, requested, ok := cutSlash(args[0]); ok {
-			if owner != vmName {
-				continue
-			}
-			label = requested
+	ref := args[0]
+	if owner, requested, ok := cutSlash(ref); ok {
+		if v, err := loadVM(h, owner); err == nil {
+			ref = v.Name + "/" + requested
+		} else if errs.IsAmbiguous(err) {
+			return err
 		}
-		if err := util.ValidName("snapshot", label); err != nil {
-			continue
-		}
+	}
+	m, err := resolveSnapshot(ref, h.names())
+	if err != nil {
+		return err
+	}
+	{
+		vmName, label := m.VM, m.Label
 		snap := snapDir(vmName, label)
-		if !util.FileExists(snap) {
-			continue
-		}
 		output := label + ".tar"
 		f, err := os.Create(output)
 		if err != nil {
@@ -77,7 +79,6 @@ func export(args []string, h Hooks) error {
 		util.Outf("%s", output)
 		return nil
 	}
-	return errs.NotFound("snapshot", args[0])
 }
 
 // importArchive installs a snapshot tar into the VM it names.
@@ -132,6 +133,13 @@ func importArchive(file string, h Hooks) error {
 	})
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "validate snapshot archive: %v", err)
+	}
+	// An imported snapshot is a new object on this host: fresh ID
+	// (never duplicate the exporter's), canonical owner name.
+	meta.ID = util.NewID()
+	meta.VM = v.Name
+	if err := util.WriteJSON(filepath.Join(tmp, "snapshot.json"), &meta); err != nil {
+		return errs.Fail(errs.ExitFailed, "rewrite snapshot metadata: %v", err)
 	}
 	dest := snapDir(v.Name, meta.Label)
 	if util.FileExists(dest) {

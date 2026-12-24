@@ -1,16 +1,9 @@
 package image
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -65,7 +58,7 @@ func TestDetectBuildSourceOrder(t *testing.T) {
 func TestBuildNoSourceSuggestsKotoYML(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	err := Build([]string{t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), "koto.yml") {
+	if err == nil || !strings.Contains(err.Error(), "firecracker-build.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -75,176 +68,64 @@ func TestBuildDockerfileUnsupportedSuggestsKotoYML(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "Dockerfile"), "FROM alpine\n")
 	err := Build([]string{dir})
-	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "koto.yml") {
+	if err == nil || !strings.Contains(err.Error(), "not supported") || !strings.Contains(err.Error(), "firecracker-build.yml") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// stubPullBuilderBase replaces the auto-pull with a fake registry pull.
-func stubPullBuilderBase(t *testing.T, fn func(base string, rep *progressReporter) error) {
-	t.Helper()
-	old := pullBuilderBaseImage
-	pullBuilderBaseImage = fn
-	t.Cleanup(func() { pullBuilderBaseImage = old })
-}
-
-func TestBuildPackerAutoPullsBuilderBase(t *testing.T) {
+func TestBuildPackerMissingBuilderBaseLocalOnly(t *testing.T) {
 	installMockPackTools(t, "")
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
-	// Missing base -> auto-pull attempted; only a pull failure errors.
-	var pulled []string
-	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
-		pulled = append(pulled, base)
-		return errors.New("registry unreachable")
-	})
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
 	writeFile(t, filepath.Join(dir, "index.js"), "console.log(1)")
 	err := Build([]string{"--builder", "packer", "-t", "jsapp:latest", dir})
-	if err == nil || !strings.Contains(err.Error(), "auto-pull failed") || !strings.Contains(err.Error(), "never on the host") {
+	if err == nil || !strings.Contains(err.Error(), "not in local store") || !strings.Contains(err.Error(), "never auto-pulls") {
 		t.Fatalf("err = %v", err)
-	}
-	if len(pulled) != 1 || pulled[0] != "node:22-alpine" {
-		t.Fatalf("auto-pulled = %v, want [node:22-alpine]", pulled)
 	}
 }
 
-func TestResolveBuilderRootfsAutoPullSuccess(t *testing.T) {
+func TestResolveBuilderRootfsFromLocalStore(t *testing.T) {
 	installMockPackTools(t, "")
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_HOME", t.TempDir())
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
-	// Fake pull: store the base image like `koto pull` would (rootfs is a
-	// tar here; mock unsquashfs extracts it).
-	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
-		ref, err := ResolvePullRef(base)
-		if err != nil {
-			return err
-		}
-		img := &Image{Name: ref.Repo, Registry: ref.Registry, Tag: ref.Tag, RootfsFormat: "squashfs"}
-		if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
-			return err
-		}
-		tarBytes := makeRawTarBytes(t, map[string]string{"bin/node": "#!/bin/sh\n", "usr/bin/npm": "#!/bin/sh\n"})
-		if err := os.WriteFile(img.Rootfs(), tarBytes, 0o600); err != nil {
-			return err
-		}
-		return SaveImage(img)
-	})
-	var progress bytes.Buffer
-	rep := &progressReporter{w: &progress, event: "build"}
-	dst, err := resolveBuilderRootfs("js", t.TempDir(), rep)
+	// Missing base + pull disabled: plain error naming the base.
+	if _, err := resolveBuilderRootfs("js", t.TempDir(), nil); err == nil ||
+		!strings.Contains(err.Error(), "node:22-alpine") || !strings.Contains(err.Error(), "never auto-pulls") {
+		t.Fatalf("missing base err = %v", err)
+	}
+	// Imported base in local store resolves (rootfs is a tar here;
+	// mock unsquashfs extracts it).
+	ref, err := ResolveLocalRef("node:22-alpine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := &Image{Name: ref.Repo, Registry: ref.Registry, Tag: ref.Tag, RootfsFormat: "squashfs"}
+	if err := os.MkdirAll(img.Dir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tarBytes := makeRawTarBytes(t, map[string]string{"bin/node": "#!/bin/sh\n", "usr/bin/npm": "#!/bin/sh\n"})
+	if err := os.WriteFile(img.Rootfs(), tarBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveImage(img); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := resolveBuilderRootfs("js", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("resolveBuilderRootfs: %v", err)
 	}
 	if !fileExists(filepath.Join(dst, "bin", "node")) {
 		t.Fatalf("builder rootfs missing bin/node: %s", dst)
 	}
-	if !strings.Contains(progress.String(), "pulling it now") || !strings.Contains(progress.String(), "ready") {
-		t.Fatalf("progress = %q", progress.String())
-	}
-	// Cached now: second resolve must not pull again.
-	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
-		t.Fatalf("unexpected second pull of %s", base)
-		return nil
-	})
-	if _, err := resolveBuilderRootfs("js", t.TempDir(), rep); err != nil {
-		t.Fatalf("cached resolve: %v", err)
-	}
 	// PHP/Python bases map to their toolchain images.
 	for provider, want := range map[string]string{"php": "php:8.3-cli-alpine", "python": "python:3.12-alpine"} {
-		var got string
-		stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
-			got = base
-			return errors.New("nope")
-		})
-		if _, err := resolveBuilderRootfs(provider, t.TempDir(), rep); err == nil || !strings.Contains(err.Error(), "auto-pull failed") {
-			t.Fatalf("%s err = %v", provider, err)
+		if _, err := resolveBuilderRootfs(provider, t.TempDir(), nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s err = %v, want mention of %s", provider, err, want)
 		}
-		if got != want {
-			t.Fatalf("%s pulled %q, want %q", provider, got, want)
-		}
-	}
-}
-
-// Mock koto-registry: OCI v2 shapes from koto-registry README.
-func TestRegistryPushPullSearchMockKotoRegistry(t *testing.T) {
-	t.Setenv("KOTO_HOME", t.TempDir())
-	var mu sync.Mutex
-	blobs := map[string][]byte{}
-	manifests := map[string][]byte{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.URL.Path == "/v2/":
-			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
-			_, _ = w.Write([]byte("{}"))
-		case r.URL.Path == "/v2/_catalog":
-			_ = json.NewEncoder(w).Encode(map[string]any{"repositories": []string{"myapp", "other"}})
-		case strings.HasSuffix(r.URL.Path, "/tags/list"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "myapp", "tags": []string{"latest"}})
-		case strings.Contains(r.URL.Path, "/blobs/uploads/") && r.Method == http.MethodPost:
-			w.Header().Set("Location", "/v2/myapp/blobs/uploads/uuid-1")
-			w.WriteHeader(http.StatusAccepted)
-		case strings.Contains(r.URL.Path, "/blobs/uploads/") && r.Method == http.MethodPut:
-			b, _ := io.ReadAll(r.Body)
-			blobs[r.URL.Query().Get("digest")] = b
-			w.WriteHeader(http.StatusCreated)
-		case strings.Contains(r.URL.Path, "/manifests/") && r.Method == http.MethodPut:
-			b, _ := io.ReadAll(r.Body)
-			manifests[r.URL.Path] = b
-			manifests["digest:"+shaHex(b)] = b
-			w.Header().Set("Docker-Content-Digest", shaHex(b))
-			w.WriteHeader(http.StatusCreated)
-		case strings.Contains(r.URL.Path, "/manifests/") && r.Method == http.MethodGet:
-			b, ok := manifests[r.URL.Path]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
-			_, _ = w.Write(b)
-		case strings.Contains(r.URL.Path, "/blobs/sha256:") && r.Method == http.MethodGet:
-			d := "sha256:" + strings.TrimPrefix(r.URL.Path[strings.LastIndex(r.URL.Path, "/blobs/")+7:], "sha256:")
-			b, ok := blobs[d]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_, _ = w.Write(b)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	host := strings.TrimPrefix(srv.URL, "http://")
-	t.Setenv("KOTO_REGISTRY", host)
-
-	if ref, err := ResolveRegistryRef("myapp:latest"); err != nil || ref.Registry != host {
-		t.Fatalf("resolve = %+v %v", ref, err)
-	}
-	t.Setenv("KOTO_REGISTRY", "")
-	if ref, _ := ResolveRegistryRef("myapp"); ref.Registry != DefaultLocalRegistry {
-		t.Fatalf("default registry = %q, want %q", ref.Registry, DefaultLocalRegistry)
-	}
-	t.Setenv("KOTO_REGISTRY", host)
-
-	layer := makeGzipTar(t, map[string]string{"image.json": "{}", "rootfs.squashfs": "fake-rootfs", "bin/sh": "#!/bin/sh\n"})
-	cfg, _ := json.Marshal(map[string]any{"architecture": "amd64", "os": "linux", "config": map[string]any{"Cmd": []string{"/bin/sh"}}})
-	ref := ImageRef{Registry: host, Repo: "myapp", Tag: "latest"}
-	if _, err := PushOCINative(ref, layer, cfg, "myapp:latest"); err != nil {
-		t.Fatalf("push: %v", err)
-	}
-	bundle := filepath.Join(t.TempDir(), "bundle")
-	if _, err := pullOCINative(ref, bundle, humanReporter("pull")); err != nil {
-		t.Fatalf("pull: %v", err)
-	}
-	if !fileExists(filepath.Join(bundle, "rootfs", "rootfs.squashfs")) {
-		t.Fatal("pulled bundle missing rootfs.squashfs")
-	}
-	if err := searchCatalog("myapp", false); err != nil {
-		t.Fatalf("search: %v", err)
 	}
 }
 
@@ -256,13 +137,11 @@ func TestBuildPlanJSONAndPackerStatic(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "index.html"), "<h1>hi</h1>")
 	writeFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"start":"node index.js"}}`)
-	// packer JS provider: exec install step -> builder base auto-pulled;
-	// stub the pull to fail (never host-exec, no network in tests).
+	// packer JS provider: exec install step -> builder base pulled
+	// (disabled here, never host-exec).
+	t.Setenv("KOTO_NO_PULL", "1")
 	t.Setenv("KOTO_BUILDER_ROOTFS", "")
-	stubPullBuilderBase(t, func(base string, rep *progressReporter) error {
-		return errors.New("registry unreachable")
-	})
-	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "auto-pull failed") {
+	if err := Build([]string{"--builder", "packer", "-t", "site:latest", dir}); err == nil || !strings.Contains(err.Error(), "not in local store") {
 		t.Fatalf("packer js err = %v", err)
 	}
 	// plan JSON (copy/file only -> native)

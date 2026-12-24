@@ -9,13 +9,13 @@ import (
 
 // Every top-level command/group dispatched in dispatch.go must have help.
 var topLevelCommands = []string{
-	"version", "info", "doctor", "host",
+	"version", "info", "status", "doctor", "host",
 	"run", "create", "ps", "start", "stop", "restart", "kill", "pause",
 	"unpause", "wait", "rm", "rename", "logs", "attach", "console", "exec",
 	"cp", "stats", "top", "inspect", "update", "vm", "port", "port-forward",
 	"agent", "events", "supervisor",
-	"build", "images", "image", "tag", "rmi", "save", "load", "push",
-	"pull", "convert", "registry", "login", "logout", "os", "kernel",
+	"build", "images", "image", "tag", "rmi", "save", "load",
+	"convert", "os", "kernel",
 	"volume", "network", "snapshot", "checkpoint", "jailer", "firecracker",
 	"cpu-template", "metrics", "snapshot-editor",
 	"apply", "delete", "get", "preset", "profile", "compose", "up", "down",

@@ -16,7 +16,7 @@ how it is actually built, installed and run, from the code in this repo
   `mkfs.ext4` (e2fsprogs), `mksquashfs`/`unsquashfs` (squashfs-tools).
 - Root/sudo for TAP/bridge/NAT/firewall and jailer operations
   (koto re-runs itself under sudo where needed, preserving
-  `KOTO_HOME,KOTO_KERNEL,KOTO_TOKEN,KOTO_REGISTRY`).
+  `KOTO_HOME,KOTO_KERNEL`).
 - To build from source: Go as declared in `go.mod` (currently 1.25).
 
 Run `koto doctor` after installing; it exits 4 and lists what is missing.
@@ -54,7 +54,10 @@ static `koto` + `koto-init` for linux/amd64 and linux/arm64 and publishes
 
 ```bash
 tar -xzf koto-vX.Y.Z-linux-amd64.tar.gz
-sudo install -m 0755 koto koto-init /usr/local/bin/
+# Atomic replace (temp + rename) — plain cp/install onto a running
+# koto binary fails with "Text file busy" while supervisors execute it.
+sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto
+sudo install -m 0755 koto-init /usr/local/bin/.koto-init.tmp && sudo mv -f /usr/local/bin/.koto-init.tmp /usr/local/bin/koto-init
 koto doctor
 ```
 
@@ -96,9 +99,9 @@ fetch binaries; download a release tarball and use `--from`.
 
 ```bash
 koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default
-koto init --simple                 # writes a starter koto.yml
-koto build -f koto.yml -t py-sandbox:latest .
-koto run -d --name py-test -f koto.yml py-sandbox:latest
+koto init --simple                 # writes a starter firecracker.yml
+koto build -f firecracker.yml -t py-sandbox:latest .
+koto run -d --name py-test -f firecracker.yml py-sandbox:latest
 koto exec py-test python3 --version
 koto logs py-test
 koto stop py-test && koto rm py-test
@@ -115,9 +118,10 @@ koto stop py-test && koto rm py-test
 | Guest | `/koto-init` as PID 1 inside the microVM rootfs |
 
 Environment: `KOTO_HOME` (state root), `KOTO_KERNEL` (default vmlinux,
-wins over config/installed default), `KOTO_REGISTRY` (default registry
-host), `KOTO_TOKEN` (registry token), `KOTO_INSECURE_REGISTRY=1`
-(plain-HTTP registries; localhost registries are allowed without it).
+wins over config/installed default). Images pull from public
+registries (`koto pull [docker.io/|ghcr.io/]REPO[:TAG]`), are built
+(`koto build -f firecracker-build.yml`), or imported locally.
+Koto has no registry of its own: no push/login/search.
 
 ## How it runs (no daemon)
 
@@ -133,7 +137,7 @@ squashfs/raw volumes) are managed by the CLI on the host. New VMs run Firecracke
 cgroups v2 and seccomp (default `advanced`). When the binary is
 missing/unusable, creation warns and falls back to unjailed
 Firecracker (`koto doctor` reports the same warning); pass
-`--no-jailer` (or `jailer: false` in koto.yml) to opt out per VM.
+`--no-jailer` (or `jailer: false` in firecracker.yml) to opt out per VM.
 Existing VMs keep the jailer setting stored on their record.
 
 Secure defaults: guests cannot reach host localhost, and **no host
@@ -143,18 +147,18 @@ ports are published unless you pass `-p HOST:GUEST`**.
 
 | Docker | koto | Notes |
 |---|---|---|
-| `docker pull/run/ps/exec/logs/cp/stats/top/inspect` | `koto pull/run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` auto-builds from `koto.yml` or pulls via pure-Go OCI v2 client |
-| `docker build -t img .` (Dockerfile) | `koto build -f koto.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
-| `docker images/tag/rmi/save/load/push` | `koto images/tag/rmi/save/load/push` | OCI Distribution v2, no daemon |
+| `docker run/ps/exec/logs/cp/stats/top/inspect` | `koto run/ps/exec/logs/cp/stats/top/inspect` | Same shapes; `run` never auto-builds or auto-pulls; image must be local (`koto build` / `koto pull docker.io/...`), or pass explicit `--build` / `--pull missing` |
+| `docker build -t img .` (Dockerfile) | `koto build -f firecracker.yml -t img .` | **YAML-only recipes, no Dockerfile**; packs squashfs/ext4 rootfs + kernel + `/koto-init` |
+| `docker images/tag/rmi/save/load/pull` | `koto images/tag/rmi/save/load/import/pull` | Pull from public registries; no koto registry (no push/login), no daemon |
 | `docker volume/network` | `koto volume/network` | Volumes are ext4/squashfs/raw block files; networks are TAP/bridge/NAT/firewall |
-| `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `koto.yml` (`koto: 1` multi-service) |
+| `docker compose up/down/ps/logs/exec` | `koto compose up/down/ps/logs/exec`, `koto up/down` | Alias layer over declarative `firecracker.yml` (`koto: 1` multi-service) |
 | `docker start/stop/kill/pause/rm/rename/wait/update` | same names in koto | stop = graceful signal, kill = stop Firecracker process, rm never deletes persistent volumes by default |
 | Container = shared host kernel | microVM = **own guest kernel + KVM boundary** | Stronger isolation, slower start, needs `/dev/kvm` + vmlinux |
 | dockerd daemon | **no daemon** | CLI ↔ per-VM Unix sockets |
 | `docker system prune/df`, `docker info/version` | `koto system prune/df`, `koto info/version/doctor` | `doctor` is koto-specific host checking |
 
 Canonical grammar is `koto <noun> <verb>` (`koto vm ls`,
-`koto image pull`); Docker-style shortcuts (`koto ps`, `koto pull`)
+`koto image import`); Docker-style shortcuts (`koto ps`)
 are aliases to the canonical commands, never a second implementation.
 
 ### Missing vs Docker / v1 spec

@@ -1,0 +1,14 @@
+# Image build only: koto build -f firecracker-build.yml -t dev-open:latest .
+# networking.firewall here = baseline baked into the image.
+# DEV ONLY — networking: mode allow-all is YOUR explicit decision to open ALL outbound.
+# The guest can reach the internet, exfiltrate data, update anything.
+# Still blocked even with nat: host loopback, host-local, cloud metadata
+# 169.254.169.254, LAN/RFC1918 (unless allowlisted). Inbound stays deny
+# unless -p / allow_in. Image is baked networking: allow-all OPEN and shown that way in
+# `koto images`; build + security check warn. Never ship this to prod/AI.
+name: dev-open
+from: oci://alpine:3.20
+cmd: ["sleep", "infinity"]
+networking:
+  firewall:
+    mode: allow-all

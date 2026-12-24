@@ -1,0 +1,19 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
+# Image build only: koto build -f firecracker-build.yml -t ruby-gems:latest .
+# networking.firewall here = baseline baked into the image.
+# Ruby agent: RubyGems only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: ruby-gems
+tag: latest
+from: oci://distroless/cc
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "rubygems.org:443"
+      - "index.rubygems.org:443"
+    allow_in: []

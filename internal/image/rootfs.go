@@ -98,11 +98,23 @@ func PackRootfsWithComp(rootDir, outFile, comp string) (string, int64, error) {
 	if err := installGuestInit(rootDir); err != nil {
 		return "", 0, err
 	}
+	// Fresh identity per VM: never bake the build machine's
+	// machine-id / SSH host keys / hostname / RNG seed into an
+	// image every clone would share (see ReseedRootfsIdentity).
+	if _, err := ReseedRootfsIdentity(rootDir); err != nil {
+		return "", 0, errs.Fail(errs.ExitBuild, "reseed rootfs identity: %v", err)
+	}
 	if _, err := util.LookTool("mksquashfs"); err != nil {
 		return "", 0, err
 	}
-	// -mkfs-time 0: reproducible image timestamp; file mtimes/owners preserved.
-	cmd := exec.Command("mksquashfs", rootDir, outFile, "-comp", comp, "-noappend", "-no-progress", "-quiet", "-mkfs-time", "0")
+	epoch, err := squashfsEpoch()
+	if err != nil {
+		return "", 0, err
+	}
+	// Deterministic packing (see squashfs.go): same tree in, same
+	// digest out, regardless of build time or host.
+	args := filterSquashfsArgs(squashfsArgs(rootDir, outFile, comp, epoch), mksquashfsHelp())
+	cmd := exec.Command("mksquashfs", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", 0, errs.Fail(errs.ExitBuild, "mksquashfs: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
@@ -114,6 +126,9 @@ func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error)
 	if err := installGuestInit(rootDir); err != nil {
 		return "", 0, err
 	}
+	if _, err := ReseedRootfsIdentity(rootDir); err != nil {
+		return "", 0, errs.Fail(errs.ExitBuild, "reseed rootfs identity: %v", err)
+	}
 	if _, err := util.LookTool("mkfs.ext4"); err != nil {
 		return "", 0, err
 	}
@@ -121,9 +136,13 @@ func PackRootfsExt4(rootDir, outFile string, sizeMiB int) (string, int64, error)
 	// mariadb-install-db) need far more than a few MiB; 64MiB made
 	// ext4-inside DBs die with "No space left on device". Sparse
 	// per-VM clones keep the apparent size cheap on disk.
-	neededMiB := int(util.DirSize(rootDir)>>20) + 1024
-	if sizeMiB > neededMiB {
-		neededMiB = sizeMiB
+	// Declared size: is exact (YAML is truth; never auto-upsize).
+	// Unset keeps the content+1GiB headroom default.
+	neededMiB := sizeMiB
+	if neededMiB <= 0 {
+		neededMiB = int(util.DirSize(rootDir)>>20) + 1024
+	} else if contentMiB := int(util.DirSize(rootDir) >> 20); contentMiB > neededMiB {
+		return "", 0, errs.Fail(errs.ExitBuild, "rootfs content %dMiB exceeds declared size %dMiB; raise size: in the build YAML", contentMiB, neededMiB)
 	}
 	if err := util.RunTool("mkfs.ext4", "-q", "-F", "-d", rootDir, outFile, fmt.Sprintf("%dM", neededMiB)); err != nil {
 		return "", 0, err
@@ -177,5 +196,6 @@ func ConfigFromOCI(c OCIConfig) ImageConfig {
 		ic.Volumes = append(ic.Volumes, v)
 	}
 	sort.Strings(ic.Volumes)
+	ic.Policy = PolicyFromLabels(ic.Labels)
 	return ic
 }

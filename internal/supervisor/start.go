@@ -24,6 +24,7 @@ import (
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/security"
+	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/state"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/vm"
@@ -66,6 +67,18 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if v.State == "running" || v.State == "paused" {
 		return errs.Fail(errs.ExitFailed, "vm %s is already running", v.Name)
 	}
+	if v.State == "starting" {
+		return errs.Fail(errs.ExitFailed, "vm %s is already starting (koto ps; koto logs %s)", v.Name, v.Name)
+	}
+	// Effective-config + backing-path preflight, before any host
+	// network/process side effect: a record Firecracker would 400
+	// (or whose drive/pmem file is gone) fails here, synchronously.
+	if err := vm.ValidateRecordForBoot(v); err != nil {
+		return err
+	}
+	if err := validateBootPaths(v); err != nil {
+		return err
+	}
 	img, err := image.ResolveImage(v.Image)
 	if err != nil {
 		return err
@@ -94,9 +107,21 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 			continue
 		}
 		for _, other := range vm.VolumeAttachments(m.Volume) {
-			if other.Name != v.Name && (other.State == "running" || other.State == "paused") {
-				return errs.Fail(errs.ExitFailed, "volume %s is already attached to running vm %s (ext4 is single-writer)", m.Volume, other.Name)
+			if other.Name == v.Name || (other.State != "starting" && other.State != "running" && other.State != "paused") {
+				continue
 			}
+			// Read-only + read-only sharing is safe (uploads:ro on
+			// web and nightly-report); any writer conflicts.
+			otherRO := false
+			for _, om := range other.Mounts {
+				if om.Volume == m.Volume && om.RO {
+					otherRO = true
+				}
+			}
+			if m.RO && otherRO {
+				continue
+			}
+			return errs.Fail(errs.ExitFailed, "volume %s is already attached to running vm %s (ext4 is single-writer; read-only mounts may share)", m.Volume, other.Name)
 		}
 	}
 	if v.Network != "none" {
@@ -113,6 +138,17 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		if err := network.HostSetup(effNet); err != nil {
 			return err
 		}
+		// Per-VM firewall, rebuilt on every start (reboot-safe), plus
+		// network firewall chain re-apply. Siblings cannot rewrite it.
+		// Effective policy = host-operator override if present, else
+		// the baked image baseline on the record; koto.yml edits
+		// after create are never read here.
+		pol := vm.VMFirewallPolicyFor(v, n)
+		if err := network.ApplyVMFirewall(pol); err != nil {
+			return err
+		}
+		_ = network.ApplyFirewall(n)
+		ensureDNSFilterDaemon() // always: blocked DNS must be REFUSED + audited
 		tapUID, tapGID := jailerTapOwner(v)
 		if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 			return err
@@ -138,9 +174,16 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 		}
 		v.Ports = ports
 	}
-	v.State = "created"
+	// "starting" is saved BEFORE the supervisor spawns, so ps
+	// shows the VM immediately; the supervisor flips it to
+	// running once Firecracker boots, or exited on failure.
+	// (Saving "created" here hid booting VMs from ps entirely.)
+	v.State = "starting"
 	v.StopRequested = false
 	v.ExitCode = nil
+	v.ExitReason = ""
+	v.PID = 0
+	v.FCPID = 0
 
 	if err := vm.Save(v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -148,6 +191,7 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if foreground {
 		return Supervise(v.Name, "", true)
 	}
+	rotateFileIfLarge(vm.SupLogPath(v.Name), 16<<20, 3)
 	log, err := os.OpenFile(vm.SupLogPath(v.Name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -157,10 +201,96 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
+		v.State = "exited"
+		c := 1
+		v.ExitCode = &c
+		v.ExitReason = "cannot start supervisor: " + err.Error()
+		v.FinishedAt = util.NowStamp()
+		_ = vm.Save(v)
 		return errs.Fail(errs.ExitHost, "cannot start supervisor: %v", err)
 	}
 	go func() { _ = cmd.Wait() }()
+	// Record the supervisor pid so ps/Refresh can tell a live
+	// start from a dead one — but only if the record is still in
+	// starting (a fast supervisor may already have saved running
+	// with its own pid; never overwrite that).
+	if cur, err := vm.ReadRecord(v.Name); err == nil && cur.State == "starting" && cur.PID == 0 {
+		cur.PID = cmd.Process.Pid
+		_ = vm.Save(cur)
+	}
 	return nil
+}
+
+// validateBootPaths checks that every host backing path the record
+// names still exists: drive path_on_host files, volume files, host
+// folders (packed at start), pmem files and the initrd. Socket
+// (vhost-user) drives are checked by vm.ValidateVhostDrives. This is
+// deliberately separate from vm.ValidateRecordForBoot (pure shape)
+// so config apply/import can validate on a machine without the files.
+func validateBootPaths(v *vm.KotoVM) error {
+	if v.Initrd != "" && !util.FileExists(v.Initrd) {
+		return errs.Fail(errs.ExitHost, "vm %s: initrd %s does not exist", v.Name, v.Initrd)
+	}
+	for i, m := range v.Mounts {
+		if m.DriveID == "rootfs" && m.IsRoot {
+			continue // root-drive representation, no backing path
+		}
+		where := m.DriveID
+		if where == "" {
+			where = fmt.Sprintf("drive[%d]", i)
+		}
+		switch {
+		case m.Socket != "":
+			// vhost-user socket: ValidateVhostDrives owns it.
+		case m.Volume != "":
+			if _, err := volume.Load(m.Volume); err != nil {
+				return errs.Fail(errs.ExitHost, "vm %s: %s volume %q: %v", v.Name, where, m.Volume, err)
+			}
+			if p := volume.Path(m.Volume); !util.FileExists(p) {
+				return errs.Fail(errs.ExitHost, "vm %s: %s volume %q backing file %s does not exist", v.Name, where, m.Volume, p)
+			}
+		case m.PathOnHost != "":
+			st, err := os.Stat(m.PathOnHost)
+			if err != nil {
+				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s does not exist (create the file first, or point the drive at a declared volume: volume: NAME in firecracker.yml; koto never creates drive files)", v.Name, where, m.PathOnHost)
+			}
+			if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
+				return errs.Fail(errs.ExitHost, "vm %s: %s path_on_host %s is not a regular file or device", v.Name, where, m.PathOnHost)
+			}
+		case m.HostPath != "":
+			st, err := os.Stat(m.HostPath)
+			if err != nil || !st.IsDir() {
+				return errs.Fail(errs.ExitHost, "vm %s: %s host folder %s does not exist (host mounts are folders, packed into a drive at start)", v.Name, where, m.HostPath)
+			}
+		}
+	}
+	for _, p := range v.Pmem {
+		st, err := os.Stat(p.PathOnHost)
+		if err != nil {
+			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s does not exist (create the file first, or point pmem at a declared volume: volume: NAME in firecracker.yml; koto never creates pmem files)", v.Name, p.ID, p.PathOnHost)
+		}
+		if !st.Mode().IsRegular() && st.Mode()&os.ModeDevice == 0 {
+			return errs.Fail(errs.ExitHost, "vm %s: pmem %s path_on_host %s is not a regular file or device", v.Name, p.ID, p.PathOnHost)
+		}
+	}
+	return nil
+}
+
+// effectiveFCOpts returns the Firecracker process flags for one run.
+// pcie_hotplug_ports > 0 or device passthrough require --enable-pci
+// (Firecracker 400s machine-config otherwise), so enable it
+// automatically instead of crash-looping a VM whose YAML set ports
+// under vm: without a firecracker.enable_pci. The stored record is
+// not mutated.
+func effectiveFCOpts(v *vm.KotoVM) *fc.StartOptions {
+	o := &fc.StartOptions{}
+	if v.Firecracker != nil {
+		*o = *v.Firecracker
+	}
+	if v.PCIeHotplugPorts > 0 || len(v.Passthrough) > 0 {
+		o.EnablePCI = true
+	}
+	return o
 }
 
 // bootArgsFor builds the kernel command line for one VM.
@@ -261,11 +391,16 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		dnsServers = v.DNS
 	} else if n, err := network.Load(v.Network); err == nil {
 		eff := effectiveVMNetwork(v, n)
-		if len(v.DNS) > 0 {
+		entries, _ := network.ValidateAllowEntries(vm.VMFirewallPolicyFor(v, n).AllowOut)
+		if network.HasDomainEntries(entries) || network.EffectiveOutbound(eff) != "nat" {
+			// Guest DNS forced to the host-side filter on the gateway
+			// (deny/restricted included: REFUSED + audit, not timeout).
+			dnsServers = []string{n.Gateway}
+		} else if len(v.DNS) > 0 {
 			dnsServers = v.DNS
 		} else if len(eff.DNS) > 0 {
 			dnsServers = eff.DNS
-		} else if network.EffectiveOutbound(eff) == "none" {
+		} else if network.EffectiveOutbound(eff) != "nat" {
 			disableDNS = true
 		}
 	} else {
@@ -294,6 +429,9 @@ func buildDrives(v *vm.KotoVM, img *image.Image) ([]bootcfg.FCDrive, error) {
 		Interfaces:      guestInterfaces(v),
 	}
 	for i, m := range v.Mounts {
+		if m.DriveID == "rootfs" && m.IsRoot {
+			continue // root-drive representation; bootcfg adds rootfs itself
+		}
 		fsType := m.FSType
 		mi := bootcfg.MountInput{
 			DriveID:     m.DriveID,
@@ -383,36 +521,66 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	v.PID = os.Getpid()
 	_ = vm.Save(v)
 
-	sigCh := make(chan os.Signal, 1)
+	sigCh := make(chan os.Signal, 2)
 	notifySignals(sigCh)
 	go func() {
-		<-sigCh
-		cur, err := vm.ReadRecord(name)
-		if err != nil {
-			return
+		for range sigCh {
+			cur, err := vm.ReadRecord(name)
+			if err != nil {
+				continue
+			}
+			if cur.StopRequested {
+				// Second signal while stopping: kill now instead of
+				// waiting out the stop timeout.
+				KillProcess(cur)
+				continue
+			}
+			cur.StopRequested = true
+			_ = vm.Save(cur)
+			sig := cur.StopSignal
+			if sig == "" {
+				sig = img.Config.StopSignal
+			}
+			if sig == "" {
+				sig = "SIGTERM"
+			}
+			_ = guestSignal(cur, sig)
+			waitSec := cur.StopTimeout
+			if waitSec <= 0 {
+				waitSec = 10
+			}
+			time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 		}
-		cur.StopRequested = true
-		_ = vm.Save(cur)
-		sig := cur.StopSignal
-		if sig == "" {
-			sig = img.Config.StopSignal
-		}
-		if sig == "" {
-			sig = "SIGTERM"
-		}
-		_ = guestSignal(cur, sig)
-		waitSec := cur.StopTimeout
-		if waitSec <= 0 {
-			waitSec = 10
-		}
-		time.AfterFunc(time.Duration(waitSec)*time.Second, func() { KillProcess(cur) })
 	}()
 
+	if v.TTLSeconds > 0 {
+		ttl := time.Duration(v.TTLSeconds) * time.Second
+		time.AfterFunc(ttl, func() {
+			cur, err := vm.ReadRecord(name)
+			if err != nil {
+				return
+			}
+			cur.StopRequested = true
+			_ = vm.Save(cur)
+			KillProcess(cur)
+		})
+	}
+	consecutiveFailures := 0
+	firstRun := true
 	for {
 		v, err = vm.Load(name)
 		if err != nil {
 			return err
 		}
+		if !firstRun && v.StopRequested {
+			// Stop was requested during restart backoff: do not
+			// clear it and resurrect the VM.
+			v.State = "exited"
+			_ = vm.Save(v)
+			return nil
+		}
+		firstRun = false
+		runStarted := time.Now()
 		v.PID = os.Getpid()
 		v.StopRequested = false
 		_ = vm.Save(v)
@@ -423,7 +591,11 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		if st, err := os.Stat(vm.ConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
 		}
-		console, err := os.OpenFile(vm.ConsolePath(name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		var logMax int64
+		if v.LogMaxSize != "" {
+			logMax, _ = util.ParseSize(v.LogMaxSize)
+		}
+		console, err := newRotatingWriter(vm.ConsolePath(name), logMax, v.LogKeep)
 		if err != nil {
 			return errs.Fail(errs.ExitFailed, "%v", err)
 		}
@@ -438,7 +610,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			return serr
 		}
 		// Firecracker process flags stored by `koto firecracker start`.
-		fcOpts := v.Firecracker
+		fcOpts := effectiveFCOpts(v)
 		if verr := fcOpts.Validate(); verr != nil {
 			pw.Close()
 			<-copyDone
@@ -479,8 +651,57 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			jailSpec = *v.Jailer
 		}
 
+		// Preflight that must fail before any process starts: jailer
+		// spec shape, fsize vs guest memory, and vhost-user backend
+		// sockets (existence, uniqueness, jailer-uid access).
+		if jailSpec.Enabled {
+			if verr := validateJailerForVM(v, jailSpec); verr != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return verr
+			}
+		}
+		{
+			uid, gid := 0, 0
+			if jailSpec.Enabled {
+				uid, gid = jailerTapOwner(v)
+			}
+			if verr := vm.ValidateVhostDrives(v, uid, gid); verr != nil {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return verr
+			}
+		}
+		// Effective-config + backing-path preflight (also covers the
+		// snapshot-restore path, which never calls bootFresh): fail
+		// before Firecracker starts, not as an opaque API 400.
+		if verr := vm.ValidateRecordForBoot(v); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		if verr := validateBootPaths(v); verr != nil {
+			pw.Close()
+			<-copyDone
+			console.Close()
+			return verr
+		}
+		for _, d := range drives {
+			if d.Path != "" && !util.FileExists(d.Path) {
+				pw.Close()
+				<-copyDone
+				console.Close()
+				return errs.Fail(errs.ExitHost, "vm %s: drive %s backing file %s does not exist", v.Name, d.ID, d.Path)
+			}
+		}
+
 		var proc *exec.Cmd
 		var chrootMap map[string]string
+		var chrootRoot string
+		var memHandler *snapshot.UFFDHandler
 		if jailSpec.Enabled && fcOpts != nil &&
 			(fcOpts.APISock != "" || fcOpts.ConfigFile != "" || fcOpts.LogPath != "" ||
 				fcOpts.MetricsPath != "" || fcOpts.NoAPI || fcOpts.Metadata != "") {
@@ -498,7 +719,7 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				console.Close()
 				return jerr
 			}
-			chrootRoot := jailer.ChrootRoot(jailSpec, v.Name)
+			chrootRoot = jailer.ChrootRoot(jailSpec, v.Name)
 			_ = os.MkdirAll(filepath.Join(chrootRoot, "run"), 0o700)
 			toStage := []string{vm.KernelPathFor(v), v.Initrd}
 			for _, d := range drives {
@@ -517,6 +738,35 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 				<-copyDone
 				console.Close()
 				return err
+			}
+			// Vhost-user backend sockets and an external SharedMemfd
+			// backend socket live on the host; bind-mount them into
+			// the chroot so jailed Firecracker can connect. Passing
+			// the host path through (the old behaviour) named a path
+			// that does not exist inside the jail.
+			for _, d := range drives {
+				if d.Socket == "" {
+					continue
+				}
+				inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, d.Socket)
+				if serr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return serr
+				}
+				chrootMap[d.Socket] = inChroot
+			}
+			if v.MemBackendType == "SharedMemfd" && v.MemBackendPath != "" &&
+				v.MemBackendPath != snapshot.ManagedUFFDSocket(name) {
+				inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, v.MemBackendPath)
+				if serr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return serr
+				}
+				chrootMap[v.MemBackendPath] = inChroot
 			}
 			// Translate host seccomp BPF path inside chroot when needed
 			jailedSecArgs := append([]string{}, seccompArgs...)
@@ -575,6 +825,41 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			proc = exec.Command(fcPath, fcOpts.Args(vm.APIPath(name), seccompArgs)...)
 		}
 
+		// SharedMemfd at boot: Firecracker sends the guest-memory
+		// memfd to the backend socket at InstanceStart. With no
+		// external backend named, koto's handler holds the memfd;
+		// an external socket must already be listening.
+		if restoreLabel == "" && v.MemBackendType == "SharedMemfd" {
+			managed := v.MemBackendPath == "" || v.MemBackendPath == snapshot.ManagedUFFDSocket(name)
+			if managed {
+				sockPath := snapshot.ManagedUFFDSocket(name)
+				uid, gid := 0, 0
+				if jailSpec.Enabled {
+					sockPath = filepath.Join(chrootRoot, "run", "uffd.sock")
+					uid, gid = jailerTapOwner(v)
+					if chrootMap == nil {
+						chrootMap = map[string]string{}
+					}
+					chrootMap[snapshot.ManagedUFFDSocket(name)] = "/run/uffd.sock"
+				}
+				memHandler = &snapshot.UFFDHandler{SocketPath: sockPath, UID: uid, GID: gid,
+					Logf: func(f string, a ...any) { fmt.Fprintf(pw, "uffd: "+f+"\n", a...) }}
+				if herr := memHandler.Start(); herr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return herr
+				}
+			} else if !jailSpec.Enabled {
+				if verr := vm.ValidateVhostSocket("mem-backend", v.MemBackendPath, 0, 0); verr != nil {
+					pw.Close()
+					<-copyDone
+					console.Close()
+					return verr
+				}
+			}
+		}
+
 		proc.Stdout, proc.Stderr = pw, pw
 		if err := proc.Start(); err != nil {
 			pw.Close()
@@ -582,17 +867,20 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			console.Close()
 			return errs.Fail(errs.ExitHost, "firecracker: %v", err)
 		}
-		v.FCPID = proc.Process.Pid
+		realPID := discoverFCPID(proc, jailSpec, chrootRoot)
+		v.FCPID = realPID
 		_ = vm.Save(v)
 		client := fc.NewClient(vm.APIPath(name))
 		err = nil
+		attemptedRestore := restoreLabel != ""
 		if fcOpts == nil || !fcOpts.NoAPI {
 			err = client.WaitReady(5 * time.Second)
 		}
 		if err == nil {
 			switch {
 			case restoreLabel != "":
-				err = loadSnapshotWithOpts(client, name, restoreLabel)
+				memHandler, err = loadSnapshotWithOpts(client, name, restoreLabel, jailSpec, chrootRoot,
+					func(f string, a ...any) { fmt.Fprintf(pw, "uffd: "+f+"\n", a...) })
 				restoreLabel = ""
 			case fcOpts != nil && fcOpts.ConfigFile != "":
 				// Firecracker configured and started the VM from the
@@ -603,22 +891,50 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			}
 		}
 		if err != nil {
+			bootErr := err
+			if realPID != proc.Process.Pid && util.PidAlive(realPID) {
+				_ = syscall.Kill(realPID, syscall.SIGKILL)
+			}
 			_ = proc.Process.Kill()
 			_ = proc.Wait()
+			if memHandler != nil {
+				memHandler.Close()
+			}
 			pw.Close()
 			<-copyDone
 			console.Close()
-			v.State = "exited"
+			v.FCPID = 0
 			c := 1
 			v.ExitCode = &c
 			v.FinishedAt = util.NowStamp()
+			stopRequested := false
+			if disk, rerr := vm.ReadRecord(name); rerr == nil {
+				stopRequested = disk.StopRequested
+			}
+			v.StopRequested = stopRequested
+			// A failed restore must not fall through to a fresh boot
+			// on retry; every other boot failure honours the restart
+			// policy with backoff.
+			if !attemptedRestore && restartDecision(v.Restart, c, stopRequested) {
+				consecutiveFailures++
+				v.State = "starting" // restart backoff: stays visible in ps
+				_ = vm.Save(v)
+				state.EmitEvent("vm", name, "restart", fmt.Sprintf("boot failed: %v", bootErr))
+				util.Logf("warn  vm %s boot failed (%v); restarting in %s (attempt %d)", name, bootErr, restartBackoff(consecutiveFailures), consecutiveFailures)
+				time.Sleep(restartBackoff(consecutiveFailures))
+				continue
+			}
+			v.State = "exited"
+			v.ExitReason = "boot failed: " + bootErr.Error()
+			v.FinishedAt = util.NowStamp()
 			_ = vm.Save(v)
-			return err
+			return bootErr
 		}
 		v.State = "running"
 		v.StartedAt = util.NowStamp()
 		v.FinishedAt = ""
 		v.ExitCode = nil
+		v.ExitReason = ""
 		_ = vm.Save(v)
 		state.EmitEvent("vm", name, "start", "")
 		var tailDone chan struct{}
@@ -626,7 +942,13 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			tailDone = make(chan struct{})
 			go tailConsoleToStdout(vm.ConsolePath(name), consoleOffset, tailDone)
 		}
-		_ = proc.Wait()
+		waitRes := waitFCExit(proc, jailSpec, chrootRoot, name, realPID)
+		if memHandler != nil {
+			if herr := memHandler.Err(); herr != nil {
+				util.Logf("warn  vm %s uffd handler: %v", name, herr)
+			}
+			memHandler.Close()
+		}
 		pw.Close()
 		<-copyDone
 		console.Close()
@@ -634,7 +956,17 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			close(tailDone)
 			time.Sleep(250 * time.Millisecond)
 		}
-		code := consoleExitCode(vm.ConsolePath(name))
+		markerCode, markerFound := consoleMarkerCode(vm.ConsolePath(name), consoleOffset)
+		code := resolveExitCode(markerCode, markerFound, waitRes.ProcErr)
+		if !markerFound && realPID != proc.Process.Pid && waitRes.ProcErr == nil {
+			// Jailed Firecracker exit status is unknowable (not our
+			// child) and the guest left no marker: keep the historic
+			// 137 rather than reporting a clean exit we cannot prove,
+			// unless a stop was requested.
+			if disk, rerr := vm.ReadRecord(name); rerr != nil || !disk.StopRequested {
+				code = 137
+			}
+		}
 		stopRequested := false
 		if disk, err := vm.ReadRecord(name); err == nil {
 			stopRequested = disk.StopRequested
@@ -643,23 +975,27 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		v.ExitCode = &code
 		v.FinishedAt = util.NowStamp()
 		v.StopRequested = stopRequested
-		restart := false
-		if !stopRequested {
-			switch v.Restart {
-			case "always":
-				restart = true
-			case "on-failure":
-				restart = code != 0
-			}
+		if time.Since(runStarted) >= time.Minute {
+			consecutiveFailures = 0
 		}
-		if restart {
-			v.State = "created"
+		if restartDecision(v.Restart, code, stopRequested) {
+			if code != 0 {
+				consecutiveFailures++
+			} else {
+				consecutiveFailures = 0
+			}
+			v.State = "starting" // restart backoff: stays visible in ps
 			_ = vm.Save(v)
 			state.EmitEvent("vm", name, "restart", fmt.Sprintf("exit %d", code))
-			time.Sleep(1 * time.Second)
+			time.Sleep(restartBackoff(consecutiveFailures))
 			continue
 		}
 		v.State = "exited"
+		if stopRequested {
+			v.ExitReason = "stopped"
+		} else {
+			v.ExitReason = fmt.Sprintf("guest exited code %d (koto logs %s)", code, name)
+		}
 		_ = vm.Save(v)
 		state.EmitEvent("vm", name, "exit", fmt.Sprintf("code=%d", code))
 		if v.AutoRemove {
@@ -672,7 +1008,16 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	}
 }
 
-func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
+// loadSnapshotWithOpts issues PUT /snapshot/load for a restore. When
+// jailed, every host path in the params (vmstate, mem file, drive/pmem
+// overrides) is staged into the chroot and translated — Firecracker
+// cannot see host paths inside its jail. For Uffd/SharedMemfd with no
+// external handler socket named, koto's own page-fault handler is
+// started first (bound inside the chroot when jailed, chowned to the
+// jailer uid/gid, as the Firecracker UFFD document requires) and
+// returned so the supervisor owns its lifetime. An external handler
+// socket is bind-mounted into the chroot when jailed.
+func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec jailer.Spec, chrootRoot string, logf func(string, ...any)) (*snapshot.UFFDHandler, error) {
 	snap := vm.SnapDir(name, restoreLabel)
 	params := fc.SnapshotLoadParams{
 		SnapshotPath: filepath.Join(snap, "vmstate"),
@@ -685,18 +1030,116 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string) error {
 	optsPath := filepath.Join(vm.Dir(name), "restore-opts.json")
 	if util.FileExists(optsPath) {
 		var saved fc.SnapshotLoadParams
-		if err := util.ReadJSON(optsPath, &saved); err == nil {
-			if saved.SnapshotPath != "" {
-				params = saved
-			}
+		if err := util.ReadJSON(optsPath, &saved); err != nil {
+			return nil, errs.Fail(errs.ExitFailed, "restore opts %s corrupt: %v (refusing silent fallback to File+resume)", optsPath, err)
+		}
+		if saved.SnapshotPath != "" {
+			params = saved
 		}
 		_ = os.Remove(optsPath)
 	}
-	return client.LoadSnapshot(params)
+	if params.MemBackend == nil {
+		params.MemBackend = &fc.MemBackend{BackendType: "File", BackendPath: filepath.Join(snap, "mem")}
+	}
+
+	managed := (params.MemBackend.BackendType == "Uffd" || params.MemBackend.BackendType == "SharedMemfd") &&
+		(params.MemBackend.BackendPath == "" || params.MemBackend.BackendPath == snapshot.ManagedUFFDSocket(name))
+
+	var handler *snapshot.UFFDHandler
+	if managed {
+		sockPath := snapshot.ManagedUFFDSocket(name)
+		uid, gid := 0, 0
+		if jailSpec.Enabled {
+			sockPath = filepath.Join(chrootRoot, "run", "uffd.sock")
+			uid, gid = jailSpec.UID, jailSpec.GID
+			if uid <= 0 {
+				uid = 1000
+			}
+			if gid <= 0 {
+				gid = 1000
+			}
+		}
+		handler = &snapshot.UFFDHandler{
+			SocketPath: sockPath,
+			MemPath:    filepath.Join(snap, "mem"),
+			UID:        uid, GID: gid,
+			Logf: logf,
+		}
+		if err := handler.Start(); err != nil {
+			return nil, err
+		}
+		if jailSpec.Enabled {
+			params.MemBackend.BackendPath = "/run/uffd.sock"
+		} else {
+			params.MemBackend.BackendPath = sockPath
+		}
+	}
+
+	if jailSpec.Enabled {
+		toStage := []string{params.SnapshotPath}
+		if params.MemBackend.BackendType == "File" {
+			toStage = append(toStage, params.MemBackend.BackendPath)
+		}
+		for _, ov := range params.DriveOverrides {
+			toStage = append(toStage, ov.PathOnHost)
+		}
+		for _, ov := range params.PmemOverrides {
+			toStage = append(toStage, ov.PathOnHost)
+		}
+		staged, err := jailer.StageIntoChrootFor(chrootRoot, toStage, jailSpec.UID, jailSpec.GID)
+		if err != nil {
+			if handler != nil {
+				handler.Close()
+			}
+			return nil, err
+		}
+		mapPath := func(host string) string {
+			if rel, ok := staged[host]; ok {
+				return rel
+			}
+			return host
+		}
+		params.SnapshotPath = mapPath(params.SnapshotPath)
+		if params.MemBackend.BackendType == "File" {
+			params.MemBackend.BackendPath = mapPath(params.MemBackend.BackendPath)
+		} else if !managed {
+			// External handler socket: bind-mount into the chroot.
+			inChroot, serr := jailer.StageSocketIntoChroot(chrootRoot, params.MemBackend.BackendPath)
+			if serr != nil {
+				if handler != nil {
+					handler.Close()
+				}
+				return nil, serr
+			}
+			params.MemBackend.BackendPath = inChroot
+		}
+		for i := range params.DriveOverrides {
+			params.DriveOverrides[i].PathOnHost = mapPath(params.DriveOverrides[i].PathOnHost)
+		}
+		for i := range params.PmemOverrides {
+			params.PmemOverrides[i].PathOnHost = mapPath(params.PmemOverrides[i].PathOnHost)
+		}
+		if params.VsockOverride != nil {
+			params.VsockOverride.UDSPath = "/run/vsock.sock"
+		}
+	}
+
+	if err := client.LoadSnapshot(params); err != nil {
+		if handler != nil {
+			handler.Close()
+		}
+		return nil, err
+	}
+	return handler, nil
 }
 
 // bootFresh configures a new Firecracker v1.19.0 VM and starts it.
 func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootcfg.FCDrive, chrootMap map[string]string) error {
+	// Shared effective validator: nothing is PUT to Firecracker
+	// until the whole record is known-good.
+	if err := vm.ValidateRecordForBoot(v); err != nil {
+		return err
+	}
 	mapPath := func(hostPath string) string {
 		if chrootMap == nil || hostPath == "" {
 			return hostPath
@@ -711,6 +1154,13 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		logPath := logger.LogPath
 		if chrootMap != nil {
 			logPath = "/run/firecracker.log"
+		} else if dir := filepath.Dir(logPath); dir != "" && dir != "." {
+			// Firecracker creates the log file but not its parent
+			// directories; a missing parent otherwise fails PUT
+			// /logger with an opaque error after the process starts.
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return errs.Fail(errs.ExitHost, "logger log_path %s: create parent dir: %v", logPath, err)
+			}
 		}
 		if err := client.PutLogger(fc.Logger{
 			LogPath: logPath, Level: logger.Level, ShowLevel: logger.ShowLevel,
@@ -724,11 +1174,15 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		if v.MemBackendType != "SharedMemfd" {
 			return errs.Fail(errs.ExitUsage, "vm %s mem_backend %q: machine-config accepts SharedMemfd only; unset it with: koto vm machine-config set %s --mem-backend=", v.Name, v.MemBackendType, v.Name)
 		}
-		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: v.MemBackendPath}
+		backendPath := v.MemBackendPath
+		if backendPath == "" {
+			backendPath = snapshot.ManagedUFFDSocket(v.Name)
+		}
+		memBackend = &fc.MemBackend{BackendType: v.MemBackendType, BackendPath: mapPath(backendPath)}
 	}
 	if err := client.PutMachineConfig(fc.MachineConfiguration{
-		VcpuCount:        v.CPUs,
-		MemSizeMiB:       v.MemoryMiB,
+		VcpuCount:        vm.EffectiveCPUs(v),
+		MemSizeMiB:       vm.EffectiveMemoryMiB(v),
 		SMT:              v.SMT,
 		CPUTemplate:      v.CPUTemplate,
 		HugePages:        v.HugePages,
@@ -765,7 +1219,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, d := range drives {
 		if err := client.PutDrive(fc.Drive{
-			DriveID:     d.ID,
+			DriveID:     fc.SanitizeID(d.ID),
 			PathOnHost:  mapPath(d.Path),
 			IsRoot:      d.IsRoot,
 			IsReadOnly:  d.IsReadOnly,
@@ -778,7 +1232,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			ImageFormat: d.ImageFormat,
 			DmbSizeMiB:  d.DmbSizeMiB,
 			Topology:    d.Topology,
-			Socket:      d.Socket,
+			Socket:      mapPath(d.Socket),
 			RateLimiter: d.RateLimiter,
 		}); err != nil {
 			return err
@@ -786,7 +1240,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, p := range v.Pmem {
 		if err := client.PutPmem(fc.Pmem{
-			ID:          p.ID,
+			ID:          fc.SanitizeID(p.ID),
 			PathOnHost:  mapPath(p.PathOnHost),
 			RootDevice:  p.RootDevice,
 			ReadOnly:    p.ReadOnly,
@@ -796,7 +1250,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	for _, dev := range v.Passthrough {
-		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: dev.ID, SBDF: dev.PCIAddress}); err != nil {
+		if err := client.PutDevicePassthrough(fc.DevicePassthrough{ID: fc.SanitizeID(dev.ID), SBDF: dev.PCIAddress}); err != nil {
 			return err
 		}
 	}
@@ -815,7 +1269,7 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}
 	for _, e := range v.ExtraInterfaces {
 		if err := client.PutNetworkInterface(fc.NetworkInterface{
-			IfaceID: e.ID, HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
+			IfaceID: fc.SanitizeID(e.ID), HostDevName: e.HostDev, GuestMAC: e.MAC, MTU: e.MTU, DmbSizeMiB: e.DmbSizeMiB,
 			RxRateLimiter: e.RxRateLimiter, TxRateLimiter: e.TxRateLimiter,
 		}); err != nil {
 			return err
@@ -827,7 +1281,6 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 			vsockUDS = "/run/vsock.sock"
 		}
 		if err := client.PutVsock(fc.Vsock{
-			VsockID:    vm.VsockIDOf(v),
 			GuestCID:   vm.VsockCIDOf(v),
 			UDSPath:    vsockUDS,
 			DmbSizeMiB: v.VsockDmbMiB,
@@ -847,19 +1300,17 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}
 	}
 	if v.MemoryHotplug != nil {
+		// PUT configures the virtio-mem device: pre-boot only.
+		// requested_size_mib is NOT part of it; PATCHing it here
+		// is rejected by Firecracker ("requested operation not
+		// supported before starting microVM"). The PATCH runs
+		// after InstanceStart below.
 		if err := client.PutHotplugMemory(fc.HotplugMemory{
 			TotalSizeMiB: v.MemoryHotplug.TotalSizeMiB,
 			SlotSizeMiB:  v.MemoryHotplug.SlotSizeMiB,
 			BlockSizeMiB: v.MemoryHotplug.BlockSizeMiB,
 		}); err != nil {
 			return err
-		}
-		if v.MemoryHotplug.RequestedSizeMiB > 0 {
-			if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
-				RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
-			}); err != nil {
-				return err
-			}
 		}
 	}
 	if v.Entropy != nil && v.Entropy.Enabled {
@@ -895,6 +1346,14 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		}); err != nil {
 			return err
 		}
+		// Seed mmds.data (koto.yml firecracker.mmds.data /
+		// metadata.mmds.data) before InstanceStart so the guest
+		// sees it from first boot.
+		if len(v.MMDS.Data) > 0 {
+			if err := client.PutMMDS(v.MMDS.Data); err != nil {
+				return err
+			}
+		}
 	}
 	// PUT /metrics always: emit_id/properties only exist on this
 	// call, even when a custom --metrics-path named the file as a
@@ -909,14 +1368,20 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 	}); err != nil {
 		return err
 	}
-	return client.PutAction("InstanceStart")
-}
-
-func timestampCopy(r io.Reader, w io.Writer) {
-	sc := newLineScanner(r)
-	for sc.Scan() {
-		fmt.Fprintf(w, "%s %s\n", time.Now().UTC().Format(time.RFC3339Nano), sc.Text())
+	if err := client.PutAction("InstanceStart"); err != nil {
+		return err
 	}
+	// Post-start only: PATCH /hotplug/memory requested_size_mib.
+	// Firecracker rejects it before InstanceStart, so the YAML
+	// requested size is applied here, once the VM is running.
+	if v.MemoryHotplug != nil && v.MemoryHotplug.RequestedSizeMiB > 0 {
+		if err := client.PatchHotplugMemory(fc.HotplugMemoryUpdate{
+			RequestedSizeMiB: v.MemoryHotplug.RequestedSizeMiB,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func tailConsoleToStdout(path string, offset int64, done chan struct{}) {
@@ -943,9 +1408,21 @@ func tailConsoleToStdout(path string, offset int64, done chan struct{}) {
 	}
 }
 
-// consoleExitCode reads the workload exit code that koto-init writes to the console log.
-func consoleExitCode(path string) int {
-	data, err := os.ReadFile(path)
+// consoleExitCodeFrom reads the workload exit code koto-init wrote
+// after offset (this run only; a stale marker from a previous run
+// must not become this run's exit code).
+func consoleExitCodeFrom(path string, offset int64) int {
+	f, err := os.Open(path)
+	if err != nil {
+		return 137
+	}
+	defer f.Close()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return 137
+		}
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return 137
 	}
@@ -962,17 +1439,67 @@ func consoleExitCode(path string) int {
 }
 
 // KillProcess sends SIGKILL to the Firecracker process of a VM record.
+// pidIdentityOK reports whether pid still belongs to the process
+// the record claims: the supervisor (cmdline "supervisor <name>")
+// or Firecracker/jailer for this VM (cmdline carries the VM name
+// via --id, the API socket path, or the chroot path). A recycled
+// PID owned by an unrelated process must never be SIGKILLed.
+func pidIdentityOK(pid int, name string, supervisor bool) bool {
+	if supervisor {
+		return util.PidMatches(pid, "supervisor", name)
+	}
+	if util.PidMatches(pid, "firecracker", name) {
+		return true
+	}
+	if util.PidMatches(pid, "jailer", name) {
+		return true
+	}
+	// Unjailed Firecracker carries the API socket path under the VM
+	// folder. Jailed Firecracker replaces the jailer process: its
+	// cmdline is just "firecracker --api-sock /run/api.sock", but
+	// its cwd is the VM's chroot root, which contains the name.
+	if util.PidMatches(pid, vm.APIPath(name)) {
+		return true
+	}
+	if cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pid)); err == nil {
+		if util.PidMatches(pid, "firecracker") && strings.Contains(cwd, "/"+name+"/") {
+			return true
+		}
+		// Custom jailer --id: the chroot path carries the id, not
+		// the VM name.
+		if spec, err := jailer.LoadSpec(name); err == nil && spec.ID != "" &&
+			util.PidMatches(pid, "firecracker") && strings.Contains(cwd, "/"+spec.ID+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func KillProcess(v *vm.KotoVM) {
 	cur, err := vm.ReadRecord(v.Name)
 	if err != nil {
 		cur = v
 	}
 	// Kill firecracker/jailer and supervisor. Stale pids from an exited
-	// record still hold the chroot binary and drives; rm must reap them.
-	for _, pid := range []int{cur.FCPID, cur.PID, v.FCPID, v.PID} {
-		if pid > 0 && pid != os.Getpid() {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+	// record still hold the chroot binary and drives; rm must reap
+	// them — but only after the identity check, never a recycled PID.
+	type target struct {
+		pid        int
+		supervisor bool
+	}
+	seen := map[int]bool{}
+	for _, t := range []target{{cur.FCPID, false}, {cur.PID, true}, {v.FCPID, false}, {v.PID, true}} {
+		if t.pid <= 0 || t.pid == os.Getpid() || seen[t.pid] {
+			continue
 		}
+		seen[t.pid] = true
+		if !pidIdentityOK(t.pid, v.Name, t.supervisor) {
+			if util.PidAlive(t.pid) {
+				util.Logf("warn  not killing pid %d for vm %s: process identity does not match the record (recycled pid?)", t.pid, v.Name)
+			}
+			continue
+		}
+		_ = syscall.Kill(t.pid, syscall.SIGKILL)
 	}
 }
 
@@ -981,6 +1508,20 @@ func effectiveVMNetwork(v *vm.KotoVM, n *network.Network) *network.Network {
 		return nil
 	}
 	eff := *n
+	if v.FirewallOverride != nil {
+		// Host override decides host setup too (NAT on/off, DNS):
+		// baked/network allows must not widen past it.
+		pol := vm.VMFirewallPolicyFor(v, n)
+		eff.Outbound = pol.Outbound
+		eff.NATDisabled = pol.Outbound == "none"
+		eff.OutboundAllow = pol.AllowOut
+		eff.InboundAllow = pol.AllowIn
+		eff.InboundDefault = "deny"
+		if v.IsolateLocalhost != nil {
+			eff.IsolateLocalhost = *v.IsolateLocalhost
+		}
+		return &eff
+	}
 	if v.Egress != "" {
 		eff.Outbound = v.Egress
 		eff.NATDisabled = v.Egress == "none"

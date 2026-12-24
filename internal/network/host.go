@@ -76,6 +76,9 @@ func BuildNetPolicyScript(n *Network) (string, error) {
 
 	// Explicit inbound allow rules (CIDR[:PORT[/proto]]) into n.Subnet
 	for _, spec := range n.InboundAllow {
+		if e, perr := ParseAllowEntry(spec); perr == nil && e.Domain {
+			continue // domain allow_in validated; only CIDR renders (source IP)
+		}
 		cidr, proto, port, err := parsePolicyEndpoint(spec)
 		if err != nil {
 			return "", err
@@ -89,8 +92,15 @@ func BuildNetPolicyScript(n *Network) (string, error) {
 	// DNAT'd published ports (ct status dnat) are explicitly allowed inbound
 	b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s ct status dnat accept\n", outChain, n.Subnet))
 
+	// Always denied: cloud metadata. LAN/RFC1918 drop is added after
+	// allow rules below so an explicit allow entry can open it.
+	b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr 169.254.169.254/32 drop comment \"koto-metadata-deny\"\n", outChain, n.Subnet))
+
 	// Explicit outbound deny rules take precedence
 	for _, spec := range n.OutboundDeny {
+		if e, perr := ParseAllowEntry(spec); perr == nil && e.Domain {
+			continue // domain deny is enforced by default-deny + DNS filter
+		}
 		cidr, proto, port, err := parsePolicyEndpoint(spec)
 		if err != nil {
 			return "", err
@@ -108,6 +118,9 @@ func BuildNetPolicyScript(n *Network) (string, error) {
 		b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" drop comment \"koto-egress-none\"\n", outChain, n.Subnet, n.Bridge))
 	case "restricted":
 		for _, spec := range n.OutboundAllow {
+			if e, perr := ParseAllowEntry(spec); perr == nil && e.Domain {
+				continue // domain allow enforced per-VM (DNS filter + nft set)
+			}
 			cidr, proto, port, err := parsePolicyEndpoint(spec)
 			if err != nil {
 				return "", err
@@ -123,6 +136,11 @@ func BuildNetPolicyScript(n *Network) (string, error) {
 		b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s oifname != \"%s\" accept comment \"koto-egress-nat\"\n", outChain, n.Subnet, n.Bridge))
 	}
 
+	if EffectiveOutbound(n) != "nat" {
+		for _, lan := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"} {
+			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s drop comment \"koto-lan-deny\"\n", outChain, n.Subnet, lan))
+		}
+	}
 	if EffectiveInboundDefault(n) == "deny" {
 		b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s drop comment \"koto-inbound-deny\"\n", outChain, n.Subnet))
 	} else {
@@ -232,7 +250,8 @@ add chain inet koto forward { type filter hook forward priority -1; policy accep
 			}
 		}
 	}
-	return nil
+	// Docker FORWARD DROP would drop what koto nft accepted.
+	return EnsureForwardAccept(n)
 }
 
 // tapAddArgs builds the `ip tuntap add` argv for a VM tap. A positive
@@ -348,6 +367,7 @@ func RemoveNetworkHostResources(n *Network) error {
 	if err := util.RequireRoot("network cleanup"); err != nil {
 		return err
 	}
+	RemoveForwardAccept(n)
 	if err := RemoveFirewall(n); err != nil {
 		return err
 	}

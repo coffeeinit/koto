@@ -44,7 +44,7 @@ func Group(rest []string, c vm.Cmds) error {
 	}
 	verb := rest[0]
 	switch verb {
-	case "up", "down", "ps", "logs", "config", "build", "pull", "restart", "stop", "start", "exec", "rm", "top":
+	case "up", "down", "ps", "logs", "config", "build", "restart", "stop", "start", "exec", "rm", "top":
 	default:
 		return errs.Fail(errs.ExitUsage, "unknown compose command %q. Run koto help compose.", verb)
 	}
@@ -108,19 +108,20 @@ func Group(rest []string, c vm.Cmds) error {
 		selected = args
 	}
 	if file == "" {
-		for _, cand := range []string{"compose.yaml", "compose.yml", "koto-compose.yml"} {
+		for _, cand := range []string{"compose.yaml", "compose.yml", "koto-compose.yml", "firecracker.yml", "firecracker.yaml", "koto.yml", "koto.yaml"} {
 			if util.FileExists(cand) {
 				file = cand
 				break
 			}
 		}
 	}
-	needsFile := verb == "up" || verb == "config" || verb == "build" || verb == "pull"
+	needsFile := verb == "up" || verb == "config" || verb == "build"
 	if file == "" && (needsFile || project == "") {
-		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml or koto-compose.yml); use -f FILE")
+		return errs.Fail(errs.ExitUsage, "no compose file found (compose.yaml, compose.yml, koto-compose.yml or firecracker.yml; koto.yml legacy alias); use -f FILE")
 	}
 	var cf *composeFile
 	if file != "" {
+		image.WarnLegacyConfigName(file)
 		cf, err = loadComposeFile(file)
 		if err != nil {
 			return err
@@ -201,32 +202,19 @@ func Group(rest []string, c vm.Cmds) error {
 
 	switch verb {
 	case "up":
-		return up(file, project, services(), c)
+		return up(file, project, services(), cf.Volumes, c)
 	case "config":
 		objs := make([]any, 0, len(cf.Services))
 		for _, s := range cf.Services {
 			objs = append(objs, s)
 		}
 		return cli.InspectObjects(objs, "")
-	case "build", "pull":
+	case "build":
 		for _, s := range services() {
-			if verb == "build" {
-				if s.BuildContext == "" {
-					continue
-				}
-				if _, err := buildService(s, file, project, lf.JSON || lf.Output == "json" || lf.Format == "json"); err != nil {
-					return err
-				}
+			if s.BuildContext == "" {
 				continue
 			}
-			if s.Image == "" {
-				continue
-			}
-			pullArgs := []string{s.Image}
-			if lf.JSON || lf.Output == "json" || lf.Format == "json" {
-				pullArgs = []string{"--json", s.Image}
-			}
-			if err := image.PullCmd(pullArgs); err != nil {
+			if _, err := buildService(s, file, project, lf.JSON || lf.Output == "json" || lf.Format == "json"); err != nil {
 				return err
 			}
 		}
@@ -323,7 +311,7 @@ func Group(rest []string, c vm.Cmds) error {
 		var rows []map[string]any
 		for _, v := range projectVMs() {
 			// Docker: ps shows running only; -a/--all shows exited too.
-			if !psAll && v.State != "running" && v.State != "paused" {
+			if !psAll && v.State != "starting" && v.State != "running" && v.State != "paused" {
 				continue
 			}
 			rows = append(rows, map[string]any{
@@ -418,10 +406,57 @@ func vmNameFor(project string, s service) string {
 }
 
 // up starts every service in dependency order. A VM that exists is started; a new one is created.
-func up(file, project string, services []service, c vm.Cmds) error {
-	ordered, err := order(services)
+// expandReplicas turns deploy.replicas: N into N service copies
+// named PROJECT-SERVICE-001..NNN (via ContainerName), each labelled
+// with its replica group/index. Dependencies still order by the
+// original service name; every replica of a dependency starts
+// before dependents because expansion preserves service grouping.
+func expandReplicas(project string, services []service) ([]service, error) {
+	var out []service
+	for _, s := range services {
+		if s.Replicas <= 1 {
+			out = append(out, s)
+			continue
+		}
+		if len(s.Ports) > 0 {
+			return nil, errs.Fail(errs.ExitUsage,
+				"service %s: deploy.replicas > 1 cannot publish host ports (every replica would bind the same port)", s.Name)
+		}
+		if s.ContainerName != "" {
+			return nil, errs.Fail(errs.ExitUsage,
+				"service %s: container_name cannot be combined with deploy.replicas > 1", s.Name)
+		}
+		base := project + "-" + s.Name
+		for i := 1; i <= s.Replicas; i++ {
+			cp := s
+			cp.ContainerName = vm.ReplicaName(base, i)
+			cp.ReplicaIndex = i
+			cp.Hostname = cp.ContainerName
+			out = append(out, cp)
+		}
+	}
+	return out, nil
+}
+
+func up(file, project string, services []service, declaredVolumes map[string]bool, c vm.Cmds) error {
+	expanded, err := expandReplicas(project, services)
 	if err != nil {
 		return err
+	}
+	// Order by original service names, then expand within groups:
+	// order() keys on Name, so order the unexpanded list and map
+	// each service to its replicas in that sequence.
+	orderedSvc, err := order(services)
+	if err != nil {
+		return err
+	}
+	byService := map[string][]service{}
+	for _, s := range expanded {
+		byService[s.Name] = append(byService[s.Name], s)
+	}
+	var ordered []service
+	for _, s := range orderedSvc {
+		ordered = append(ordered, byService[s.Name]...)
 	}
 	byName := map[string]service{}
 	for _, s := range ordered {
@@ -476,9 +511,13 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			util.Outf("%s  started", vmName)
 			continue
 		}
-		// Named volumes are created on up, as in Docker Compose.
+		// Only top-level declared volumes are created on up.
+		// An undeclared named volume is a plain error.
 		for _, vol := range s.NamedVolumes {
 			if _, err := volume.Load(vol); err != nil {
+				if !declaredVolumes[vol] {
+					return errs.Fail(errs.ExitUsage, "service %s: volume %q is not declared under top-level volumes: and does not exist (koto never auto-creates undeclared volumes); declare it or create it: koto volume create %s", s.Name, vol, vol)
+				}
 				util.Outf("creating volume %s", vol)
 				if err := volume.Group([]string{"create", vol}, volume.Hooks{}); err != nil {
 					return err
@@ -499,6 +538,29 @@ func up(file, project string, services []service, c vm.Cmds) error {
 			return err
 		}
 	}
+	// Scale-down: remove numbered replicas beyond deploy.replicas.
+	for _, s := range services {
+		desired := s.Replicas
+		if desired < 1 {
+			desired = 1
+		}
+		base := project + "-" + s.Name
+		var existing []string
+		byVM := map[string]*vm.KotoVM{}
+		for _, v := range vm.List() {
+			if v.Labels["com.koto.project"] == project && v.Labels["com.koto.service"] == s.Name {
+				existing = append(existing, v.Name)
+				byVM[v.Name] = v
+			}
+		}
+		_, remove := vm.ReplicaDelta(base, desired, existing)
+		for _, name := range remove {
+			v := byVM[name]
+			detachNetworks(name)
+			vm.CleanupVM(v)
+			util.Outf("%s  scaled down (replicas: %d)", name, desired)
+		}
+	}
 	return nil
 }
 
@@ -507,6 +569,10 @@ func runArgs(project string, s service) []string {
 	rargs := []string{"-d", "--name", vmNameFor(project, s),
 		"--label", "com.koto.project=" + project,
 		"--label", "com.koto.service=" + s.Name}
+	if s.ReplicaIndex > 0 {
+		rargs = append(rargs, "--label", "koto.replica.group="+project+"-"+s.Name,
+			"--label", "koto.replica.index="+strconv.Itoa(s.ReplicaIndex))
+	}
 	keys := make([]string, 0, len(s.Labels))
 	for k := range s.Labels {
 		keys = append(keys, k)
@@ -570,6 +636,15 @@ func runArgs(project string, s service) []string {
 			rargs = append(rargs, "--extra-network", sn.Name)
 		}
 	}
+	if s.NetworkingMode != "" {
+		rargs = append(rargs, "--networking", s.NetworkingMode)
+		for _, a := range s.AllowOut {
+			rargs = append(rargs, "--allow-out", a)
+		}
+		for _, a := range s.AllowIn {
+			rargs = append(rargs, "--allow-in", a)
+		}
+	}
 	if s.StopSignal != "" {
 		rargs = append(rargs, "--stop-signal", s.StopSignal)
 	}
@@ -627,9 +702,8 @@ func applyServiceRecord(v *vm.KotoVM, s service) {
 }
 
 func loadServiceNetwork(name string) (*network.Network, error) {
-	if name == "default" {
-		return network.EnsureDefault()
-	}
+	// No auto-created default network: every named network must
+	// already exist (plain error at the call site otherwise).
 	return network.Load(name)
 }
 

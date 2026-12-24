@@ -113,8 +113,20 @@ func TestCreateDefaultsToJailerWhenUsable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Jailer == nil || !v.Jailer.Enabled || v.Jailer.UID != 1000 || v.Jailer.GID != 1000 {
-		t.Fatalf("new VM must default to jailer on: %+v", v.Jailer)
+	// Per-VM jailer UID/GID from the allocation range, not shared 1000.
+	if v.Jailer == nil || !v.Jailer.Enabled || v.Jailer.UID < JailerUIDBase || v.Jailer.GID != v.Jailer.UID {
+		t.Fatalf("new VM must default to jailer on with per-VM uid: %+v", v.Jailer)
+	}
+	// A second VM gets a different uid.
+	if _, err := createVM(t, "--name", "jailed2", "alpine:3.20"); err != nil {
+		t.Fatalf("create second: %v", err)
+	}
+	v2, err := Load("jailed2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Jailer == nil || v2.Jailer.UID == v.Jailer.UID {
+		t.Fatalf("jailer uids must differ per VM: %d vs %+v", v.Jailer.UID, v2.Jailer)
 	}
 	spec, err := jailer.LoadSpec("jailed")
 	if err != nil || !spec.Enabled {

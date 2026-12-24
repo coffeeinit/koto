@@ -42,10 +42,10 @@ type SnapshotLoadParams struct {
 	SnapshotPath        string            `json:"snapshot_path"`
 	MemBackend          *MemBackend       `json:"mem_backend,omitempty"`
 	MemFilePath         string            `json:"mem_file_path,omitempty"`
-	EnableDiffSnapshots bool              `json:"enable_diff_snapshots,omitempty"`
-	TrackDirtyPages     bool              `json:"track_dirty_pages,omitempty"`
-	ResumeVM            bool              `json:"resume_vm,omitempty"`
-	ClockRealtime       bool              `json:"clock_realtime,omitempty"`
+	EnableDiffSnapshots bool              `json:"enable_diff_snapshots"`
+	TrackDirtyPages     bool              `json:"track_dirty_pages"`
+	ResumeVM            bool              `json:"resume_vm"`
+	ClockRealtime       bool              `json:"clock_realtime"`
 	HugePages           string            `json:"huge_pages,omitempty"` // Snapshot|None|Transparent|2M
 	NetworkOverrides    []NetworkOverride `json:"network_overrides,omitempty"`
 	DriveOverrides      []DriveOverride   `json:"drive_overrides,omitempty"`

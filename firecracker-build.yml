@@ -1,0 +1,112 @@
+# firecracker-build.yml — BUILD only. Updated from old docs/koto.full.yml (shop).
+# Build:  koto build -f firecracker-build.yml .
+# Run:    koto apply -f firecracker.yml   (missing images: plain error; explicit: koto apply --build -f firecracker.yml)
+# networking.firewall here is the baseline BAKED into each image (immutable
+# in-guest); firecracker.yml carries the host-operator mutable layer.
+# No Dockerfile: YAML recipe only (from/packages/copy/run).
+# Bases pull from docker.io/ghcr.io on first build (koto pull). No koto registry.
+# report and queue build locally from node/redis bases in this file.
+koto: 1
+name: shop
+images:
+  report:
+    from: oci://node:20-alpine
+    format: ext4
+    size: 1G
+    strip: [/usr/share/doc, /usr/share/man, /usr/share/locale, /var/cache]
+    keep: [/usr/share/zoneinfo/UTC]
+    copy:
+      - src: ./examples/full/api
+        dst: /app
+    cmd: ["node", "/app/report.js"]
+    labels: {team: data}
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp"]
+        allow_in: []
+  app:
+    from: oci://node:20-alpine
+    format: squashfs
+    squashfs_comp: zstd
+    args: {NODE_ENV: production}
+    packages: [ca-certificates, tini]
+    copy:
+      - src: ./examples/full/api
+        dst: /app
+    env: {NODE_ENV: production}
+    user: node
+    workdir: /app
+    exposed: ["8080/tcp"]
+    stopsignal: SIGTERM
+    entrypoint: ["/sbin/tini", "--"]
+    cmd: ["node", "/app/server.js"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels: {org.opencontainers.image.source: "https://github.com/coffeeinit/koto"}
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp", "10.20.0.11/32:6379/tcp", "10.20.0.13/32:5672/tcp"]
+        allow_in: ["10.20.0.0/24:8080/tcp"]
+  web-static:
+    from: oci://nginx:alpine
+    format: squashfs
+    squashfs_comp: lz4
+    copy:
+      - src: ./examples/full/web
+        dst: /usr/share/nginx/html
+      - src: ./examples/full/nginx.conf
+        dst: /etc/nginx/nginx.conf
+        mode: "0444"
+    exposed: ["80/tcp"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.12/32:8080/tcp"]
+        allow_in: ["0.0.0.0/0:80/tcp"]
+  db:
+    from: oci://postgres:16-alpine
+    format: ext4
+    size: 2G
+    env: {POSTGRES_DB: app, POSTGRES_USER: app, PGDATA: /var/lib/postgresql/data/pgdata}
+    exposed: ["5432/tcp"]
+    volumes: [/var/lib/postgresql/data]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:5432/tcp"]
+  cache:
+    from: oci://redis:7-alpine
+    format: squashfs
+    cmd: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    exposed: ["6379/tcp"]
+    volumes: [/data]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:6379/tcp"]
+  queue:
+    from: oci://redis:7-alpine
+    cmd: ["redis-server", "--port", "5672", "--appendonly", "yes"]
+    format: squashfs
+    exposed: ["5672/tcp"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: []
+        allow_in: ["10.20.0.12/32:5672/tcp"]
+  adminer:
+    from: oci://docker.io/library/adminer:4
+    format: squashfs
+    exposed: ["8080/tcp"]
+    networking:
+      firewall:
+        mode: allowlist
+        allow_out: ["10.20.0.10/32:5432/tcp"]
+        allow_in: ["10.20.0.1/32:8080/tcp"]

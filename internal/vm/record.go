@@ -55,6 +55,7 @@ type TmpfsMount struct {
 type VMPmemConfig struct {
 	ID          string          `json:"ID"`
 	PathOnHost  string          `json:"PathOnHost"`
+	Volume      string          `json:"Volume,omitempty"` // koto volume backing PathOnHost
 	RootDevice  bool            `json:"RootDevice,omitempty"`
 	ReadOnly    bool            `json:"ReadOnly,omitempty"`
 	RateLimiter *fc.RateLimiter `json:"RateLimiter,omitempty"`
@@ -118,12 +119,13 @@ type SerialConfig struct {
 
 // MMDSConfig stores MMDS settings persisted on the VM record.
 type MMDSConfig struct {
-	Enabled        bool     `json:"Enabled,omitempty"`
-	Version        string   `json:"Version,omitempty"` // V1|V2
-	IPv4Address    string   `json:"IPv4Address,omitempty"`
-	Interfaces     []string `json:"Interfaces,omitempty"`
-	ImdsCompat     bool     `json:"ImdsCompat,omitempty"`
-	DisableHostGet bool     `json:"DisableHostGet,omitempty"`
+	Enabled        bool           `json:"Enabled,omitempty"`
+	Version        string         `json:"Version,omitempty"` // V1|V2
+	IPv4Address    string         `json:"IPv4Address,omitempty"`
+	Interfaces     []string       `json:"Interfaces,omitempty"`
+	ImdsCompat     bool           `json:"ImdsCompat,omitempty"`
+	DisableHostGet bool           `json:"DisableHostGet,omitempty"`
+	Data           map[string]any `json:"Data,omitempty"` // seeded via PUT /mmds at boot
 }
 
 // EnclaveConfig stores Firecracker enclave configuration (v1.19.0).
@@ -141,10 +143,11 @@ const RecordSchemaVersion = 1
 
 type KotoVM struct {
 	SchemaVersion    int                   `json:"schema_version,omitempty"`
+	ID               string                `json:"ID,omitempty"` // stable object ID; short form in ps, prefix accepted
 	Name             string                `json:"Name"`
 	Hostname         string                `json:"Hostname"`
 	Image            string                `json:"Image"`
-	State            string                `json:"State"` // created|running|paused|exited
+	State            string                `json:"State"` // created|starting|running|paused|hibernated|exited
 	CPUs             int                   `json:"CPUs"`
 	MemoryMiB        int                   `json:"MemoryMiB"`
 	SMT              bool                  `json:"SMT,omitempty"`
@@ -209,6 +212,7 @@ type KotoVM struct {
 	TxRateLimiter    *fc.RateLimiter       `json:"TxRateLimiter,omitempty"`   // eth0 tx_rate_limiter
 	Eth0MTU          int                   `json:"Eth0MTU,omitempty"`         // eth0 mtu
 	Eth0DmbSizeMiB   int                   `json:"Eth0DmbSizeMiB,omitempty"`  // eth0 dmb_size_mib
+	Eth0HostDev      string                `json:"Eth0HostDev,omitempty"`     // eth0 host_dev_name override (default: generated TAP name)
 	Logger           *LoggerConfig         `json:"Logger,omitempty"`
 	Metrics          *MetricsConfig        `json:"Metrics,omitempty"`
 	Network          string                `json:"Network"`
@@ -219,16 +223,27 @@ type KotoVM struct {
 	EgressAllow      []string              `json:"EgressAllow,omitempty"`
 	EgressDeny       []string              `json:"EgressDeny,omitempty"`
 	InboundAllow     []string              `json:"InboundAllow,omitempty"`
-	IsolateLocalhost *bool                 `json:"IsolateLocalhost,omitempty"`
-	Restart          string                `json:"Restart"`
-	AutoRemove       bool                  `json:"AutoRemove,omitempty"`
-	PID              int                   `json:"PID,omitempty"`   // supervisor pid
-	FCPID            int                   `json:"FCPID,omitempty"` // firecracker pid
-	ExitCode         *int                  `json:"ExitCode,omitempty"`
-	StopRequested    bool                  `json:"StopRequested,omitempty"`
-	CreatedAt        string                `json:"CreatedAt"`
-	StartedAt        string                `json:"StartedAt,omitempty"`
-	FinishedAt       string                `json:"FinishedAt,omitempty"`
+	// BakedFirewall* is the image networking.firewall baseline
+	// captured at create (from Egress/EgressAllow/InboundAllow).
+	// FirewallOverride is the host-operator live override; nil means
+	// the baked baseline is effective. See vm/firewall_override.go.
+	BakedFirewallMode     string                    `json:"BakedFirewallMode,omitempty"`
+	BakedFirewallAllowOut []string                  `json:"BakedFirewallAllowOut,omitempty"`
+	BakedFirewallAllowIn  []string                  `json:"BakedFirewallAllowIn,omitempty"`
+	FirewallOverride      *network.FirewallOverride `json:"FirewallOverride,omitempty"`
+	Profile               string                    `json:"Profile,omitempty"` // e.g. ai-agent
+	TTLSeconds            int                       `json:"TTLSeconds,omitempty"`
+	IsolateLocalhost      *bool                     `json:"IsolateLocalhost,omitempty"`
+	Restart               string                    `json:"Restart"`
+	AutoRemove            bool                      `json:"AutoRemove,omitempty"`
+	PID                   int                       `json:"PID,omitempty"`   // supervisor pid
+	FCPID                 int                       `json:"FCPID,omitempty"` // firecracker pid
+	ExitCode              *int                      `json:"ExitCode,omitempty"`
+	ExitReason            string                    `json:"ExitReason,omitempty"` // why exited (boot error / guest exit code / stopped)
+	StopRequested         bool                      `json:"StopRequested,omitempty"`
+	CreatedAt             string                    `json:"CreatedAt"`
+	StartedAt             string                    `json:"StartedAt,omitempty"`
+	FinishedAt            string                    `json:"FinishedAt,omitempty"`
 }
 
 // Dir returns the folder of one VM.
@@ -258,12 +273,52 @@ type VMInterface struct {
 	TxRateLimiter *fc.RateLimiter `json:"TxRateLimiter,omitempty"`
 }
 
-// VsockIDOf returns the vsock device id (default vsock0).
+// VsockIDOf returns the vsock device id (default vsock0), sanitized
+// to the Firecracker id (api-vsock -> api_vsock).
 func VsockIDOf(v *KotoVM) string {
 	if v.VsockID != "" {
-		return v.VsockID
+		return fc.SanitizeID(v.VsockID)
 	}
 	return "vsock0"
+}
+
+// CanonicalizeIDs rewrites every Firecracker device id on the record
+// to its sanitized form (api-data -> api_data, api-vsock ->
+// api_vsock, net-1 -> net_1): drives, pmem, device-passthrough,
+// extra interfaces, vsock and MMDS interface refs. User YAML and
+// pre-sanitize records may carry hyphenated ids; Firecracker only
+// accepts [A-Za-z0-9_]+, so koto canonicalizes instead of
+// rejecting. Called on read (existing records heal in memory, next
+// Save persists) and on Save (new records store canonical ids).
+func (v *KotoVM) CanonicalizeIDs() {
+	if v.VsockID != "" {
+		v.VsockID = fc.SanitizeID(v.VsockID)
+	}
+	for i := range v.Mounts {
+		if v.Mounts[i].DriveID != "" {
+			v.Mounts[i].DriveID = fc.SanitizeID(v.Mounts[i].DriveID)
+		}
+	}
+	for i := range v.Pmem {
+		if v.Pmem[i].ID != "" {
+			v.Pmem[i].ID = fc.SanitizeID(v.Pmem[i].ID)
+		}
+	}
+	for i := range v.Passthrough {
+		if v.Passthrough[i].ID != "" {
+			v.Passthrough[i].ID = fc.SanitizeID(v.Passthrough[i].ID)
+		}
+	}
+	for i := range v.ExtraInterfaces {
+		if v.ExtraInterfaces[i].ID != "" {
+			v.ExtraInterfaces[i].ID = fc.SanitizeID(v.ExtraInterfaces[i].ID)
+		}
+	}
+	if v.MMDS != nil {
+		for i, id := range v.MMDS.Interfaces {
+			v.MMDS.Interfaces[i] = fc.SanitizeID(id)
+		}
+	}
 }
 
 // VsockCIDOf returns the guest vsock CID (default 3).
@@ -362,13 +417,36 @@ func ReadRecord(name string) (*KotoVM, error) {
 	if v.SchemaVersion > RecordSchemaVersion {
 		return nil, errs.Fail(errs.ExitFailed, "vm %q record schema_version %d is newer than this koto understands (%d); upgrade koto", name, v.SchemaVersion, RecordSchemaVersion)
 	}
+	v.CanonicalizeIDs() // heal hyphenated device ids from older records
 	return &v, nil
 }
 
-// Load reads a VM record and fixes the state when its supervisor has died.
+// Load reads a VM record by canonical name or unique ID prefix and
+// fixes the state when its supervisor has died. Exact name wins; an
+// ambiguous prefix errors naming every candidate. A present but
+// corrupt record is reported as corrupt, never masked by resolving
+// the name as some other VM's ID prefix. Callers must use the
+// returned Name (canonical) for paths, locks and messages.
 func Load(name string) (*KotoVM, error) {
 	if err := util.ValidName("vm", name); err != nil {
 		return nil, err
+	}
+	if _, err := ReadRecord(name); err != nil {
+		if errs.CodeOf(err) != errs.ExitNotFound {
+			return nil, err
+		}
+		var refs []util.IDRef
+		for _, cand := range List() {
+			refs = append(refs, util.IDRef{Name: cand.Name, ID: cand.ID})
+		}
+		match, found, rerr := util.ResolveID("vm", name, refs)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if !found {
+			return nil, err
+		}
+		name = match.Name
 	}
 	v, err := ReadRecord(name)
 	if err != nil {
@@ -380,13 +458,28 @@ func Load(name string) (*KotoVM, error) {
 
 // Refresh sets the state to exited when the supervisor process is gone.
 func (v *KotoVM) Refresh() {
+	if v.State == "starting" && v.PID > 0 && !util.PidAlive(v.PID) {
+		// Supervisor died during boot: never leave a VM stuck in
+		// starting (invisible-or-lying ps). PID 0 is the spawn
+		// window before the supervisor records itself; leave it.
+		v.State = "exited"
+		v.FCPID = 0
+		// ExitCode stays nil: supervisor death has no guest code;
+		// never fabricate one.
+		if v.ExitReason == "" {
+			v.ExitReason = "supervisor died during start (koto logs " + v.Name + ")"
+		}
+		if v.FinishedAt == "" {
+			v.FinishedAt = util.NowStamp()
+		}
+		_ = Save(v)
+		return
+	}
 	if (v.State == "running" || v.State == "paused") && !util.PidMatches(v.PID, "supervisor", v.Name) {
 		v.State = "exited"
 		v.FCPID = 0
-		if v.ExitCode == nil {
-			c := 137
-			v.ExitCode = &c
-		}
+		// ExitCode stays nil: supervisor death has no guest code;
+		// never fabricate one.
 		if v.FinishedAt == "" {
 			v.FinishedAt = util.NowStamp()
 		}
@@ -394,9 +487,34 @@ func (v *KotoVM) Refresh() {
 	}
 }
 
-// Save writes vm.json, stamping the current schema version.
+// Save writes vm.json (0600 via WriteJSON), stamping the current
+// schema version. The baked firewall baseline is captured here, on
+// first save, so every creation path (run/create/clone/apply/
+// compose) records it and a later host override can always reset to
+// the original. Egress/EgressAllow/InboundAllow are never mutated
+// by an override, so capture can never absorb override state.
 func Save(v *KotoVM) error {
+	v.CanonicalizeIDs()
+	if v.ID == "" {
+		v.ID = util.NewID() // backfill existing records on first save
+	}
+	for i := range v.Mounts {
+		if v.Mounts[i].DriveID == "" {
+			// Every drive gets a stable FC-legal ID.
+			base := v.Mounts[i].Volume
+			if base == "" {
+				base = "mount"
+			}
+			v.Mounts[i].DriveID = fc.SanitizeID(base)
+			if v.Mounts[i].DriveID == "mount" {
+				v.Mounts[i].DriveID = fmt.Sprintf("mount_%d", i)
+			}
+		} else {
+			v.Mounts[i].DriveID = fc.SanitizeID(v.Mounts[i].DriveID)
+		}
+	}
 	v.SchemaVersion = RecordSchemaVersion
+	v.CaptureBakedFirewall()
 	return util.WriteJSON(JSONPath(v.Name), v)
 }
 
@@ -413,6 +531,10 @@ func List() []*KotoVM {
 		// folder: acting on them would touch another VM's folder. Load(name)
 		// surfaces the corruption for a named VM.
 		if util.ReadJSON(JSONPath(e.Name()), &v) == nil && v.Name == e.Name() {
+			v.CanonicalizeIDs()
+			if v.ID == "" {
+				_ = Save(&v) // backfill ID for pre-ID records
+			}
 			v.Refresh()
 			out = append(out, &v)
 		}
@@ -421,9 +543,15 @@ func List() []*KotoVM {
 	return out
 }
 
-// TapName returns the host tap device name for a VM (at most 15 characters).
-// TapName returns a deterministic, unique host TAP name (15 characters max).
-func (v *KotoVM) TapName() string { return TapNameFor(v.Name, 0) }
+// TapName returns the host tap device name for a VM: the explicit
+// eth0 host_dev_name when set, else a deterministic generated name
+// (15 characters max).
+func (v *KotoVM) TapName() string {
+	if v.Eth0HostDev != "" {
+		return v.Eth0HostDev
+	}
+	return TapNameFor(v.Name, 0)
+}
 
 // TapNameFor returns the tap for eth<idx> (0 = primary).
 func TapNameFor(name string, idx int) string {
@@ -476,7 +604,7 @@ func RestartableNames() []string {
 	var names []string
 	for _, v := range List() {
 		if v.Restart != "" && v.Restart != "no" && !v.StopRequested &&
-			v.State != "running" && v.State != "paused" {
+			v.State != "starting" && v.State != "running" && v.State != "paused" {
 			names = append(names, v.Name)
 		}
 	}
@@ -489,6 +617,7 @@ func CleanupVM(v *KotoVM) {
 		return
 	}
 	v.Ports = network.PortsDown(v.Ports)
+	network.RemoveVMFirewall(v.Name, v.IP)
 	for _, e := range v.ExtraInterfaces {
 		if e.HostDev != "" {
 			network.VMNetDown(e.HostDev)

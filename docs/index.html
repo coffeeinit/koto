@@ -111,8 +111,8 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
             <div>
               <h3>Build and install (static, it also runs as PID 1 in each VM)</h3>
               <div class="term">
-                <pre><span class="p">$</span> CGO_ENABLED=0 go build -o koto .
-<span class="p">$</span> sudo install -m 0755 koto /usr/local/bin/koto</pre>
+                <pre><span class="p">$</span> CGO_ENABLED=0 go build -o koto ./cmd/koto
+<span class="p">$</span> sudo install -m 0755 koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto</pre>
               </div>
             </div>
           </div>
@@ -155,7 +155,7 @@ section#how{background:#111;color:#fff}#how .eyebrow{border-color:#666}#how>.wra
             <p>ext4 volumes survive VM removal. Create, resize, clone, check and attach them.</p>
           </div>
           <div class="card"><b>YAML + packer builds</b>
-            <p>Build from <code>koto.yml</code>, zero-config packer (JS/PHP/Python), a GitHub URL, or pull OCI images. No Dockerfile, no BuildKit/Railpack.</p>
+            <p>Build from <code>firecracker.yml</code>, zero-config packer (JS/PHP/Python), a GitHub URL, or pull OCI images. No Dockerfile, no BuildKit/Railpack.</p>
           </div>
           <div class="card"><b>Networking built in</b>
             <p>Every VM gets its own IP on 10.44.0.0/16. Publish ports with <code>-p host:guest</code>.</p>

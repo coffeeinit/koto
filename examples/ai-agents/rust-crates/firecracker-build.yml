@@ -1,0 +1,20 @@
+# POLICY TEMPLATE: copy your agent binary to /app; base has no toolchain.
+# Image build only: koto build -f firecracker-build.yml -t rust-crates:latest .
+# networking.firewall here = baseline baked into the image.
+# Rust agent: crates.io index+downloads only.
+# Policy is baked into the image: wherever this image runs, only
+# these hosts are reachable. Immutable at runtime; change = edit + rebuild.
+name: rust-crates
+tag: latest
+from: oci://distroless/cc
+format: squashfs
+cmd: ["/app"]
+profile: ai-agent
+networking:
+  firewall:
+    mode: allowlist
+    allow_out:
+      - "crates.io:443"
+      - "index.crates.io:443"
+      - "static.crates.io:443"
+    allow_in: []

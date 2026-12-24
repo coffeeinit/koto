@@ -1,41 +1,112 @@
 package vm
 
 import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/network"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
+// portJSON is the stable --json shape for port ls/inspect (UI-ready;
+// fields never rename). ID round-trips into port inspect/update/rm.
+type portJSON struct {
+	VM        string `json:"vm"`
+	HostIP    string `json:"host_ip"`
+	HostPort  int    `json:"host_port"`
+	GuestPort int    `json:"guest_port"`
+	Protocol  string `json:"protocol"`
+	ID        string `json:"id"`
+	Mapping   string `json:"mapping"`
+}
+
+func toPortJSON(vmName string, p network.PortMap) portJSON {
+	id := fmt.Sprintf("%d/%s", p.Host, p.Proto)
+	if p.HostIP != "" {
+		id = fmt.Sprintf("%s:%d/%s", p.HostIP, p.Host, p.Proto)
+	}
+	return portJSON{VM: vmName, HostIP: p.HostIP, HostPort: p.Host,
+		GuestPort: p.Guest, Protocol: p.Proto, ID: id, Mapping: p.String()}
+}
+
+// splitPortJSONFlag extracts --json anywhere in args.
+func splitPortJSONFlag(args []string, usage string) (pos []string, asJSON bool, err error) {
+	for _, a := range args {
+		switch {
+		case a == "--json":
+			asJSON = true
+		case strings.HasPrefix(a, "-"):
+			return nil, false, errs.Fail(errs.ExitUsage, "%s", usage)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	return pos, asJSON, nil
+}
+
+func printPortJSON(v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
 // PortGroup implements koto port ls|publish|inspect|update|rm.
 func PortGroup(rest []string) error {
 	if len(rest) == 0 {
 		rest = []string{"ls"} // spec §22: bare `koto port` is `koto port ls`
 	}
+	if rest[0] == "--json" {
+		rest = append([]string{"ls"}, rest...)
+	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
 	case "ls":
-		if len(args) > 1 {
+		pos, asJSON, err := splitPortJSONFlag(args, cli.UsagePortLs)
+		if err != nil {
+			return err
+		}
+		if len(pos) > 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsagePortLs)
 		}
+		out := []portJSON{}
 		for _, v := range List() {
-			if len(args) == 1 && v.Name != args[0] {
+			if len(pos) == 1 && v.Name != pos[0] {
 				continue
 			}
 			for _, p := range v.Ports {
-				util.Outf("%s:%s", v.Name, p.String())
+				if asJSON {
+					out = append(out, toPortJSON(v.Name, p))
+				} else {
+					util.Outf("%s:%s", v.Name, p.String())
+				}
 			}
+		}
+		if asJSON {
+			return printPortJSON(out) // [] when none, never null
 		}
 		return nil
 	case "publish":
 		return portPublish(args)
 	case "inspect":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsagePortInspect)
-		}
-		v, p, _, err := findPort(args[0])
+		pos, asJSON, err := splitPortJSONFlag(args, cli.UsagePortInspect)
 		if err != nil {
 			return err
+		}
+		if len(pos) != 1 {
+			return errs.Fail(errs.ExitUsage, cli.UsagePortInspect)
+		}
+		v, p, _, err := findPort(pos[0])
+		if err != nil {
+			return err
+		}
+		if asJSON {
+			return printPortJSON(toPortJSON(v.Name, p))
 		}
 		util.Outf("%s %s", v.Name, p.String())
 		return nil
@@ -47,11 +118,18 @@ func PortGroup(rest []string) error {
 		}
 		return portRemove(args[0])
 	}
-	// Spec/Docker form: bare `koto port NAME` lists that VM's ports.
+	// Spec/Docker form: bare `koto port NAME [--json]` lists that VM's ports.
+	if len(args) == 1 && args[0] == "--json" {
+		if _, err := Load(verb); err == nil {
+			return PortGroup([]string{"ls", verb, "--json"})
+		}
+		return errs.NotFound("vm", verb)
+	}
 	if len(args) == 0 {
 		if _, err := Load(verb); err == nil {
 			return PortGroup([]string{"ls", verb})
 		}
+		return errs.NotFound("vm", verb)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown port command %q", verb)
 }
@@ -64,12 +142,27 @@ func PortForward(rest []string) error {
 	return PortGroup(append([]string{"publish"}, rest...))
 }
 
+// portHolderState: only a live (or starting) VM holds a host port.
+func portHolderState(state string) bool {
+	switch state {
+	case "running", "starting", "paused":
+		return true
+	}
+	return false
+}
+
 // checkPortConflict fails if pm claims a host endpoint another published
 // port already holds. excludeVM/excludeIndex skip the port being updated
 // (pass -1 to exclude nothing). Bind IPs are honoured: the same host port
 // on two different specific IPs does not conflict, a wildcard bind does.
-func checkPortConflict(pm network.PortMap, excludeVM string, excludeIndex int) error {
+// liveOnly=true (run/create): exited VM holds no host port.
+// liveOnly=false (port publish/update): record-level reservation
+// still conflicts, so two records cannot claim one endpoint.
+func checkPortConflict(pm network.PortMap, excludeVM string, excludeIndex int, liveOnly bool) error {
 	for _, other := range List() {
+		if liveOnly && !portHolderState(other.State) {
+			continue // exited/stopped VM holds no host port
+		}
 		for i, existing := range other.Ports {
 			if other.Name == excludeVM && i == excludeIndex {
 				continue
@@ -97,14 +190,14 @@ func liveNetwork(v *KotoVM) (*network.Network, error) {
 }
 
 func portPublish(args []string) error {
+	if len(args) != 2 {
+		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
+	}
 	lock, err := lockPorts()
 	if err != nil {
 		return err
 	}
 	defer unlockPorts(lock)
-	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsagePortPublish)
-	}
 	v, err := Load(args[0])
 	if err != nil {
 		return err
@@ -113,7 +206,7 @@ func portPublish(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPortConflict(pm, "", -1); err != nil {
+	if err := checkPortConflict(pm, "", -1, false); err != nil {
 		return err
 	}
 	n, err := liveNetwork(v)
@@ -138,14 +231,14 @@ func portPublish(args []string) error {
 }
 
 func portUpdate(args []string) error {
+	if len(args) != 2 {
+		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
+	}
 	lock, err := lockPorts()
 	if err != nil {
 		return err
 	}
 	defer unlockPorts(lock)
-	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsagePortUpdate)
-	}
 	v, old, index, err := findPort(args[0])
 	if err != nil {
 		return err
@@ -154,7 +247,7 @@ func portUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPortConflict(pm, v.Name, index); err != nil {
+	if err := checkPortConflict(pm, v.Name, index, false); err != nil {
 		return err
 	}
 	// Validate the live-network prerequisites before removing the old
