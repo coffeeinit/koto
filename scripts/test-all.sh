@@ -344,3 +344,4 @@ log "PASS=$PASS FAIL=$FAIL SKIP=$SKIP mode=$MODE log=$LOG"
 [ ${#FAILED[@]} -gt 0 ] && log "failed: ${FAILED[*]}"
 [ ${#SKIPPED[@]} -gt 0 ] && printf 'skipped: %s\n' "${SKIPPED[@]}" | tee -a "$LOG"
 [ $FAIL -eq 0 ]
+
