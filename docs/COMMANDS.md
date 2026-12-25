@@ -82,7 +82,7 @@ Total: **376 commands** — 201 implemented+tested, 90 implemented-untested, 85 
 
 | Command | Status |
 |---|---|
-| `koto cp` | blocked-no-kvm |
+| `koto cp` | removed: bare VM, scp root@<vm-ip> yourself |
 
 ## cpu-template (3)
 
@@ -132,7 +132,7 @@ Total: **376 commands** — 201 implemented+tested, 90 implemented-untested, 85 
 
 | Command | Status |
 |---|---|
-| `koto exec` | blocked-no-kvm |
+| `koto exec` | removed: bare VM, ssh root@<vm-ip> yourself |
 
 ## firecracker (6)
 
@@ -186,7 +186,7 @@ Total: **376 commands** — 201 implemented+tested, 90 implemented-untested, 85 
 | `koto image load` | implemented+tested |
 | `koto image ls` | implemented+tested |
 | `koto image ls-files` | implemented-untested |
-| `koto image mount` | implemented-untested |
+| `koto image mount` | removed: offline image file only, guest files via ssh |
 | `koto image promote` | implemented-untested |
 | `koto image prune` | implemented-untested |
 | `koto image pull` | implemented+tested |
@@ -661,13 +661,13 @@ Total: **376 commands** — 201 implemented+tested, 90 implemented-untested, 85 
 | `koto volume backup` | implemented-untested |
 | `koto volume check` | implemented+tested |
 | `koto volume clone` | implemented-untested |
-| `koto volume cp` | implemented+tested |
+| `koto volume cp` | removed: no host in-place guest edit, scp yourself / volume backup-restore-clone whole file |
 | `koto volume create` | implemented+tested |
 | `koto volume detach` | implemented+tested |
 | `koto volume format` | implemented-untested |
 | `koto volume inspect` | implemented+tested |
 | `koto volume ls` | implemented+tested |
-| `koto volume mount` | implemented-untested |
+| `koto volume mount` | removed: offline volume file only, guest files via ssh |
 | `koto volume prune` | implemented-untested |
 | `koto volume resize` | implemented+tested |
 | `koto volume restore` | implemented+tested |

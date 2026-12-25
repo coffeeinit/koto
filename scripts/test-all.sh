@@ -147,7 +147,7 @@ EOF
     skip help-inventory "docs/COMMANDS.md not found (run from repo)"
   fi
   # Executed-never list: help-covered above, real run needs a reason.
-  for c in "exec/cp/stats/top/debug/agent (guest agent, clear error)" \
+  for c in "exec/cp/agent (removed, ssh root@vm-ip yourself)" \
            "image pull (registry network)" "vm passthrough (hardware)" \
            "system prune (destructive)" "host install (destructive)"; do
     skip "exec:$c" "help-tested only; not executed blind"

@@ -98,8 +98,8 @@ func ImageGroup(rest []string, deps Deps) error {
 		return SaveCmd(args)
 	case "load":
 		return LoadCmd(args)
-	case "mount", "unmount":
-		return mountImage(verb, args)
+	case "mount", "unmount", "cat", "ls-files":
+		return errs.Fail(errs.ExitUsage, "koto image %s removed: no host mount/read/edit of guest files; offline image file only (koto image export-rootfs/save), live guest files via ssh root@<vm-ip> yourself", verb)
 	case "convert":
 		return ConvertCmd(args)
 	case "instances":
@@ -137,8 +137,6 @@ func ImageGroup(rest []string, deps Deps) error {
 		}
 		util.Outf("%s", img.Ref().String())
 		return nil
-	case "cat", "ls-files":
-		return imageFileCmd(verb, args)
 	case "export-rootfs":
 		var output string
 		fs := cli.NewFlags()
@@ -477,33 +475,6 @@ func historyCmd(args []string) error {
 	return cli.RenderRows(rows, []cli.Column{{Key: "Step", Header: "STEP"}, {Key: "Command", Header: "COMMAND"}, {Key: "Size", Header: "SIZE"}}, cli.ListFlags{}, "Step")
 }
 
-func mountImage(verb string, args []string) error {
-	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, cli.UsageImage72F4, verb)
-	}
-	img, err := ResolveImage(args[0])
-	if err != nil {
-		return err
-	}
-	mountDir := filepath.Join(state.StatePath("tmp"), "image-"+img.ID)
-	if verb == "mount" {
-		if err := os.MkdirAll(mountDir, 0o700); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		if err := util.RunTool("mount", "-t", "squashfs", "-o", "loop,ro", img.Rootfs(), mountDir); err != nil {
-			return err
-		}
-		util.Outf("%s", mountDir)
-		return nil
-	}
-	if err := util.RunTool("umount", mountDir); err != nil {
-		return err
-	}
-	_ = os.Remove(mountDir)
-	util.Outf("%s", mountDir)
-	return nil
-}
-
 func imageField(verb string, args []string) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageImage72F4, verb)
@@ -558,38 +529,5 @@ func imageLabel(verb string, args []string) error {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
 	util.Outf("%s", img.Ref().String())
-	return nil
-}
-
-func imageFileCmd(verb string, args []string) error {
-	if len(args) != 2 {
-		return errs.Fail(errs.ExitUsage, cli.UsageImage8825, verb)
-	}
-	img, err := ResolveImage(args[0])
-	if err != nil {
-		return err
-	}
-	p, err := util.LookTool("unsquashfs")
-	if err != nil {
-		return err
-	}
-	if verb == "cat" {
-		tmp := state.StatePath("tmp", "image-cat-"+util.RandSuffix(6))
-		if err := util.RunTool(p, "-d", tmp, "-q", img.Rootfs(), strings.TrimPrefix(args[1], "/")); err != nil {
-			return err
-		}
-		defer os.RemoveAll(tmp)
-		data, err := os.ReadFile(filepath.Join(tmp, strings.TrimPrefix(args[1], "/")))
-		if err != nil {
-			return errs.Fail(errs.ExitNotFound, "path %q not found in %s", args[1], img.Ref().String())
-		}
-		_, err = os.Stdout.Write(data)
-		return err
-	}
-	out, err := util.RunToolOut(p, "-ll", img.Rootfs(), strings.TrimPrefix(args[1], "/"))
-	if err != nil {
-		return err
-	}
-	fmt.Print(out)
 	return nil
 }

@@ -62,7 +62,7 @@ func TestSwagger119AllEndpoints(t *testing.T) {
 		func() error { return c.SetState("Paused") },
 		func() error { _, e := c.GetVmConfig(); return e },
 		func() error { return c.PutVsock(Vsock{}) },
-		// GET-only helpers beyond swagger writes, exercised for completeness:
+		// PUT-only reads via GET /vm/config (no invented GET endpoints):
 		func() error { _, e := c.GetBootSource(); return e },
 		func() error { _, e := c.GetCpuConfig(); return e },
 		func() error { _, e := c.GetEntropy(); return e },
@@ -92,6 +92,11 @@ func TestSwagger119AllEndpoints(t *testing.T) {
 	for _, w := range want {
 		if !seen[w] {
 			missing = append(missing, w)
+		}
+	}
+	for _, bad := range []string{"GET /boot-source", "GET /cpu-config", "GET /entropy"} {
+		if seen[bad] {
+			t.Fatalf("invented endpoint used: %s (official PUT-only, read via /vm/config)", bad)
 		}
 	}
 	sort.Strings(missing)

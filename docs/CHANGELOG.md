@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.0-beta.3 — translator complete
+
+exec/cp + volume cp removed (bare VM, ssh/scp root@vm-ip yourself, no host in-place guest edit; tar = whole offline disk/image files only, commit/export/clone carry stopped VM disk), host stats/top/health/debug, container group, builder prune, Firecracker audit 28 API/15 yml, kernel bake + firewall packet + v1 verify scripts. Exactly 2 extras: build ext4/squashfs + networking.firewall.
+
 ## v1.0.0-beta.2 — official-only internals, full Docker-v1 surface
 
 - **One file, official only.** `firecracker.yml` is Firecracker

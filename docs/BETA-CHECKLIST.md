@@ -1,4 +1,4 @@
-# Koto beta checklist (v1.0.0-beta.2)
+# Koto beta checklist (v1.0.0-beta.3)
 
 Run on a real KVM host before tagging. One script, summary only:
 
@@ -7,7 +7,7 @@ go vet ./...
 go test -p 1 ./...
 bash scripts/test-all.sh --full   # real VMs; needs root + KVM + firecracker
 koto doctor
-koto version                      # 1.0.0-beta.2
+koto version                      # 1.0.0-beta.3
 ```
 
 Manual spot checks:
@@ -22,6 +22,6 @@ Manual spot checks:
       deny runs print no DNS daemon warning.
 - [ ] Volume persists across stop/start; network create/inspect/rm;
       system df/prune; snapshot create/restore.
-- [ ] `koto exec VM true` exits with the clear guest-agent error.
+- [ ] `koto exec/cp VM` clear-error removed; `ssh root@<vm-ip>` yourself works on ssh-alpine. `koto stats/top/health/debug VM` host-side.
 - [ ] Published port `-p 127.0.0.1:8080:80` reachable only with
       baked allow_in for it.

@@ -4,8 +4,8 @@ package main
 // of the official-only internals (one firecracker.yml: Firecracker
 // FullVmConfiguration + build + networking.firewall, guest
 // /sbin/init, no guest agent). Compose/apply map to that one file's
-// single VM; guest-agent verbs (exec/cp/stats/top/debug) are the
-// only clear-error surface, in removed.go.
+// single VM; exec/cp/agent clear-error removed (bare VM, ssh
+// root@<vm-ip> yourself), stats/top/debug host-side.
 
 import (
 	"encoding/json"
@@ -432,8 +432,10 @@ func composeCmd(rest []string, c vm.Cmds) error {
 		return supervisor.CmdStop([]string{name})
 	case "start":
 		return supervisor.CmdStart([]string{name})
-	case "exec", "top":
+	case "exec":
 		return guestCmd(verb)(append([]string{name}, post...))
+	case "top":
+		return vm.StatsCmd([]string{name})
 	default:
 		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["compose"])
 	}

@@ -48,7 +48,7 @@ func (f *FlagSpec) Seen(names string) bool {
 }
 
 // StopAtPositional makes parsing stop at the first positional argument, so a
-// guest command keeps its own flags (koto run IMAGE cmd --flag, koto exec).
+// guest command keeps its own flags (koto run IMAGE cmd --flag).
 func (f *FlagSpec) StopAtPositional() { f.stopAtPos = true }
 
 // Bool registers one or more comma-separated boolean flag names.

@@ -102,7 +102,7 @@ koto kernel install fc-6.1 --file /path/to/vmlinux-6.1 --version 6.1 --default
 koto init --simple                 # writes a starter firecracker.yml
 koto build -f firecracker.yml -t py-sandbox:latest .
 koto run -d --name py-test -f firecracker.yml py-sandbox:latest
-koto exec py-test python3 --version
+koto ps  # guest IP; ssh yourself if image runs sshd: ssh root@<vm-ip>
 koto logs py-test
 koto stop py-test && koto rm py-test
 ```

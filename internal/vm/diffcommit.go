@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -21,9 +22,9 @@ type DiffEntry struct {
 }
 
 // VMDiff compares VM runtime config against its base image config.
-// The rootfs is read-only squashfs/ext4, so there is no writable-root
-// overlay to diff file-by-file; diff reports config drift plus mounts,
-// ports and volumes that a commit would capture.
+// Real microVM: guest files live inside the VM disk file, koto does
+// not open/edit/diff them in place on host (inspect via ssh in guest);
+// diff reports config drift plus mounts, ports and volumes only.
 func VMDiff(v *KotoVM) ([]DiffEntry, error) {
 	img, err := image.ResolveImage(v.Image)
 	if err != nil {
@@ -106,7 +107,7 @@ func DiffCmd(rest []string) error {
 		return nil
 	}
 	if len(diff) == 0 {
-		util.Outf("no config differences from %s (rootfs is read-only)", v.Image)
+		util.Outf("no config differences from %s (guest files not diffed on host; ssh into VM)", v.Image)
 		return nil
 	}
 	for _, d := range diff {
@@ -115,9 +116,11 @@ func DiffCmd(rest []string) error {
 	return nil
 }
 
-// CommitCmd implements koto vm commit NAME IMAGE. It creates a new image
-// record sharing the base rootfs (hardlink/copy) with the VM's runtime
-// config baked in — the honest equivalent for a read-only rootfs.
+// CommitCmd implements koto vm commit NAME IMAGE, real microVM way:
+// VM stopped first, then its own offline disk file is copied whole
+// host-side (per-VM rootfs.ext4 when present, else shared squashfs
+// base) into a new image. No guest file is opened or edited in
+// place, and never hardlinked: the VM disk keeps changing after.
 func CommitCmd(rest []string) error {
 	if len(rest) != 2 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmCommit)
@@ -125,6 +128,12 @@ func CommitCmd(rest []string) error {
 	v, err := Load(rest[0])
 	if err != nil {
 		return err
+	}
+	if v.State == "running" || v.State == "paused" {
+		return errs.Fail(errs.ExitFailed, "stop vm %s before commit: commit copies the offline disk file whole, it does not read/edit a live guest", v.Name)
+	}
+	if util.FileExists(filepath.Join(Dir(v.Name), "overlay.ext4")) {
+		return errs.Fail(errs.ExitFailed, "vm %s has a separate overlay.ext4 disk: commit will not merge/edit guest files on host; use koto vm export (tar carries rootfs+overlay+volumes whole) or an ext4 rootfs image", v.Name)
 	}
 	ref, err := image.ParseImageRef(rest[1])
 	if err != nil {
@@ -166,10 +175,20 @@ func CommitCmd(rest []string) error {
 		return err
 	}
 	src, dst := base.Rootfs(), img.Rootfs()
-	if err := os.Link(src, dst); err != nil {
-		if err := copyFileStreaming(src, dst); err != nil {
-			_ = os.RemoveAll(img.Dir())
-			return err
+	if vmDisk := filepath.Join(Dir(v.Name), "rootfs.ext4"); util.FileExists(vmDisk) {
+		src = vmDisk
+		img.RootfsFormat = "ext4"
+		dst = img.Rootfs()
+	}
+	if err := util.CloneFile(src, dst, 0o644); err != nil {
+		_ = os.RemoveAll(img.Dir())
+		return err
+	}
+	if digest, err := util.SHA256File(dst); err == nil {
+		img.Digest = digest
+		img.ID = util.ShortDigest(digest)
+		if st, err := os.Stat(dst); err == nil {
+			img.Size = st.Size()
 		}
 	}
 	if err := image.SaveImage(&img); err != nil {

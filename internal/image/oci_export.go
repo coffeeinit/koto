@@ -20,14 +20,13 @@ import (
 // Standard OCI export (pre-freeze major, v1.0): a koto image can leave
 // koto as a plain OCI image — rootfs files as one tar layer plus an OCI
 // image config — so Docker/any OCI tool can load and run it,
-// and `koto import`/`koto convert` can bring it back (repacking + reinstalling
-// /koto-init). The koto-native form (image.json + rootfs.squashfs layer)
+// and `koto import`/`koto convert` can bring it back (repacking a copy). The koto-native form (image.json + rootfs.squashfs layer)
 // stays the default for save because it round-trips the exact
 // microVM rootfs format; --oci/--format oci selects the standard form.
 
-// buildOCILayer extracts the image rootfs and tars it as one OCI layer.
-// /koto-init is removed: it is koto's guest PID 1, not part of the app
-// image, and koto reinstalls it on import/load.
+// buildOCILayer extracts a copy of the offline image rootfs and
+// tars it as one OCI layer; the stored rootfs file is never
+// edited in place. Legacy /koto-init in the copy is dropped.
 func buildOCILayer(img *Image) (layerTar []byte, diffID string, err error) {
 	tmp := state.StatePath("tmp", "oci-export-"+util.RandSuffix(8))
 	if err := os.MkdirAll(tmp, 0o700); err != nil {

@@ -1,0 +1,37 @@
+# SSH inside image, official isolated-machine way: guest /sbin/init
+# starts sshd; bare VM, user SSH/SCP themselves to guest IP.
+# Default user root; change user/key in image/sshd if wanted.
+# Build: koto build -f firecracker.yml --build-arg SSH_PUBKEY="$(cat ~/.ssh/id_ed25519.pub)" .
+# Run:   koto run -d -f firecracker.yml --name ssh-test
+# Use:   koto ps   (guest IP)
+#        ssh -i ~/.ssh/id_ed25519 root@<vm-ip> uname -a
+#        scp -i ~/.ssh/id_ed25519 ./file root@<vm-ip>:/root/file
+build:
+  name: ssh-alpine
+  tag: latest
+  from: oci://alpine:3.20
+  format: squashfs
+  args: {SSH_PUBKEY: ""}
+  packages: [openssh-server, openssh-keygen]
+  run:
+    - "mkdir -p /root/.ssh && chmod 700 /root/.ssh && printf '%s\\n' '${SSH_PUBKEY}' > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys"
+    - "printf 'PermitRootLogin prohibit-password\\nPasswordAuthentication no\\n' >> /etc/ssh/sshd_config"
+    - "rm -f /sbin/init && printf '#!/bin/sh\\nmount -t proc proc /proc 2>/dev/null; mount -t devpts devpts /dev/pts 2>/dev/null; ssh-keygen -A; exec /usr/sbin/sshd -D -e\\n' > /sbin/init && chmod +x /sbin/init"
+machine-config: {vcpu_count: 1, mem_size_mib: 256, smt: false}
+boot-source:
+  kernel_image_path: /var/koto/vmlinux
+  boot_args: "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/sbin/init"
+drives:
+  - drive_id: rootfs
+    path_on_host: ssh-alpine.squashfs
+    is_root_device: true
+    is_read_only: true
+network-interfaces:
+  - iface_id: eth0
+    host_dev_name: tap-ssh-alpine
+    guest_mac: "06:00:AC:10:00:03"
+networking:
+  firewall:
+    mode: allowlist
+    allow_out: []
+    allow_in: ["10.44.0.0/16:22/tcp"]

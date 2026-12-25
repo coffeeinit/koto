@@ -15,7 +15,11 @@ import (
 	"github.com/coffeeinit/koto/internal/volume"
 )
 
-// ExportCmd implements koto vm export NAME -o FILE. The tar holds vm.json, the volumes and the image.
+// ExportCmd implements koto vm export NAME -o FILE, real microVM
+// way: stopped VM only, tar carries whole offline disk files
+// host-side (vm rootfs.ext4/overlay.ext4 when present, volumes,
+// image rootfs) + vm.json. No guest file opened/edited in place;
+// live guest copy is user scp over ssh.
 func ExportCmd(rest []string) error {
 	var output string
 	fs := cli.NewFlags()
@@ -47,9 +51,18 @@ func ExportCmd(rest []string) error {
 	if err := util.TarAddFile(tw, "vm.json", JSONPath(v.Name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "export: %v", err)
 	}
+	for _, disk := range []string{"rootfs.ext4", "overlay.ext4"} {
+		diskPath := filepath.Join(Dir(v.Name), disk)
+		if util.FileExists(diskPath) {
+			if err := util.TarAddFile(tw, "vm/"+disk, diskPath); err != nil {
+				return errs.Fail(errs.ExitFailed, "export vm disk %s: %v", disk, err)
+			}
+		}
+	}
 	for _, m := range v.Mounts {
 		if m.Volume != "" {
-			if err := util.TarAddFile(tw, "volumes/"+m.Volume+".ext4", volume.Path(m.Volume)); err != nil {
+			volPath := volume.Path(m.Volume)
+			if err := util.TarAddFile(tw, "volumes/"+filepath.Base(volPath), volPath); err != nil {
 				return errs.Fail(errs.ExitFailed, "export volume %s: %v", m.Volume, err)
 			}
 		}
@@ -126,9 +139,22 @@ func ImportCmd(rest []string) error {
 	if err := Save(&v); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
+	for _, disk := range []string{"rootfs.ext4", "overlay.ext4"} {
+		src := filepath.Join(tmp, "vm", disk)
+		if util.FileExists(src) {
+			if err := util.CopyFile(src, filepath.Join(Dir(v.Name), disk), 0o600); err != nil {
+				return errs.Fail(errs.ExitFailed, "import vm disk %s: %v", disk, err)
+			}
+		}
+	}
 	volEntries, _ := os.ReadDir(filepath.Join(tmp, "volumes"))
 	for _, e := range volEntries {
-		name := strings.TrimSuffix(e.Name(), ".ext4")
+		ext := filepath.Ext(e.Name())
+		name := strings.TrimSuffix(e.Name(), ext)
+		format := strings.TrimPrefix(ext, ".")
+		if format == "" {
+			format = "ext4"
+		}
 		if util.FileExists(volume.Path(name)) {
 			return errs.Fail(errs.ExitFailed, "volume %q already exists on this host", name)
 		}
@@ -136,7 +162,7 @@ func ImportCmd(rest []string) error {
 			return errs.Fail(errs.ExitFailed, "import volume: %v", err)
 		}
 		st, _ := os.Stat(volume.Path(name))
-		_ = volume.Save(&volume.Volume{Name: name, Size: st.Size(), Created: util.NowStamp()})
+		_ = volume.Save(&volume.Volume{Name: name, Format: format, Size: st.Size(), Created: util.NowStamp()})
 	}
 	imgDir := filepath.Join(tmp, "image")
 	if util.FileExists(filepath.Join(imgDir, "image.json")) {
@@ -259,6 +285,17 @@ func CloneCmd(rest []string) error {
 	}
 	if err := ensureDir(Dir(dst.Name)); err != nil {
 		return fail(errs.Fail(errs.ExitFailed, "%v", err))
+	}
+	// Clone copies whole offline disk files (stopped source checked
+	// above); no guest file opened/edited in place.
+	for _, disk := range []string{"rootfs.ext4", "overlay.ext4"} {
+		srcDisk := filepath.Join(Dir(src.Name), disk)
+		if util.FileExists(srcDisk) {
+			if err := util.CloneFile(srcDisk, filepath.Join(Dir(dst.Name), disk), 0o600); err != nil {
+				_ = os.RemoveAll(Dir(dst.Name))
+				return fail(errs.Fail(errs.ExitFailed, "clone vm disk %s: %v", disk, err))
+			}
+		}
 	}
 	// Clone preserves the source record's jailer setting exactly; sync
 	// the sidecar so a stale spec cannot override it.

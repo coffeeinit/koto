@@ -16,7 +16,7 @@ import (
 
 // Version and BuildTime are set with -ldflags by the Makefile / release workflow.
 var (
-	Version   = "1.0.0-beta.2"
+	Version   = "1.0.0-beta.3"
 	BuildTime = "unknown"
 )
 

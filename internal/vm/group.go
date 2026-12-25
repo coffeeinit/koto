@@ -62,10 +62,8 @@ func VMGroup(rest []string, c Cmds) error {
 		return InstanceInfoCmd(args)
 	case "logs":
 		return LogsCmd(args)
-	case "exec":
-		return c.Exec(args)
-	case "cp":
-		return c.CP(args)
+	case "exec", "cp":
+		return RemovedSSHCmd(verb, args)
 	case "stats":
 		return c.Stats(args)
 	case "metrics":
@@ -108,7 +106,7 @@ func VMGroup(rest []string, c Cmds) error {
 		if len(args) == 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDebug)
 		}
-		return c.Exec(append([]string{args[0], "/bin/sh"}, args[1:]...))
+		return DebugCmd(args)
 	case "commit":
 		return CommitCmd(args)
 	case "resize", "update":

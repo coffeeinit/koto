@@ -48,7 +48,7 @@ func Group(rest []string, h Hooks) error {
 	case "snapshot":
 		return snapshotCmd(args, h)
 	case "mount", "unmount":
-		return mountCmd(verb, args)
+		return errs.Fail(errs.ExitUsage, "koto volume %s removed: no host mount/edit of guest disk; offline volume file only (backup/restore/clone whole file), live guest files via ssh root@<vm-ip> yourself", verb)
 	case "usage":
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVolumeUsage)
@@ -60,10 +60,7 @@ func Group(rest []string, h Hooks) error {
 		util.Outf("%s", util.HumanSize(UsedBytes(vol.Name)))
 		return nil
 	case "cp":
-		if len(args) != 2 {
-			return errs.Fail(errs.ExitUsage, cli.UsageVolumeCp)
-		}
-		return CP(args[0], args[1], h)
+		return errs.Fail(errs.ExitUsage, "koto volume cp removed: no host in-place edit of a guest disk; running VM copy yourself with scp ./file root@<vm-ip>:/path, offline volume move whole image file with koto volume backup/restore/clone or seed at create")
 	case "prune":
 		return pruneCmd(args, h)
 	case "-h", "--help", "help":
@@ -639,41 +636,6 @@ func snapshotCmd(args []string, h Hooks) error {
 		return nil
 	}
 	return errs.Fail(errs.ExitUsage, cli.UsageVolumeSnapshot)
-}
-
-func mountCmd(verb string, args []string) error {
-	if len(args) != 1 {
-		return errs.Fail(errs.ExitUsage, cli.UsageVolume, verb)
-	}
-	vol, err := Load(args[0])
-	if err != nil {
-		return err
-	}
-	mountDir := filepath.Join(state.StatePath("tmp"), "volume-"+vol.Name)
-	if verb == "mount" {
-		if err := os.MkdirAll(mountDir, 0o700); err != nil {
-			return errs.Fail(errs.ExitFailed, "create mountpoint: %v", err)
-		}
-		fstype := vol.EffectiveFormat()
-		if fstype == "raw" {
-			return errs.Fail(errs.ExitUsage, "raw volume %s has no formatted filesystem to mount on host", vol.Name)
-		}
-		opts := "loop"
-		if vol.ReadOnly || fstype == "squashfs" {
-			opts = "loop,ro"
-		}
-		if err := util.RunTool("mount", "-t", fstype, "-o", opts, Path(vol.Name), mountDir); err != nil {
-			return err
-		}
-		util.Outf("%s", mountDir)
-		return nil
-	}
-	if err := util.RunTool("umount", mountDir); err != nil {
-		return err
-	}
-	_ = os.Remove(mountDir)
-	util.Outf("%s", mountDir)
-	return nil
 }
 
 func pruneCmd(args []string, h Hooks) error {

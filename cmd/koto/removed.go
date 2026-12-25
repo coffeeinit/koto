@@ -2,13 +2,13 @@ package main
 
 import "github.com/coffeeinit/koto/internal/errs"
 
-// guestCmd is the clear error for the only Docker-v1 verbs that
-// cannot work without a guest agent: exec/cp/stats/top/health/
-// debug/agent. Official Firecracker has no guest exec API and koto
-// ships no koto-init/guestagent; the guest runs its own /sbin/init.
-// Everything else in the Docker-v1 surface works host-side.
+// guestCmd is the clear error for koto agent / compose exec: no
+// guest/node agent or daemon is shipped (official Firecracker,
+// guest own /sbin/init). Bare VM: ssh yourself, ssh root@<vm-ip>
+// (default user root, change in image/sshd); stats/top/health/
+// debug are host-side (internal/vm/hostops.go).
 func guestCmd(verb string) func(rest []string) error {
 	return func(rest []string) error {
-		return errs.Fail(errs.ExitUsage, "koto %s needs a guest agent, which koto does not ship (official Firecracker only, guest /sbin/init); use SSH or koto console attach / koto logs", verb)
+		return errs.Fail(errs.ExitUsage, "koto %s removed: no guest agent shipped (official Firecracker only, guest /sbin/init); bare VM, ssh yourself with ssh root@<vm-ip> (default user root, change user/key in image/sshd), or koto console attach / koto logs", verb)
 	}
 }

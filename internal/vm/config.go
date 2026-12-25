@@ -2629,7 +2629,8 @@ func VsockCmd(rest []string, c Cmds) error {
 		}
 		util.Outf("%s", v.Name)
 	case "exec":
-		return c.Exec(append([]string{v.Name}, rest[2:]...))
+		// Vsock is an app protocol, not generic exec (no guest agent).
+		return errs.Fail(errs.ExitUsage, "vsock has no generic exec: guest app must listen on a vsock port (koto vm vsock connect %s PORT), or ssh yourself: ssh root@%s", v.Name, v.IP)
 	case "listen":
 		if len(rest) != 3 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmVsockListen)

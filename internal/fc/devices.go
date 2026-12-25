@@ -1,5 +1,7 @@
 package fc
 
+import "encoding/json"
+
 // Balloon maps Firecracker PUT /balloon (v1.19.0).
 type Balloon struct {
 	AmountMiB             int  `json:"amount_mib"`
@@ -136,7 +138,17 @@ func (c *Client) PatchHotplugMemory(u HotplugMemoryUpdate) error {
 	return c.Do("PATCH", "/hotplug/memory", u)
 }
 
-func (c *Client) GetEntropy() ([]byte, error)        { return c.Get("/entropy") }
+// GetEntropy: official /entropy is PUT-only; read via GET /vm/config.
+func (c *Client) GetEntropy() ([]byte, error) {
+	cfg, err := c.GetVmConfig()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Entropy == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(cfg.Entropy)
+}
 func (c *Client) PutEntropy(e EntropyDevice) error   { return c.Do("PUT", "/entropy", e) }
 func (c *Client) PutSerial(s SerialConfig) error     { return c.Do("PUT", "/serial", s) }
 func (c *Client) PutMMDSConfig(cfg MmdsConfig) error { return c.Do("PUT", "/mmds/config", cfg) }

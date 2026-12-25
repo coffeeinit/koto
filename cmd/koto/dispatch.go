@@ -44,7 +44,7 @@ func dispatch(argv []string) error {
 	// --help), instead of treating it as a VM name. Only for noun
 	// groups, so workload args (run/exec IMAGE --help) are untouched.
 	switch cmd {
-	case "vm", "metrics", "snapshot", "checkpoint", "firecracker", "network",
+	case "vm", "container", "metrics", "snapshot", "checkpoint", "firecracker", "network",
 		"volume", "image", "compose", "jailer", "system", "build",
 		"kernel", "agent", "port", "cpu-template", "node",
 		"preset", "profile", "security", "os", "console", "completion",
@@ -121,13 +121,13 @@ func dispatch(argv []string) error {
 	case "console":
 		return consoleCmd(rest)
 	case "exec":
-		return guestCmd("exec")(rest)
+		return vm.RemovedSSHCmd("exec", rest)
 	case "cp":
-		return guestCmd("cp")(rest)
+		return vm.RemovedSSHCmd("cp", rest)
 	case "stats":
-		return guestCmd("stats")(rest)
+		return vm.StatsCmd(rest)
 	case "top":
-		return guestCmd("top")(rest)
+		return vm.StatsCmd(rest)
 	case "inspect":
 		return vm.InspectCmd(rest)
 	case "update":
@@ -238,21 +238,37 @@ func dispatch(argv []string) error {
 		return misc.UninstallCmd(rest)
 	case "upgrade":
 		return misc.UpgradeCmd(rest)
+	case "health", "wait-healthy":
+		return vm.HealthCmd(append([]string{cmd}, rest...))
 	case "debug":
-		return debugCmd(rest)
+		return vm.DebugCmd(rest)
+	case "container":
+		// Docker-v1 noun group: alias to the same VM verbs, no daemon.
+		if len(rest) == 0 {
+			return dispatch([]string{"ps"})
+		}
+		verb, args := rest[0], rest[1:]
+		if verb == "ls" || verb == "list" {
+			verb = "ps"
+		}
+		switch verb {
+		case "run", "create", "ps", "start", "stop", "restart", "kill",
+			"pause", "unpause", "wait", "rm", "rename", "logs", "attach",
+			"exec", "cp", "stats", "top", "inspect", "update", "port",
+			"diff", "export", "commit", "health", "debug", "events":
+			return dispatch(append([]string{verb}, args...))
+		case "prune":
+			return dispatch([]string{"system", "prune"})
+		}
+		return errs.Fail(errs.ExitUsage, "unknown container verb %q. Run koto container --help.", verb)
+	case "builder":
+		if len(rest) > 0 && rest[0] == "prune" {
+			return dispatch(append([]string{"build", "cache", "prune"}, rest[1:]...))
+		}
+		return errs.Fail(errs.ExitUsage, "koto builder: only prune (build cache). Use koto build.")
+	case "context", "config", "service", "stack", "swarm", "secret",
+		"plugin", "trust", "node-group":
+		return errs.Fail(errs.ExitUsage, "koto %s: not shipped - koto is daemonless, one machine, no swarm/orchestration. Use koto run/compose/system.", cmd)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", cmd)
-}
-
-// debugCmd implements koto debug NAME [COMMAND...]: toolbox shell in a
-// running VM via the guest agent, without changing its image.
-func debugCmd(rest []string) error {
-	if len(rest) == 0 {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["debug"])
-	}
-	argv := rest[1:]
-	if len(argv) == 0 {
-		argv = []string{"sh", "-c", "command -v bash >/dev/null && exec bash || exec sh"}
-	}
-	return guestCmd("debug")(append([]string{rest[0]}, argv...))
 }

@@ -29,19 +29,21 @@ you already know (`build`, `import`, `run`, `ps`, `logs`,
 **networking mode allowlist** in `firecracker.yml`, baked into the image,
 immutable at runtime, enforced by host networking. Nothing else is
 invented. Scheduler/central is future/optional, not core CLI.
-Guest-agent verbs (`exec`/`cp`/`stats`/`top`/`debug`/`agent`) are the
-only Docker-v1 surface that cannot work host-side: clear error, use
-SSH or `koto console attach`/`koto logs`.
+No `exec`/`cp`: bare VM, SSH/SCP yourself (`ssh root@<vm-ip>`, default user root, change in image/sshd); `stats`/`top`/`health`/`debug` host-side; `agent` clear-errors, use SSH or `koto console attach`/`koto logs`.
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0-beta.2` — single-host beta, not GA — one firecracker.yml: official FullVmConfiguration + build + networking.firewall; full Docker-v1 command surface, guest /sbin/init, no guest agent |
+| **CLI version** | `v1.0.0-beta.3` — single-host beta, not GA — one firecracker.yml: official FullVmConfiguration + build + networking.firewall; full Docker-v1 command surface, guest /sbin/init, no guest agent |
 | **Firecracker** | `v1.19.0` stable; full Swagger coverage: 28 paths / 45 operations, each with a CLI command |
 | **Footprint** | Slim static Go binary, zero external dependencies: `koto` on the host; guest runs its own `/sbin/init` |
 | **Control plane** | No daemon. The CLI talks straight to each VM's Firecracker `api.sock` (Unix socket, never exposed remotely); no guest agent |
 | **Recipes** | YAML only (one `firecracker.yml`: official FullVmConfiguration + `build:` + `networking.firewall:`), never a `Dockerfile` — or zero-config packer for JS/PHP/Python |
 | **Images** | Pure-Go OCI Distribution v2 client; squashfs (default) or ext4 rootfs |
 | **State** | `/var/lib/koto` (mode `0700`); one shared `vmlinux` per arch, deduped images |
+
+## How it works
+
+Docker-like cmd + `firecracker.yml` -> koto CLI translator -> Firecracker Unix socket API -> microVM. No daemon, no guest agent; guest entry SSH only. Koto adds only image build ext4/squashfs, networking.firewall host nft, host ID store.
 
 ## Why koto
 
@@ -166,7 +168,7 @@ koto build --builder packer -t my-app:latest .
 koto run -d --name my-app -p 3000:3000 my-app:latest
 ```
 
-Install/build steps run in a **throwaway builder microVM** on KVM hosts (own guest kernel, NAT egress for installs, host localhost isolated, no published ports); without KVM — or with `KOTO_BUILDER_VM=0` — they fall back to a labelled builder-rootfs **chroot on the host kernel** (trusted code only; the progress line says which backend ran, and a builder-VM failure never silently downgrades). A builder base image is pulled from docker.io on first use if not in the local store, or provided via `KOTO_BUILDER_ROOTFS`. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `firecracker.yml`.
+Install/build steps run in a labelled builder-rootfs **chroot on the host kernel** (trusted code only; no guest agent, so builder-VM exec is removed - explicit `KOTO_BUILDER_VM=1` errors plainly, auto/`=0` uses chroot and the progress line says so). A builder base image is pulled from docker.io on first use if not in the local store, or provided via `KOTO_BUILDER_ROOTFS`. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `firecracker.yml`.
 
 **3. GitHub / git URL** — shallow-clones, detects `firecracker.yml` or packer app, removes the clone after:
 
@@ -203,7 +205,7 @@ flowchart LR
 
 **`api.sock`** at `/var/lib/koto/vms/<name>/api.sock` carries the Firecracker API — config (`/machine-config`, `/cpu-config`, `/boot-source`), devices (`/drives`, `/pmem`, `/network-interfaces`, `/device-passthrough`, `/enclave`, `/hotplug/memory`), runtime (`/balloon`, `/mmds`, `/vsock`), actions and `/snapshot/*`. Every endpoint in the official Firecracker 1.19.0 Swagger (28 paths, 45 operations) has a typed client method, a CLI command, and a mock-`api.sock` test: docs/FIRECRACKER-API-COVERAGE.md.
 
-**No guest agent.** The guest boots its own `/sbin/init` (or `boot_args init=`). `exec`/`cp`/`stats`/`top`/`debug`/`agent` need a guest agent and exit with a clear error; use SSH or `koto console attach`/`koto logs`.
+**No guest agent/daemon.** Guest boots own `/sbin/init`; bare VM, user SSH/SCP themselves to guest sshd (examples/ssh-alpine, default user root), `stats`/`top` host Firecracker metrics+cgroup+TAP, `health` host TCP/HTTP probe, `debug` host logs+metrics bundle. `exec`/`cp`/`agent` clear-error.
 
 ## Security and networking
 
@@ -257,7 +259,7 @@ Volumes survive VM removal unless explicitly deleted. For databases use the reco
 
 | Area | Commands |
 | :-- | :-- |
-| **VM lifecycle** | `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `exec`, `cp`, `attach`, `logs`, `stats`, `top`, `inspect`, `port`, `events`, `console` |
+| **VM lifecycle** | `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `attach`, `logs`, `stats`, `top`, `inspect`, `port`, `events`, `console` |
 | **Firecracker controls** (`koto vm ...`) | `machine-config`, `cpu-config`, `boot-source`, `drive`, `pmem`, `device-passthrough`, `network-interface`, `vsock`, `balloon`, `hotplug-memory`, `entropy`, `serial`, `mmds`, `enclave`, `metrics`, `api` |
 | **Images** | `pull`, `build`, `convert`, `import`, `tag`, `rmi`, `save`, `load`, `image ...`, `os import|pull`, `kernel ...` |
 | **Storage and networks** | `volume ...`, `network ...`, `snapshot ...`, `checkpoint ...` |
@@ -294,7 +296,14 @@ koto convert oci://ghcr.io/owner/image:tag -t name:tag
 
 Share images as files: `koto save --format oci -o image.tar` (OCI
 layout tar) or a koto tar; `koto load`/`koto import` auto-detects
-koto / OCI / Docker save tars on the other host. Build from empty
+koto / OCI / Docker save tars on the other host. Copy/tar rule,
+real microVM: tar only carries whole offline image/disk files
+host-side (`save`/`load`, `vm export`/`import` stopped VM rootfs+
+overlay+volumes, `commit` stopped VM disk copy, snapshot
+export/import vmstate+mem; Firecracker snapshot does not carry
+disk). Koto never opens/edits guest files in place on host
+(`volume cp`, image/volume mount/cat removed);
+live guest copy is your own `scp ./file root@<vm-ip>:/path`. Build from empty
 with `from: scratch` in firecracker.yml (copy a static binary,
 `cmd: ["/app"]`) — no base image needed.
 
@@ -324,10 +333,10 @@ with `from: scratch` in firecracker.yml (copy a static binary,
 ## No guest/node agent
 
 Koto ships no guest agent and no node agent: official Firecracker
-only, guest `/sbin/init`. `koto agent`, `exec`, `cp`, `stats`,
-`top` and `debug` exit with a clear error; use SSH or
-`koto console attach` / `koto logs`. Every other Docker-v1 command
-works host-side.
+only, guest `/sbin/init`. Bare VM: no `exec`/`cp`, SSH/SCP yourself
+(`ssh root@<vm-ip>`, default user root, change in image/sshd);
+`stats`/`top`/`health`/`debug` host-side; `exec`/`cp`/`agent`
+clear-error; use SSH / `koto console attach` / `koto logs`.
 
 ## Development and testing
 

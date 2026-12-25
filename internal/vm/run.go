@@ -34,8 +34,6 @@ type Cmds struct {
 	Unpause   func(rest []string) error
 	Wait      func(rest []string) error
 	ForceKill func(v *KotoVM)
-	Exec      func(rest []string) error
-	CP        func(rest []string) error
 	Stats     func(rest []string) error
 	Top       func(rest []string) error
 	Health    func(rest []string) error

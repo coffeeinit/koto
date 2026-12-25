@@ -42,43 +42,24 @@ dependencies, main binary stays slim (~10.4MB stripped, no go.sum).
   (`node:22-alpine` / `php:8.3-cli-alpine` / `python:3.12-alpine`)
   is pulled from docker.io on first use if not in the local store,
   or use `KOTO_BUILDER_ROOTFS`.
-- **Builder isolation** (`internal/image/builder_isolation.go` +
-  `internal/supervisor/builder_vm.go`): on a KVM host (`/dev/kvm`
-  accessible) exec steps run in a **throwaway builder microVM** booted
-  by koto itself — prepared rootfs packed as ext4, agent-only VM
-  (2 vCPU / 2048MiB default), NAT egress for installs, host-localhost
-  isolation, no published ports, seccomp advanced, jailer when a
-  usable binary is present. Steps run via the guest /sbin/init; the VM is
-  powered off, its root drive extracted back, and VM + temp image
-  removed. A builder-VM failure fails the build — there is **no
-  silent downgrade** to chroot on a KVM host. Boot errors carry the
-  builder console + supervisor log tails (the VM is deleted after).
-  One exception, labelled in progress output: if the *jailed* builder
-  VM fails to boot, it retries once unjailed (throwaway VM; KVM +
-  seccomp + NAT isolation still apply) — never chroot.
-  - No KVM → labelled **chroot fallback** on the host kernel
-    (progress line says `chroot backend — no KVM available`;
-    trusted code only).
-  - `KOTO_BUILDER_VM=0` opts out to chroot explicitly (labelled);
-    `KOTO_BUILDER_VM=1` requires the microVM and errors without KVM.
-  - `KOTO_BUILDER_CPUS`, `KOTO_BUILDER_MEMORY_MIB`,
-    `KOTO_BUILDER_TIMEOUT` (default `30m`, `0` disables) size/bound
-    the builder VM. Root is required for either backend.
+- **Builder isolation**: no guest agent, so builder-VM exec is
+  removed. Auto and `KOTO_BUILDER_VM=0` run exec steps in a labelled
+  builder-rootfs **chroot on the host kernel** (trusted code only;
+  progress line says `chroot backend`). Explicit `KOTO_BUILDER_VM=1`
+  errors plainly instead of silently downgrading. Root required.
 
 ## Safety rule
 
-Exec commands are **never run on the host**. A plan needing exec or a
-base image runs in the builder microVM on KVM hosts, or the labelled
-chroot fallback without KVM / on explicit opt-out; a missing builder
-base is auto-pulled first. Native = copy/file plans only.
+Exec commands run only in the labelled builder-rootfs chroot
+(trusted code only, host kernel); a missing builder base is pulled
+first. Native = copy/file plans only.
 Note: this isolation covers **packer** builds; `firecracker.yml`
 run/packages steps still execute in a root chroot (trusted recipes).
 
 ## Roadmap / next after MVP
 
-1. KVM proof of the builder microVM backend (JS/PHP/Python build →
-   run → curl on a real KVM host; see docs/BETA-CHECKLIST.md), then
-   consider the same isolation for `firecracker.yml` run/packages steps.
+1. Builder isolation without guest agent (SSH-inside builder image
+   alike guest sshd), then same for `firecracker.yml` run/packages steps.
 2. Base-image inputs via koto's own OCI pull → rootfs lower layer.
 3. Layer cache: per-step output blobs in `$KOTO_HOME/blobs` keyed by
    step cache key (today: whole-plan record only), cache mounts for npm/pip/composer.

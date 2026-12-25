@@ -137,24 +137,26 @@ func (c *Client) PatchMachineConfig(patch MachineConfigPatch) error {
 	return c.Do("PATCH", "/machine-config", patch)
 }
 
+// GetCpuConfig: official /cpu-config is PUT-only; read via GET /vm/config.
 func (c *Client) GetCpuConfig() (*CpuConfig, error) {
-	var out CpuConfig
-	if err := c.GetJSON("/cpu-config", &out); err != nil {
+	cfg, err := c.GetVmConfig()
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return cfg.CpuConfig, nil
 }
 
 func (c *Client) PutCpuConfig(cfg CpuConfig) error {
 	return c.Do("PUT", "/cpu-config", cfg)
 }
 
+// GetBootSource: official /boot-source is PUT-only; read via GET /vm/config.
 func (c *Client) GetBootSource() (*BootSource, error) {
-	var out BootSource
-	if err := c.GetJSON("/boot-source", &out); err != nil {
+	cfg, err := c.GetVmConfig()
+	if err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return cfg.BootSource, nil
 }
 
 func (c *Client) PutBootSource(bs BootSource) error {
