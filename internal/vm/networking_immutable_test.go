@@ -17,7 +17,11 @@ func TestNetworkingImmutableAtRuntime(t *testing.T) {
 		t.Helper()
 		t.Setenv("KOTO_HOME", t.TempDir())
 		t.Chdir(t.TempDir())
-		t.Setenv("PATH", t.TempDir())
+		binDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(binDir, "jailer"), []byte("#!/bin/sh\necho \"Jailer v1.19.0\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir)
 		ref, _ := image.ParseImageRef("agent:latest")
 		img := &image.Image{Name: ref.Repo, Tag: ref.Tag, ID: "x", Digest: "sha256:x", Size: 3,
 			Config: image.ImageConfig{Cmd: []string{"sh"}, Exposed: []string{"8080"},

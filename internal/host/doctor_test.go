@@ -23,11 +23,11 @@ func TestDoctorHelpers(t *testing.T) {
 }
 
 func TestJailerDoctorCheck(t *testing.T) {
-	// Missing/unusable jailer warns (never fails) and explains the
-	// new-VM fallback plus the explicit opt-out.
+	// Missing/unusable jailer warns and explains fail-closed
+	// creation plus the explicit opt-out.
 	status, label, detail := jailerDoctorCheck(jailer.Availability{Reason: "jailer binary not found on PATH"})
 	if status != "warn" || !strings.Contains(label, "default for new VMs") ||
-		!strings.Contains(detail, "fall back to unjailed") || !strings.Contains(detail, "--no-jailer") {
+		!strings.Contains(detail, "fail closed") || !strings.Contains(detail, "--no-jailer") {
 		t.Fatalf("missing jailer check: %s %q %q", status, label, detail)
 	}
 	status, _, detail = jailerDoctorCheck(jailer.Availability{
@@ -45,5 +45,32 @@ func TestJailerDoctorCheck(t *testing.T) {
 		Path: "/usr/local/bin/jailer", Version: "Jailer v1.19.0", Usable: true})
 	if status != "ok" || !strings.Contains(detail, "/usr/local/bin/jailer") {
 		t.Fatalf("usable jailer check: %s %q", status, detail)
+	}
+}
+
+func TestDoctorRequiredTools(t *testing.T) {
+	for _, want := range []string{"mksquashfs", "unsquashfs", "mkfs.ext4", "resize2fs", "debugfs", "ip", "nft"} {
+		found := false
+		for _, tool := range doctorRequiredTools {
+			if tool == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("doctorRequiredTools missing %s: %v", want, doctorRequiredTools)
+		}
+	}
+	checks, _ := collectDoctorChecks()
+	seen := map[string]bool{}
+	for _, c := range checks {
+		seen[c.Name] = true
+		if strings.Contains(c.Detail, "koto install") {
+			t.Errorf("doctor still hints removed koto install: %q %q", c.Name, c.Detail)
+		}
+	}
+	for _, want := range doctorRequiredTools {
+		if !seen["tool "+want] {
+			t.Errorf("doctor checks missing tool %s", want)
+		}
 	}
 }

@@ -80,7 +80,7 @@ func TestResolveJailer(t *testing.T) {
 		wantErrCode int
 	}{
 		{jailerDefault, usable, true, false, 0},
-		{jailerDefault, missing, false, true, 0},
+		{jailerDefault, missing, false, false, errs.ExitHost},
 		{jailerOn, usable, true, false, 0},
 		{jailerOn, missing, false, false, errs.ExitHost},
 		{jailerOff, usable, false, false, 0},
@@ -97,8 +97,8 @@ func TestResolveJailer(t *testing.T) {
 		if tc.wantErrCode != 0 && errs.CodeOf(err) != tc.wantErrCode {
 			t.Errorf("resolveJailer(%d, usable=%v) err code=%d, want %d (%v)", tc.choice, tc.avail.Usable, errs.CodeOf(err), tc.wantErrCode, err)
 		}
-		if tc.wantWarning && !strings.Contains(warning, "--no-jailer") {
-			t.Errorf("fallback warning must mention --no-jailer: %q", warning)
+		if err != nil && !strings.Contains(err.Error(), "--no-jailer") {
+			t.Errorf("fail-closed error must mention --no-jailer: %v", err)
 		}
 	}
 }
@@ -114,6 +114,9 @@ func TestCreateDefaultsToJailerWhenUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Per-VM jailer UID/GID from the allocation range, not shared 1000.
+	if v.JailerOptOut {
+		t.Fatal("jailed VM must not carry the opt-out marker")
+	}
 	if v.Jailer == nil || !v.Jailer.Enabled || v.Jailer.UID < JailerUIDBase || v.Jailer.GID != v.Jailer.UID {
 		t.Fatalf("new VM must default to jailer on with per-VM uid: %+v", v.Jailer)
 	}
@@ -137,32 +140,48 @@ func TestCreateDefaultsToJailerWhenUsable(t *testing.T) {
 	}
 }
 
-func TestCreateFallsBackWithWarningWhenJailerUnavailable(t *testing.T) {
+func TestCreateDefaultJailerUnavailableFailsClosed(t *testing.T) {
 	setupJailerCreateTest(t, false)
-	// A stale enabled sidecar from a removed VM of the same name must
-	// not re-enable the jailer for the fallback VM.
+	// Default create with no usable jailer fails closed: no record,
+	// never a silently unjailed VM.
+	_, err := createVM(t, "--name", "fallback", "alpine:3.20")
+	if err == nil || errs.CodeOf(err) != errs.ExitHost ||
+		!strings.Contains(err.Error(), "jailer is required by default") ||
+		!strings.Contains(err.Error(), "--no-jailer") {
+		t.Fatalf("default create without jailer: want fail-closed host error, got %v", err)
+	}
+	if _, err := Load("fallback"); err == nil {
+		t.Fatal("fail-closed create must not leave a VM record")
+	}
+	// Empty-record create fails closed the same way.
+	if err := createEmpty("empty-default"); err == nil || errs.CodeOf(err) != errs.ExitHost {
+		t.Fatalf("createEmpty without jailer: want fail-closed, got %v", err)
+	}
+	// Explicit --no-jailer is the only way in, and the opt-out is
+	// persisted so start can distinguish it from a legacy record.
+	// A stale enabled sidecar must not re-enable the jailer.
 	if err := jailer.SaveSpec("fallback", jailer.DefaultSpec()); err != nil {
 		t.Fatal(err)
 	}
-	stderr, err := createVM(t, "--name", "fallback", "alpine:3.20")
+	stderr, err := createVM(t, "--no-jailer", "--name", "fallback", "alpine:3.20")
 	if err != nil {
-		t.Fatalf("create must fall back, not fail: %v", err)
+		t.Fatalf("create --no-jailer without jailer binary: %v", err)
 	}
 	v, err := Load("fallback")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v.Jailer != nil && v.Jailer.Enabled {
-		t.Fatalf("fallback VM must be unjailed: %+v", v.Jailer)
+		t.Fatalf("opt-out VM must be unjailed: %+v", v.Jailer)
 	}
-	spec, err := jailer.LoadSpec("fallback")
-	if err != nil || spec.Enabled {
-		t.Fatalf("stale sidecar must be cleared: %+v err=%v", spec, err)
+	if !v.JailerOptOut {
+		t.Fatal("explicit --no-jailer must persist JailerOptOut marker")
 	}
-	for _, want := range []string{"warn", "without jailer isolation", "--no-jailer"} {
-		if !strings.Contains(stderr, want) {
-			t.Fatalf("fallback warning missing %q: %q", want, stderr)
-		}
+	if spec, _ := jailer.LoadSpec("fallback"); spec.Enabled {
+		t.Fatalf("stale sidecar must be cleared: %+v", spec)
+	}
+	if strings.Contains(stderr, "warn") {
+		t.Fatalf("explicit opt-out must not warn: %q", stderr)
 	}
 }
 
@@ -182,6 +201,9 @@ func TestCreateNoJailerOptOut(t *testing.T) {
 	if v.Jailer != nil && v.Jailer.Enabled {
 		t.Fatalf("--no-jailer VM must be unjailed: %+v", v.Jailer)
 	}
+	if !v.JailerOptOut {
+		t.Fatal("--no-jailer must persist JailerOptOut marker")
+	}
 	if spec, _ := jailer.LoadSpec("optout"); spec.Enabled {
 		t.Fatalf("stale sidecar must be cleared on opt-out: %+v", spec)
 	}
@@ -192,8 +214,8 @@ func TestCreateNoJailerOptOut(t *testing.T) {
 	if _, err := createVM(t, "--jailer=false", "--name", "optout2", "alpine:3.20"); err != nil {
 		t.Fatalf("create --jailer=false: %v", err)
 	}
-	if v2, _ := Load("optout2"); v2.Jailer != nil && v2.Jailer.Enabled {
-		t.Fatalf("--jailer=false VM must be unjailed: %+v", v2.Jailer)
+	if v2, _ := Load("optout2"); (v2.Jailer != nil && v2.Jailer.Enabled) || !v2.JailerOptOut {
+		t.Fatalf("--jailer=false VM must be unjailed with opt-out marker: %+v optout=%v", v2.Jailer, v2.JailerOptOut)
 	}
 }
 
@@ -242,8 +264,8 @@ func TestCreateYMLJailerChoiceAndCLIOverride(t *testing.T) {
 	if _, err := createVM(t, "-f", p, "--no-jailer", "--name", "yml-off", "alpine:3.20"); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := Load("yml-off"); v.Jailer != nil && v.Jailer.Enabled {
-		t.Fatalf("--no-jailer must opt out: %+v", v.Jailer)
+	if v, _ := Load("yml-off"); (v.Jailer != nil && v.Jailer.Enabled) || !v.JailerOptOut {
+		t.Fatalf("--no-jailer must opt out with marker: %+v optout=%v", v.Jailer, v.JailerOptOut)
 	}
 	if _, err := createVM(t, "-f", p, "--jailer", "--name", "yml-on", "alpine:3.20"); err != nil {
 		t.Fatal(err)
@@ -276,14 +298,14 @@ func TestCreateEmptyJailerDefaultAndOptOut(t *testing.T) {
 	if err := createEmpty("empty-jailed"); err != nil {
 		t.Fatalf("createEmpty: %v", err)
 	}
-	if v, _ := Load("empty-jailed"); v.Jailer == nil || !v.Jailer.Enabled {
+	if v, _ := Load("empty-jailed"); v.Jailer == nil || !v.Jailer.Enabled || v.JailerOptOut {
 		t.Fatalf("empty VM must default to jailer on: %+v", v.Jailer)
 	}
 	if err := VMGroup([]string{"create", "--no-jailer", "empty-off"}, Cmds{}); err != nil {
 		t.Fatalf("vm create --no-jailer: %v", err)
 	}
-	if v, _ := Load("empty-off"); v.Jailer != nil && v.Jailer.Enabled {
-		t.Fatalf("vm create --no-jailer must be unjailed: %+v", v.Jailer)
+	if v, _ := Load("empty-off"); (v.Jailer != nil && v.Jailer.Enabled) || !v.JailerOptOut {
+		t.Fatalf("vm create --no-jailer must be unjailed with marker: %+v optout=%v", v.Jailer, v.JailerOptOut)
 	}
 	if err := VMGroup([]string{"create", "--jailer", "--no-jailer", "empty-conflict"}, Cmds{}); err == nil ||
 		errs.CodeOf(err) != errs.ExitUsage {

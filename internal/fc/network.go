@@ -21,14 +21,31 @@ type NetworkInterfacePatch struct {
 }
 
 func (c *Client) PutNetworkInterface(iface NetworkInterface) error {
+	iface.IfaceID = SanitizeID(iface.IfaceID)
 	return c.Do("PUT", "/network-interfaces/"+url.PathEscape(iface.IfaceID), iface)
 }
 
 func (c *Client) PatchNetworkInterface(patch NetworkInterfacePatch) error {
+	patch.IfaceID = SanitizeID(patch.IfaceID)
 	return c.Do("PATCH", "/network-interfaces/"+url.PathEscape(patch.IfaceID), patch)
 }
 
 // DeleteNetworkInterface hot-unplugs a network interface in Firecracker 1.19.0.
+// Graceful unplug polls GET /vm/config until the interface is gone.
 func (c *Client) DeleteNetworkInterface(ifaceID string, force bool) error {
-	return c.Do("DELETE", "/network-interfaces/"+url.PathEscape(ifaceID), UnplugParams{Force: force})
+	ifaceID = SanitizeID(ifaceID)
+	if err := c.Do("DELETE", "/network-interfaces/"+url.PathEscape(ifaceID), UnplugParams{Force: force}); err != nil {
+		return err
+	}
+	if force {
+		return nil
+	}
+	return c.waitDeviceGone("network interface", ifaceID, func(cfg *FullVmConfiguration) bool {
+		for _, n := range cfg.NetworkInterfaces {
+			if n.IfaceID == ifaceID {
+				return false
+			}
+		}
+		return true
+	})
 }

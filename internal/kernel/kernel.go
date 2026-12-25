@@ -77,7 +77,9 @@ func List() []*Kernel {
 	return out
 }
 
-// Group implements koto kernel <verb>.
+// Group implements koto kernel <verb>: read-only ls|inspect|verify.
+// Kernel CRUD was removed (dispatch clear-errors it too): install.sh
+// registers the shared /var/koto/vmlinux.
 func Group(rest []string) error {
 	if len(rest) == 0 {
 		fmt.Print(cli.UsageByCmd["kernel"])
@@ -85,31 +87,8 @@ func Group(rest []string) error {
 	}
 	verb, args := rest[0], rest[1:]
 	switch verb {
-	case "add":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageKernelAdd)
-		}
-		return install("kernel-"+util.RandSuffix(6), args[0], "")
-	case "rm":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageKernelRm)
-		}
-		return remove(args[0], true)
 	case "ls", "list":
 		return ls(args)
-	case "install":
-		var file, version string
-		fs := cli.NewFlags()
-		fs.Str("file", &file)
-		fs.Str("version", &version)
-		args, err := fs.Parse(args, cli.UsageKernelInstallFdc3)
-		if err != nil {
-			return err
-		}
-		if len(args) != 1 || file == "" {
-			return errs.Fail(errs.ExitUsage, cli.UsageKernelInstall)
-		}
-		return install(args[0], file, version)
 	case "inspect":
 		if len(args) == 0 {
 			return errs.Fail(errs.ExitUsage, cli.UsageKernelInspect)
@@ -125,36 +104,11 @@ func Group(rest []string) error {
 		return cli.InspectObjects(objs, "")
 	case "verify":
 		return verify(args)
-	case "use":
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageKernelUse)
-		}
-		k, err := Load(args[0])
-		if err != nil {
-			return err
-		}
-		cfg := config.LoadHostConfig()
-		cfg.Kernel = k.Path
-		if err := config.SaveHostConfig(cfg); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-		util.Outf("%s", k.Name)
-		return nil
-	case "remove":
-		var force bool
-		fs := cli.NewFlags()
-		fs.Bool("f,force", &force)
-		args, err := fs.Parse(args, cli.UsageKernelRemove)
-		if err != nil {
-			return err
-		}
-		if len(args) != 1 {
-			return errs.Fail(errs.ExitUsage, cli.UsageKernelRemove9289)
-		}
-		return remove(args[0], force)
 	case "-h", "--help", "help":
 		fmt.Print(cli.UsageByCmd["kernel"])
 		return nil
+	case "add", "install", "use", "rm", "remove":
+		return errs.Fail(errs.ExitUsage, "kernel %s removed: kernel CRUD removed; install.sh registers the shared /var/koto/vmlinux; read-only: koto kernel ls|inspect|verify", verb)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown kernel command %q. Run koto help kernel.", verb)
 }
@@ -182,58 +136,6 @@ func ls(args []string) error {
 	return cli.RenderRows(rows, cols, lf, "FullID")
 }
 
-// install copies a kernel file into the store and writes its record.
-func install(name, file, version string) error {
-	if err := util.ValidName("kernel", name); err != nil {
-		return err
-	}
-	if !util.FileExists(file) {
-		return errs.NotFound("kernel file", file)
-	}
-	// One physical vmlinux per digest: if the same kernel is already
-	// stored under another name, hardlink to it instead of copying.
-	// Every VM references the shared path; the jailer hardlinks it
-	// into the chroot, so N VMs still mean one kernel file on disk.
-	digest, err := util.SHA256File(file)
-	if err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	dst := filepath.Join(dirOf(name), "vmlinux")
-	src := file
-	for _, k := range List() {
-		if k.Digest == digest && k.Name != name && util.FileExists(k.Path) {
-			src = k.Path
-			break
-		}
-	}
-	if src == file {
-		if err := util.CloneFile(file, dst, 0o644); err != nil {
-			return errs.Fail(errs.ExitFailed, "%v", err)
-		}
-	} else if err := util.LinkOrClone(src, dst, 0o644); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	// Jailer uid must read the kernel in the chroot. Hardlinks share
-	// one inode, so repair mode here for old 0600 installs too.
-	_ = os.Chmod(dst, 0o644)
-	// Reinstalling over an existing kernel keeps its identity:
-	// same name, same ID, so ID references survive an upgrade.
-	id, created := util.NewID(), util.NowStamp()
-	if existing, err := Load(name); err == nil {
-		id, created = existing.ID, existing.Created
-		if version == "" {
-			version = existing.Version
-		}
-	}
-	k := &Kernel{ID: id, Name: name, Version: version, Path: dst, Digest: digest, Created: created}
-	if err := util.WriteJSON(filepath.Join(dirOf(name), "kernel.json"), k); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	state.EmitEvent("kernel", name, "install", version)
-	util.Outf("%s", name)
-	return nil
-}
-
 // verify checks the digest and the ELF header of one kernel.
 func verify(args []string) error {
 	if len(args) != 1 {
@@ -259,29 +161,5 @@ func verify(args []string) error {
 		return errs.Fail(errs.ExitFailed, "kernel %s: not an ELF file (Firecracker wants an uncompressed vmlinux)", k.Name)
 	}
 	util.Outf("ok  ELF kernel image")
-	return nil
-}
-
-// remove deletes a kernel from the store. The default kernel is refused unless force is set.
-func remove(name string, force bool) error {
-	k, err := Load(name)
-	if err != nil {
-		return err
-	}
-	if k.Path == config.KernelPath() && !force {
-		return errs.Fail(
-			errs.ExitFailed,
-			"kernel %s is the current default; koto kernel use another one first",
-			k.Name,
-		)
-	}
-	if err := util.Confirm(force, "remove kernel "+k.Name); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dirOf(k.Name)); err != nil {
-		return errs.Fail(errs.ExitFailed, "%v", err)
-	}
-	state.EmitEvent("kernel", k.Name, "remove", "")
-	util.Outf("%s", k.Name)
 	return nil
 }

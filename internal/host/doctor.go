@@ -20,7 +20,7 @@ import (
 
 func homeDir() string { return state.Home() }
 
-// doctorCheck is one host check line, shared by doctor + diagnose.
+// doctorCheck is one host check line, shared by doctor checks.
 type doctorCheck struct {
 	Name   string `json:"name"`
 	Status string `json:"status"` // ok|warn|fail
@@ -51,7 +51,7 @@ func DoctorCmd(rest []string) error {
 }
 
 // renderChecks prints checks (table or JSON) and returns the host
-// exit error when any check failed. Shared by doctor + diagnose.
+// exit error when any check failed. Shared by doctor checks.
 func renderChecks(checks []doctorCheck, failed, asJSON bool) error {
 	if asJSON {
 		b, _ := json.MarshalIndent(map[string]any{"ok": !failed, "checks": checks}, "", "  ")
@@ -81,6 +81,12 @@ func renderChecks(checks []doctorCheck, failed, asJSON bool) error {
 	}
 	return nil
 }
+
+// doctorRequiredTools are the host binaries doctor requires:
+// ip/nft (TAP/bridge/firewall), mksquashfs/unsquashfs (squashfs
+// rootfs build/read), mkfs.ext4/resize2fs/debugfs (ext4 rootfs and
+// volume build/grow/inspect).
+var doctorRequiredTools = []string{"ip", "nft", "mksquashfs", "unsquashfs", "mkfs.ext4", "resize2fs", "debugfs"}
 
 // collectDoctorChecks runs every host check and returns the lines
 // plus whether any required item failed. No printing.
@@ -122,9 +128,9 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 	}
 	// State under /var: exists (or creatable) with private perms.
 	if info, err := os.Stat(homeDir()); err == nil {
-		warn(info.IsDir() && info.Mode().Perm() == 0o700, "state dir "+homeDir(), " mode "+info.Mode().String()+" (want drwx------; fix: sudo koto install)")
+		warn(info.IsDir() && info.Mode().Perm() == 0o700, "state dir "+homeDir(), " mode "+info.Mode().String()+" (want drwx------; fix: sudo ./install.sh)")
 	} else {
-		warn(false, "state dir "+homeDir(), " — missing; create it with: sudo koto install")
+		warn(false, "state dir "+homeDir(), " — missing; create it with: sudo ./install.sh")
 	}
 	fcVer := fc.Version()
 	if fcVer == "" {
@@ -138,9 +144,9 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 		}
 		check(true, "firecracker "+fc.TargetVersion, note)
 	}
-	// The jailer is the default for new VMs when usable. Missing or
-	// unusable is a warning, not a failure: creation falls back to
-	// unjailed Firecracker with a warning, and --no-jailer opts out.
+	// The jailer is required for new VMs. Missing/unusable warns
+	// here (existing/--no-jailer VMs still run), but creation of a
+	// default VM fails closed; --no-jailer is the explicit opt-out.
 	jStatus, jLabel, jDetail := jailerDoctorCheck(jailer.Probe())
 	record(jStatus, jLabel, jDetail)
 	check(util.FileExists(config.KernelPath()), "kernel", " -> "+config.KernelPath())
@@ -148,19 +154,18 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 		ok, detail := kernelModeCheck(st.Mode().Perm(), config.KernelPath())
 		warn(ok, "kernel mode", detail)
 	}
-	for _, t := range []string{"ip", "nft", "mkfs.ext4"} {
+	// Required host tools: networking + both rootfs formats.
+	// mksquashfs/unsquashfs (squashfs build/read), mkfs.ext4/
+	// resize2fs/debugfs (ext4 build/grow/inspect) are required,
+	// not warnings: build/volume paths fail without them.
+	for _, t := range doctorRequiredTools {
 		_, err := exec.LookPath(t)
 		check(err == nil, "tool "+t, "")
 	}
-	for _, t := range []string{"mksquashfs", "unsquashfs"} {
-		_, err := exec.LookPath(t)
-		warn(err == nil, "tool "+t+" (microVM rootfs & squashfs volumes)", "")
-	}
-	for _, t := range []string{"e2fsck", "resize2fs", "dumpe2fs"} {
+	for _, t := range []string{"e2fsck", "dumpe2fs"} {
 		_, err := exec.LookPath(t)
 		warn(err == nil, "tool "+t+" (ext4 volumes)", "")
 	}
-	// Own packer only: no Railpack/BuildKit/Docker builder checks.
 	warn(os.Geteuid() == 0, "running as root (needed to start VMs)", "")
 	_, bridgeErr := util.RunToolOut("ip", "link", "show", errs.DefaultBridge)
 	warn(bridgeErr == nil, "bridge "+errs.DefaultBridge+" (created on first run)", "")
@@ -216,13 +221,12 @@ func collectDoctorChecks() ([]doctorCheck, bool) {
 }
 
 // jailerDoctorCheck maps a jailer probe to a doctor check. Unavailable
-// or version-mismatched jailer is "warn", never "fail": new VMs fall
-// back to unjailed Firecracker with a warning instead of not booting.
+// jailer is "warn" here, but default VM creation fails closed.
 func jailerDoctorCheck(a jailer.Availability) (status, label, detail string) {
 	label = "jailer (default for new VMs; chroot + seccomp + cgroups sandbox)"
 	if !a.Usable {
 		return "warn", label, " — " + a.Reason +
-			": new VMs will fall back to unjailed Firecracker with a warning; install jailer from the Firecracker v" +
+			": new VM creation will fail closed (jailer required by default); install jailer from the Firecracker v" +
 			fc.TargetVersion + " release, or pass --no-jailer to opt out explicitly"
 	}
 	if !versionMatches(a.Version, fc.TargetVersion) {

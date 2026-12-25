@@ -4,9 +4,22 @@ import (
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
 	"github.com/coffeeinit/koto/internal/network"
+	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
 )
+
+// SnapshotVMInfo is the snapshot package's view of one VM record.
+// TrackDirtyPages must be populated here: diff snapshots require
+// machine-config track_dirty_pages, and the snapshot package cannot
+// import vm to read it itself.
+func SnapshotVMInfo(v *KotoVM) *snapshot.VMInfo {
+	return &snapshot.VMInfo{
+		Name: v.Name, State: v.State, Image: v.Image,
+		CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP,
+		Passthrough: len(v.Passthrough), TrackDirtyPages: v.TrackDirtyPages,
+	}
+}
 
 // NetworkHooks gives the network package the VM data and actions it needs.
 func NetworkHooks() network.Hooks {
@@ -18,10 +31,7 @@ func NetworkHooks() network.Hooks {
 			}
 			return out
 		},
-		Connect: NetworkAttach,
-		RateLimit: func(rest []string) error {
-			return NetworkInterfaceCmd(append([]string{"rate-limit"}, rest...))
-		},
+		Connect:          NetworkAttach,
 		FirewallOverride: FirewallOverrideCmd,
 	}
 }

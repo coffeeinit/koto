@@ -14,7 +14,7 @@ import (
 )
 
 // bootFresh must send every persisted field: logger, metrics
-// emit_id/properties, eth0 mtu/dmb, extra rx/tx limiters, vsock_id,
+// emit_id/properties, eth0 mtu, extra rx/tx limiters, vsock_id,
 // hotplug requested (PATCH after PUT), socket drives and mount IsRoot.
 func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	type req struct {
@@ -39,7 +39,7 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	rl := &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: 1024, RefillTime: 1000}}
 	v := &vm.KotoVM{
 		Name: "web", CPUs: 2, MemoryMiB: 512, Network: "default", MAC: "AA:FC:00:00:00:01",
-		Eth0MTU: 9000, Eth0DmbSizeMiB: 4,
+		Eth0MTU: 9000,
 		VsockID: "vsock7", VsockCID: 9,
 		Logger:  &vm.LoggerConfig{LogPath: "/tmp/fc.log", Level: "Debug", ShowLevel: true, Module: "vmm"},
 		Metrics: &vm.MetricsConfig{EmitID: true, Properties: map[string]string{"host": "a"}},
@@ -74,7 +74,7 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	} else if props, _ := b["properties"].(map[string]any); props["host"] != "a" {
 		t.Fatalf("metrics properties boot = %v", b)
 	}
-	if b := find("PUT", "/network-interfaces/eth0"); b == nil || b["mtu"] != float64(9000) || b["dmb_size_mib"] != float64(4) {
+	if b := find("PUT", "/network-interfaces/eth0"); b == nil || b["mtu"] != float64(9000) {
 		t.Fatalf("eth0 boot = %v", b)
 	}
 	if b := find("PUT", "/network-interfaces/eth1"); b == nil || b["rx_rate_limiter"] == nil || b["tx_rate_limiter"] == nil {
@@ -112,5 +112,19 @@ func TestBootFreshAppliesPersistedFields(t *testing.T) {
 	}
 	if putIdx < 0 || startIdx < putIdx || patchIdx < startIdx {
 		t.Fatalf("hotplug order put=%d start=%d patch=%d (want put < start < patch)", putIdx, startIdx, patchIdx)
+	}
+	// dmb_size_mib is confidential-enclave only, and enclave is
+	// incompatible with hotplug/socket drives above: separate VM.
+	seen = nil
+	enc := &vm.KotoVM{
+		Name: "enc", CPUs: 2, MemoryMiB: 512, Network: "default", MAC: "AA:FC:00:00:00:02",
+		Eth0MTU: 9000, Eth0DmbSizeMiB: 4,
+		Enclave: &vm.EnclaveConfig{Enabled: true},
+	}
+	if err := bootFresh(fc.NewClient(sock), enc, img, drives[:1], nil); err != nil {
+		t.Fatal(err)
+	}
+	if b := find("PUT", "/network-interfaces/eth0"); b == nil || b["dmb_size_mib"] != float64(4) {
+		t.Fatalf("enclave eth0 dmb boot = %v", b)
 	}
 }

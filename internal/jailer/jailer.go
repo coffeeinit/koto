@@ -407,7 +407,7 @@ func Group(rest []string, h Hooks) error {
 			util.Logf("warn  no unified cgroup v2 hierarchy at /sys/fs/cgroup; jailer cgroup_version=2 limits (cpu.max/memory.max/pids.max) will fail — mount cgroup2 or set cgroup_version=1")
 		}
 		if !a.Usable {
-			util.Logf("warn  %s; new VMs fall back to unjailed Firecracker (pass --no-jailer to opt out explicitly)", a.Reason)
+			util.Logf("warn  %s; new VM creation fails closed (jailer required by default; pass --no-jailer to opt out explicitly)", a.Reason)
 		}
 		return nil
 	case "verify":

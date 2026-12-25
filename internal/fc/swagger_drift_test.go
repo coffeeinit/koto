@@ -125,6 +125,15 @@ func sortedCopy(in []string) []string {
 }
 
 func TestSwaggerDriftDefinitionsAndEnums(t *testing.T) {
+	// Pin the vendored copy to the release koto targets: a -dev
+	// swagger (e.g. 1.20.0-dev) must not drift in unnoticed.
+	raw, err := os.ReadFile("testdata/firecracker.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\n  version: 1.19.0\n") {
+		t.Fatalf("vendored swagger is not Firecracker v1.19.0 (info.version); replace testdata/firecracker.yaml with the v1.19.0 tag copy")
+	}
 	defs := parseSwaggerDefinitions(t, "testdata/firecracker.yaml")
 
 	// Counts pin the vendored version; update with the copy.

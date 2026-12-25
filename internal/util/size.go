@@ -14,6 +14,25 @@ import (
 // fails as an opaque allocation error at boot.
 const MaxMemoryMiB = 1 << 20
 
+// MaxMemoryMiBAarch64 is Firecracker's aarch64 guest-memory ceiling:
+// arch/aarch64/layout.rs DRAM_MEM_MAX_SIZE = 0x00FF_8000_0000
+// (1022 GiB). Above it Firecracker rejects the machine config, so
+// koto rejects it earlier naming the field. x86_64 upstream allows
+// up to usize::MAX, so koto's sane cap (MaxMemoryMiB) applies there.
+const MaxMemoryMiBAarch64 = 1022 << 10
+
+// MaxMemoryMiBForArch returns the mem_size_mib cap for a GOARCH-style
+// arch name ("arm64"/"aarch64" get the Firecracker aarch64 ceiling,
+// everything else koto's sane cap).
+func MaxMemoryMiBForArch(arch string) int {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "arm64", "aarch64":
+		return MaxMemoryMiBAarch64
+	default:
+		return MaxMemoryMiB
+	}
+}
+
 var sizeRe = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]*)$`)
 
 // ParseSize accepts 1g, 1GiB, 512m, 256MiB, 1024 (bytes), 1.5g.

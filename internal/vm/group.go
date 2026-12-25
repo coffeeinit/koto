@@ -12,7 +12,6 @@ import (
 	"github.com/coffeeinit/koto/internal/jailer"
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/profile"
 	"github.com/coffeeinit/koto/internal/util"
 )
 
@@ -144,7 +143,7 @@ func VMGroup(rest []string, c Cmds) error {
 		}
 		return c.Snapshot(args)
 	case "preset":
-		return PresetCmd(args)
+		return errs.Fail(errs.ExitUsage, "vm preset removed: put machine/firewall settings in firecracker.yml and rebuild; no stored presets/profiles")
 	case "disk":
 		return DiskCmd(args)
 	case "device":
@@ -245,8 +244,8 @@ func createEmpty(name string) error {
 }
 
 // createEmptyWithJailer makes a record with the default network and no
-// image. Like run/create, the jailer defaults on when a usable binary is
-// present, with a warned fallback when it is not.
+// image. Like run/create, the jailer is required by default (fail
+// closed when unavailable); --no-jailer opts out and is persisted.
 func createEmptyWithJailer(name string, choice jailerChoice) error {
 	if err := util.ValidName("vm", name); err != nil {
 		return err
@@ -286,7 +285,7 @@ func createEmptyWithJailer(name string, choice jailerChoice) error {
 		Name: name, Hostname: name, State: "created",
 		CPUs: 1, MemoryMiB: 256, Network: n.Name, IP: ip,
 		MAC: MacFor(name), Restart: "no", CreatedAt: util.NowStamp(),
-		Jailer: jailSpec,
+		Jailer: jailSpec, JailerOptOut: jailSpec == nil && choice == jailerOff,
 	}
 	if err := ensureDir(Dir(name)); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
@@ -473,74 +472,6 @@ func RootfsCmd(rest []string) error {
 	return nil
 }
 
-// PresetCmd implements koto vm preset apply NAME PRESET.
-//
-// Every preset field is applied: cpus/memory, kernel (installed name
-// resolved to its path, or an existing vmlinux path), rootfs image,
-// rootfs format (checked against the image and recorded on the VM so
-// start refuses a mismatched rootfs), boot args, network (membership
-// and IP are moved), and drives (same-ID drives are replaced). The VM
-// must be stopped: Firecracker cannot change these on a running VM.
-// All references are validated before anything is mutated.
-func PresetCmd(rest []string) error {
-	// koto vm preset apply VM PRESET: apply a stored preset/profile
-	// (koto preset create) to a stopped VM record.
-	if len(rest) != 3 || rest[0] != "apply" {
-		return errs.Fail(errs.ExitUsage, cli.UsageVmPresetApply)
-	}
-	v, err := Load(rest[1])
-	if err != nil {
-		return err
-	}
-	if v.State == "running" || v.State == "paused" || v.State == "starting" {
-		return errs.Fail(errs.ExitFailed, "stop vm %s before applying a preset", v.Name)
-	}
-	p, err := profile.Load(rest[2])
-	if err != nil {
-		return err
-	}
-	if p.CPUs > 0 {
-		v.CPUs = p.CPUs
-	}
-	if p.MemoryMiB > 0 {
-		v.MemoryMiB = p.MemoryMiB
-	}
-	if p.Kernel != "" {
-		v.Kernel = p.Kernel
-	}
-	if p.Rootfs != "" {
-		v.Image = p.Rootfs
-	}
-	if p.RootfsFormat != "" {
-		v.RootfsFormat = p.RootfsFormat
-	}
-	if p.BootArgs != "" {
-		v.BootArgs = p.BootArgs
-	}
-	if p.Network != "" {
-		v.Network = p.Network
-	}
-	for _, d := range p.Drives {
-		replaced := false
-		for i, m := range v.Mounts {
-			if m.DriveID == d.ID {
-				v.Mounts[i] = VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly}
-				replaced = true
-			}
-		}
-		if !replaced {
-			v.Mounts = append(v.Mounts, VMMount{DriveID: d.ID, PathOnHost: d.Path, Dest: d.Mount, RO: d.ReadOnly})
-		}
-	}
-	v.Preset = p.Name
-	if err := saveOrFail(v); err != nil {
-		return err
-	}
-	stateEvent("vm", v.Name, "preset-apply", p.Name)
-	util.Outf("%s", v.Name)
-	return nil
-}
-
 // RestartPolicyCmd: koto vm restart-policy set NAME POLICY|show NAME.
 func RestartPolicyCmd(rest []string) error {
 	if len(rest) == 2 && rest[0] == "show" {
@@ -633,13 +564,12 @@ func DiskCmd(rest []string) error {
 	if len(args) != 0 || size == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageVmDiskResize)
 	}
-	for i, m := range v.Mounts {
-		if drive == m.Volume || drive == strconv.Itoa(i+1) {
-			if m.Volume == "" {
-				return errs.Fail(errs.ExitFailed, "drive %s is not a managed volume", drive)
-			}
-			return volumeGroup([]string{"resize", m.Volume, "--size", size})
+	if idx, _, ok := findDriveMount(v, drive); ok {
+		m := v.Mounts[idx]
+		if m.Volume == "" {
+			return errs.Fail(errs.ExitFailed, "drive %s is not a managed volume", drive)
 		}
+		return volumeGroup([]string{"resize", m.Volume, "--size", size})
 	}
 	return errs.NotFound("drive", drive)
 }
@@ -654,8 +584,12 @@ func DeviceCmd(rest []string) error {
 		return err
 	}
 	util.Outf("network %s", v.MAC)
-	for _, m := range v.Mounts {
-		util.Outf("drive %s", m.Volume)
+	for i, m := range v.Mounts {
+		id := m.DriveID
+		if id == "" {
+			id = strconv.Itoa(i + 1)
+		}
+		util.Outf("drive %s", id)
 	}
 	return nil
 }
@@ -728,6 +662,24 @@ func VolumeRouteCmd(rest []string) error {
 	default:
 		return errs.Fail(errs.ExitUsage, cli.UsageVmVolume)
 	}
+}
+
+// findDriveMount resolves a drive reference (canonical DriveID,
+// volume-name alias, or 1-based index alias as shown by drive ls)
+// to the mount index and the canonical Firecracker drive_id. API
+// calls and output must use the canonical ID, never the alias:
+// Firecracker knows only drive_id.
+func findDriveMount(v *KotoVM, ref string) (idx int, canonical string, ok bool) {
+	for i, m := range v.Mounts {
+		if (m.DriveID != "" && ref == m.DriveID) || (m.Volume != "" && ref == m.Volume) || ref == strconv.Itoa(i+1) {
+			canonical = m.DriveID
+			if canonical == "" {
+				canonical = strconv.Itoa(i + 1)
+			}
+			return i, canonical, true
+		}
+	}
+	return -1, "", false
 }
 
 // DriveCmd implements koto vm drive ls|inspect|attach|detach|update|rate-limit|rate-limit-rm (Firecracker v1.19.0).
@@ -867,23 +819,24 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		driveID := args[1]
+		idx, driveID, ok := findDriveMount(v, args[1])
+		if !ok {
+			return errs.NotFound("drive", args[1])
+		}
 		if err := requireHotplugPorts(v, "drive detach (hot-unplug)"); err != nil {
 			return err
 		}
-		if v.State == "running" || v.State == "paused" {
+		if isLive(v) {
 			if err := fc.NewClient(APIPath(v.Name)).DeleteDrive(driveID, force); err != nil {
 				return err
 			}
 		}
-		for i, m := range v.Mounts {
-			if driveID == m.DriveID || driveID == m.Volume || driveID == strconv.Itoa(i+1) {
-				if m.Volume != "" {
-					return volumeGroup([]string{"detach", m.Volume, v.Name})
-				}
-				v.Mounts = append(v.Mounts[:i], v.Mounts[i+1:]...)
-				return saveOrFail(v)
-			}
+		// Uniform record removal (volume mounts included): the
+		// live DELETE above already unplugged it, so no
+		// restart-to-apply note and output stays canonical.
+		v.Mounts = append(v.Mounts[:idx], v.Mounts[idx+1:]...)
+		if err := saveOrFail(v); err != nil {
+			return err
 		}
 		util.Outf("%s", driveID)
 		return nil
@@ -895,10 +848,8 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		for i, m := range v.Mounts {
-			if rest[2] == m.DriveID || rest[2] == m.Volume || rest[2] == strconv.Itoa(i+1) {
-				return cli.InspectObjects([]any{m}, "")
-			}
+		if idx, _, ok := findDriveMount(v, rest[2]); ok {
+			return cli.InspectObjects([]any{v.Mounts[idx]}, "")
 		}
 		return errs.NotFound("drive", rest[2])
 	case "update":
@@ -920,21 +871,15 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		idx := -1
-		for i, m := range v.Mounts {
-			if rest[2] == m.DriveID || rest[2] == m.Volume || rest[2] == strconv.Itoa(i+1) {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
+		idx, driveID, ok := findDriveMount(v, rest[2])
+		if !ok {
 			return errs.NotFound("drive", rest[2])
 		}
 		if socket != "" && isLive(v) {
-			return errs.Fail(errs.ExitFailed, "stop vm %s before switching drive %s to a socket (PATCH /drives cannot change the backing type)", v.Name, rest[2])
+			return errs.Fail(errs.ExitFailed, "stop vm %s before switching drive %s to a socket (PATCH /drives cannot change the backing type; next-boot-only)", v.Name, driveID)
 		}
 		if socket != "" {
-			if err := ValidateVhostSocketShape(rest[2], socket); err != nil {
+			if err := ValidateVhostSocketShape(driveID, socket); err != nil {
 				return err
 			}
 			for i, m := range v.Mounts {
@@ -946,10 +891,6 @@ func DriveCmd(rest []string) error {
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
-		}
-		driveID := v.Mounts[idx].DriveID
-		if driveID == "" {
-			driveID = rest[2]
 		}
 		if pathOnHost != "" {
 			v.Mounts[idx].PathOnHost = pathOnHost
@@ -978,10 +919,8 @@ func DriveCmd(rest []string) error {
 			if err != nil {
 				return err
 			}
-			for _, m := range v.Mounts {
-				if rest[2] == m.DriveID || rest[2] == m.Volume {
-					return cli.InspectObjects([]any{m.RateLimiter}, "")
-				}
+			if idx, _, ok := findDriveMount(v, rest[2]); ok {
+				return cli.InspectObjects([]any{v.Mounts[idx].RateLimiter}, "")
 			}
 			return errs.NotFound("drive", rest[2])
 		}
@@ -1035,16 +974,19 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		driveID := sub[1]
-		idx := -1
-		for i, m := range v.Mounts {
-			if driveID == m.DriveID || driveID == m.Volume || driveID == strconv.Itoa(i+1) {
-				idx = i
-				break
-			}
+		idx, driveID, ok := findDriveMount(v, sub[1])
+		if !ok {
+			return errs.NotFound("drive", sub[1])
 		}
-		if idx < 0 {
-			return errs.NotFound("drive", driveID)
+		// PATCH /drives can only change path_on_host (and
+		// rate_limiter, handled above) live. Every other drive
+		// attribute is PUT /drives pre-boot: next-boot-only, so a
+		// live VM stops first instead of silently recording a
+		// change Firecracker is not running.
+		if verb != "path" {
+			if err := requireStopped(v, "drive "+verb+" (next-boot-only; PATCH /drives cannot change it live)"); err != nil {
+				return err
+			}
 		}
 		val := ""
 		if len(sub) >= 3 {
@@ -1065,11 +1007,7 @@ func DriveCmd(rest []string) error {
 				return errs.Fail(errs.ExitUsage, cli.UsageVmDrivePathSet)
 			}
 			v.Mounts[idx].PathOnHost = val
-			if v.State == "running" || v.State == "paused" {
-				if err := fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: val}); err != nil {
-					return err
-				}
-			}
+			v.Mounts[idx].Socket = ""
 		case "partuuid":
 			v.Mounts[idx].PartUUID = val
 		case "readonly":
@@ -1123,7 +1061,19 @@ func DriveCmd(rest []string) error {
 		if err := ValidateRecordForBoot(v); err != nil {
 			return err
 		}
-		if err := saveOrFail(v); err != nil {
+		if verb == "path" && isLive(v) {
+			// Pre-change record from disk, for rollback if the
+			// live PATCH is rejected.
+			orig, err := ReadRecord(v.Name)
+			if err != nil {
+				return err
+			}
+			if err := recordBeforeAPI(v, orig, true, func() error {
+				return fc.NewClient(APIPath(v.Name)).PatchDrive(fc.DrivePatch{DriveID: driveID, PathOnHost: val})
+			}); err != nil {
+				return err
+			}
+		} else if err := saveOrFail(v); err != nil {
 			return err
 		}
 		util.Outf("%s %s", v.Name, driveID)
@@ -1140,10 +1090,13 @@ func DriveCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
-		for i, m := range v.Mounts {
-			if sub[1] == m.DriveID || sub[1] == m.Volume || sub[1] == strconv.Itoa(i+1) {
+		if i, driveID, ok := findDriveMount(v, sub[1]); ok {
+			{
 				if len(sub) <= 2 {
-					return cli.InspectObjects([]any{m}, "")
+					return cli.InspectObjects([]any{v.Mounts[i]}, "")
+				}
+				if err := requireStopped(v, "drive topology (next-boot-only; PATCH /drives cannot change it live)"); err != nil {
+					return err
 				}
 				var phys, align, minIO, optIO int
 				fs := cli.NewFlags()
@@ -1164,7 +1117,7 @@ func DriveCmd(rest []string) error {
 				if err := saveOrFail(v); err != nil {
 					return err
 				}
-				util.Outf("%s %s topology set (applies at next start)", v.Name, sub[1])
+				util.Outf("%s %s topology set (next-boot-only; applies at next start)", v.Name, driveID)
 				return nil
 			}
 		}
@@ -1176,8 +1129,13 @@ func DriveCmd(rest []string) error {
 
 func argsZeroOr(s string) string { return s }
 
-// IPPortsCmd implements koto vm ip NAME and koto vm ports NAME.
+// IPPortsCmd implements koto vm ip NAME. vm ports is removed:
+// no host port publishing/DNAT; a legacy Ports record is refused
+// at start and cleaned up on rm, never listed as published.
 func IPPortsCmd(verb string, rest []string) error {
+	if verb == "ports" {
+		return errs.Fail(errs.ExitUsage, "vm ports removed: no host port publishing/DNAT; reach the guest at its IP subject to baked networking.firewall allow_in (edit firecracker.yml + rebuild to change)")
+	}
 	if len(rest) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageVm488D, verb)
 	}
@@ -1185,13 +1143,7 @@ func IPPortsCmd(verb string, rest []string) error {
 	if err != nil {
 		return err
 	}
-	if verb == "ip" {
-		util.Outf("%s", v.IP)
-		return nil
-	}
-	for _, p := range v.Ports {
-		util.Outf("%s", p.String())
-	}
+	util.Outf("%s", v.IP)
 	return nil
 }
 

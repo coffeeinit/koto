@@ -12,3 +12,9 @@ func guestCmd(verb string) func(rest []string) error {
 		return errs.Fail(errs.ExitUsage, "koto %s removed: no guest agent shipped (official Firecracker only, guest /sbin/init); bare VM, ssh yourself with ssh root@<vm-ip> (default user root, change user/key in image/sshd), or koto console attach / koto logs", verb)
 	}
 }
+
+// removedCmd is the clear error for cut surface: never a silent
+// no-op, always the core alternative.
+func removedCmd(verb, hint string) error {
+	return errs.Fail(errs.ExitUsage, "koto %s removed: %s", verb, hint)
+}

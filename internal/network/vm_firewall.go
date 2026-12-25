@@ -8,8 +8,8 @@ package network
 //
 // Default posture (AI-agent safe): inbound deny, outbound deny.
 // Nothing goes out automatically. Open egress requires the user to
-// write egress: nat explicitly. Published ports (-p, DNAT) and
-// established/related return traffic are the only implicit allows.
+// write egress: nat explicitly. Established/related return
+// traffic is the only implicit allow (no -p/DNAT publishing).
 // Loopback, host-local and 169.254.169.254 are always denied;
 // RFC1918/LAN is denied unless an allow entry explicitly covers it.
 
@@ -185,8 +185,7 @@ func BuildVMFirewallScript(p VMFirewallPolicy) (string, error) {
 			}
 		}
 	}
-	// Inbound: published ports (DNAT) + explicit allow_in.
-	rule("ip daddr %s ct status dnat accept comment \"koto-fw-published\"", p.GuestIP)
+	// Inbound: explicit allow_in only (no DNAT published ports).
 	for _, e := range allowIn {
 		if e.CIDR != "" {
 			rule("ip saddr %s ip daddr %s %saccept comment \"koto-fw-allow-in\"", e.CIDR, p.GuestIP, portMatch(e))

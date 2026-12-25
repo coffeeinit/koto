@@ -4,8 +4,7 @@ package network
 // jumps DOCKER-USER/DOCKER-FORWARD. koto's nft forward chain runs at
 // priority -1 (before iptables filter priority 0), so a koto accept
 // does NOT bypass a later iptables DROP — allowed guest egress timed
-// out on a Docker host (Jana KVM proof 2026-12-22) while published
-// ports (DNAT + hairpin) worked. Fix: scoped ACCEPT rules for the
+// out on a Docker host (Jana KVM proof 2026-12-22). Fix: scoped ACCEPT rules for the
 // koto bridge+subnet in DOCKER-USER (Docker's documented user chain,
 // evaluated before DOCKER-FORWARD), or FORWARD itself when Docker is
 // absent. This does not widen policy: koto nft (priority -1) still

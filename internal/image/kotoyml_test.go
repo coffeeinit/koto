@@ -13,8 +13,7 @@ func TestLoadAndValidateKotoV1Manifest(t *testing.T) {
 		"machine-config: {vcpu_count: 2, mem_size_mib: 1024, smt: true, cpu_template: C3, huge_pages: 2M, track_dirty_pages: true, pcie_hotplug_ports: 4}\n" +
 		"boot-source: {kernel_image_path: /var/koto/vmlinux, boot_args: \"console=ttyS0 root=/dev/vda ro init=/sbin/init\"}\n" +
 		"drives: [{drive_id: rootfs, path_on_host: py-sandbox.squashfs, is_root_device: true, is_read_only: true}, {drive_id: scratch, path_on_host: /tmp/scratch.ext4, io_engine: Async, cache_type: Writeback, image_format: Raw, num_queues: 2}]\n" +
-		"pmem: [{id: pmem0, path_on_host: /tmp/pmem0.img, read_only: true}]\n" +
-		"device-passthrough: [{id: accel0, type: vfio-pci, pci_address: \"0000:03:00.0\", msi_vectors: 2}]\n" +
+		"device-passthrough: [{id: accel0, sbdf: \"0000:03:00.0\"}]\n" +
 		"mmds-config: {version: V2, disable_host_get: true, network_interfaces: [eth0]}\n" +
 		"network-interfaces: [{iface_id: eth0, host_dev_name: tap0}]\n" +
 		"networking: {firewall: {mode: deny}}\n"
@@ -27,7 +26,7 @@ func TestLoadAndValidateKotoV1Manifest(t *testing.T) {
 	}
 	if len(y.Images) != 1 || y.DefaultRun.CPUs != 2 || y.DefaultRun.Kernel != "/var/koto/vmlinux" ||
 		y.DefaultRun.CPUTemplate != "C3" || y.DefaultRun.PCIeHotplugPorts != 4 ||
-		len(y.DefaultRun.Drives) != 2 || len(y.DefaultRun.Pmem) != 1 || len(y.DefaultRun.Passthrough) != 1 {
+		len(y.DefaultRun.Drives) != 2 || len(y.DefaultRun.Passthrough) != 1 {
 		t.Fatalf("official manifest: images=%+v run=%+v", y.Images, y.DefaultRun)
 	}
 }

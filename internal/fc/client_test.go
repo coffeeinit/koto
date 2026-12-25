@@ -233,12 +233,20 @@ func TestUnplugParamsBodyOnDeletes(t *testing.T) {
 		{"/network-interfaces/eth0", false},
 		{"/device-passthrough/g0", true},
 	}
-	if len(seen) != len(want) {
-		t.Fatalf("expected %d requests, got %d", len(want), len(seen))
+	// Graceful deletes also poll GET /vm/config until gone; filter
+	// to the DELETEs for the wire-shape assertion.
+	var deletes []capturedRequest
+	for _, req := range seen {
+		if req.Method == "DELETE" {
+			deletes = append(deletes, req)
+		}
+	}
+	if len(deletes) != len(want) {
+		t.Fatalf("expected %d deletes, got %d (%+v)", len(want), len(deletes), seen)
 	}
 	for i, w := range want {
-		if seen[i].Method != "DELETE" || seen[i].Path != w.path || seen[i].Body["force"] != w.force {
-			t.Fatalf("delete %d = %+v, want DELETE %s force=%v", i, seen[i], w.path, w.force)
+		if deletes[i].Path != w.path || deletes[i].Body["force"] != w.force {
+			t.Fatalf("delete %d = %+v, want DELETE %s force=%v", i, deletes[i], w.path, w.force)
 		}
 	}
 }

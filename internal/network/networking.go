@@ -177,7 +177,7 @@ func NetworkingSummary(mode string, allowOut, allowIn []string) string {
 	}
 	switch mode {
 	case NetworkingAllowAll:
-		s := "networking: allow-all (outbound OPEN, explicit user decision; inbound deny except published ports"
+		s := "networking: allow-all (outbound OPEN, explicit user decision; inbound deny"
 		if len(allowIn) > 0 {
 			s += " and allow_in: " + strings.Join(allowIn, ", ")
 		}

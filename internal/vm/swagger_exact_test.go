@@ -10,7 +10,7 @@ import (
 // VM's TAP name, extra interfaces land on ExtraInterfaces (boot
 // PUTs each), same-id extras are replaced not duplicated.
 func TestApplyYMLNetworkInterfaces(t *testing.T) {
-	v := &KotoVM{Name: "app", ExtraInterfaces: []VMInterface{{ID: "eth1", HostDev: "old-tap", Network: "back", IP: "10.0.0.5", Prefix: 24}}}
+	v := &KotoVM{Name: "app", CPUs: 2, MemoryMiB: 512, Enclave: &EnclaveConfig{Enabled: true}, ExtraInterfaces: []VMInterface{{ID: "eth1", HostDev: "old-tap", Network: "back", IP: "10.0.0.5", Prefix: 24}}}
 	s := image.YMLRunProfile{Firecracker: &image.YMLFirecracker{
 		NetworkInterface: &image.YMLFCNetIface{IfaceID: "eth0", HostDevName: "tap-app0", MTU: 9000},
 		NetworkInterfaces: []image.YMLFCNetIface{

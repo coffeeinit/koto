@@ -89,8 +89,6 @@ func BuildNetPolicyScript(n *Network) (string, error) {
 			b.WriteString(fmt.Sprintf("add rule inet koto %s ip saddr %s ip daddr %s accept\n", outChain, cidr, n.Subnet))
 		}
 	}
-	// DNAT'd published ports (ct status dnat) are explicitly allowed inbound
-	b.WriteString(fmt.Sprintf("add rule inet koto %s ip daddr %s ct status dnat accept\n", outChain, n.Subnet))
 
 	// Always denied: cloud metadata. LAN/RFC1918 drop is added after
 	// allow rules below so an explicit allow entry can open it.
@@ -183,10 +181,10 @@ func HostSetup(n *Network) error {
 	// Forwarding needed for routed guest traffic when outbound NAT/restricted is enabled;
 	// keep global route_localnet untouched (disabled) so host localhost stays isolated.
 	_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644)
-	// Do NOT reset route_localnet here: PortRulesUp enables it on the
-	// bridge when a port is published, and HostSetup runs on every VM
-	// start — resetting it would break already-published ports of
-	// running VMs. Default is 0; only published ports turn it on.
+	// route_localnet stays untouched (disabled): no DNAT/port
+	// publishing exists to need it, and host localhost stays isolated.
+	// The empty dstnat chains below exist only so legacy PortsDown
+	// handle cleanup still finds its chains on old hosts.
 
 	base := `add table ip koto
 add chain ip koto prerouting { type nat hook prerouting priority dstnat; policy accept; }

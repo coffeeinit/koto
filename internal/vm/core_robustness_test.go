@@ -203,13 +203,13 @@ func TestParseMountTmpfsEnvFile(t *testing.T) {
 
 func TestCreateEmptyDistinctIPs(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
-	if err := createEmpty("one"); err != nil {
+	if err := createEmptyWithJailer("one", jailerOff); err != nil {
 		t.Fatalf("createEmpty one: %v", err)
 	}
-	if err := createEmpty("two"); err != nil {
+	if err := createEmptyWithJailer("two", jailerOff); err != nil {
 		t.Fatalf("createEmpty two: %v", err)
 	}
-	if err := createEmpty("one"); err == nil {
+	if err := createEmptyWithJailer("one", jailerOff); err == nil {
 		t.Fatal("duplicate createEmpty must fail")
 	}
 	a, _ := Load("one")

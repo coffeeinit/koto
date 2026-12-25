@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -159,4 +160,107 @@ func Version() string {
 		return ""
 	}
 	return strings.TrimSpace(strings.Split(string(out), "\n")[0])
+}
+
+// UnplugPollTimeout bounds how long a graceful hot-unplug waits for
+// the device to disappear from GET /vm/config. A guest that never
+// releases the device (driver busy, no hotplug support) must surface
+// as an error, not a silent "detached" while the device is still live.
+var UnplugPollTimeout = 10 * time.Second
+
+// UnplugPollInterval is the GET /vm/config poll cadence while waiting.
+var UnplugPollInterval = 200 * time.Millisecond
+
+// waitDeviceGone polls GET /vm/config until gone reports the device
+// absent, or UnplugPollTimeout passes.
+func (c *Client) waitDeviceGone(kind, id string, gone func(*FullVmConfiguration) bool) error {
+	deadline := time.Now().Add(UnplugPollTimeout)
+	for {
+		cfg, err := c.GetVmConfig()
+		if err != nil {
+			return err
+		}
+		if gone(cfg) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errs.Fail(errs.ExitFailed,
+				"graceful unplug of %s %s: still present in GET /vm/config after %s (guest did not release it); retry, or force it with --force",
+				kind, id, UnplugPollTimeout)
+		}
+		time.Sleep(UnplugPollInterval)
+	}
+}
+
+// ParseVersion extracts (major, minor, patch) from a Firecracker
+// version string: "1.19.0", "v1.19.0", or a --version first line like
+// "Firecracker v1.19.0". ok=false when no version is present.
+func ParseVersion(s string) (major, minor, patch int, ok bool) {
+	for _, field := range strings.Fields(s) {
+		v := strings.TrimPrefix(strings.Trim(field, "(),"), "v")
+		parts := strings.Split(v, ".")
+		if len(parts) < 2 || len(parts) > 3 {
+			continue
+		}
+		nums := make([]int, 3)
+		good := true
+		for i, p := range parts {
+			// Strip a pre-release/build suffix on the last part.
+			if j := strings.IndexAny(p, "-+"); j >= 0 {
+				p = p[:j]
+			}
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 0 {
+				good = false
+				break
+			}
+			nums[i] = n
+		}
+		if good {
+			return nums[0], nums[1], nums[2], true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+// CheckVersionString gates a Firecracker version against the pinned
+// v1.19 API: older (or unparseable/missing) is a hard error naming
+// the fix, newer returns a warning (the v1.19 swagger surface koto
+// sends may not match), 1.19.x is clean.
+func CheckVersionString(s string) (warning string, err error) {
+	major, minor, _, ok := ParseVersion(s)
+	if !ok {
+		return "", errs.Fail(errs.ExitHost,
+			"cannot determine Firecracker version from %q; koto requires Firecracker v%s (check: firecracker --version)", s, TargetVersion)
+	}
+	if major < 1 || (major == 1 && minor < 19) {
+		return "", errs.Fail(errs.ExitHost,
+			"Firecracker %s is too old: koto requires v%s or newer (the v1.19 API: sync_snapshot_files, disable_host_get, pcie hotplug); upgrade firecracker (and jailer) from the v%s release",
+			strings.TrimSpace(s), TargetVersion, TargetVersion)
+	}
+	if major > 1 || minor > 19 {
+		return "warn  Firecracker " + strings.TrimSpace(s) + " is newer than the pinned v" + TargetVersion +
+			" API koto targets; proceeding, but snapshot format/API drift is possible", nil
+	}
+	return "", nil
+}
+
+// CheckVersion gates the live Firecracker via GET /version.
+func (c *Client) CheckVersion() (warning string, err error) {
+	v, err := c.GetVersion()
+	if err != nil {
+		return "", err
+	}
+	return CheckVersionString(v.FirecrackerVersion)
+}
+
+// CheckBinaryVersion gates the firecracker binary on PATH via
+// --version, before any process or network side effect.
+func CheckBinaryVersion() (warning string, err error) {
+	v := Version()
+	if v == "" {
+		return "", errs.Fail(errs.ExitHost,
+			"firecracker binary not found or --version failed; koto requires Firecracker v%s on PATH", TargetVersion)
+	}
+	return CheckVersionString(v)
 }

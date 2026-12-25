@@ -52,15 +52,33 @@ type PmemPatch struct {
 }
 
 func (c *Client) PutPmem(p Pmem) error {
+	p.ID = SanitizeID(p.ID)
 	return c.Do("PUT", "/pmem/"+url.PathEscape(p.ID), p)
 }
 
 func (c *Client) PatchPmem(p PmemPatch) error {
+	p.ID = SanitizeID(p.ID)
 	return c.Do("PATCH", "/pmem/"+url.PathEscape(p.ID), p)
 }
 
+// DeletePmem hot-unplugs a pmem device; graceful unplug polls
+// GET /vm/config until it is gone.
 func (c *Client) DeletePmem(id string, force bool) error {
-	return c.Do("DELETE", "/pmem/"+url.PathEscape(id), UnplugParams{Force: force})
+	id = SanitizeID(id)
+	if err := c.Do("DELETE", "/pmem/"+url.PathEscape(id), UnplugParams{Force: force}); err != nil {
+		return err
+	}
+	if force {
+		return nil
+	}
+	return c.waitDeviceGone("pmem", id, func(cfg *FullVmConfiguration) bool {
+		for _, d := range cfg.Pmem {
+			if d.ID == id {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // DevicePassthrough maps Firecracker PUT /device-passthrough/{id} (v1.19.0).
@@ -71,9 +89,26 @@ type DevicePassthrough struct {
 }
 
 func (c *Client) PutDevicePassthrough(dev DevicePassthrough) error {
+	dev.ID = SanitizeID(dev.ID)
 	return c.Do("PUT", "/device-passthrough/"+url.PathEscape(dev.ID), dev)
 }
 
+// DeleteDevicePassthrough hot-unplugs a passthrough device; graceful
+// unplug polls GET /vm/config until it is gone.
 func (c *Client) DeleteDevicePassthrough(id string, force bool) error {
-	return c.Do("DELETE", "/device-passthrough/"+url.PathEscape(id), UnplugParams{Force: force})
+	id = SanitizeID(id)
+	if err := c.Do("DELETE", "/device-passthrough/"+url.PathEscape(id), UnplugParams{Force: force}); err != nil {
+		return err
+	}
+	if force {
+		return nil
+	}
+	return c.waitDeviceGone("device-passthrough", id, func(cfg *FullVmConfiguration) bool {
+		for _, d := range cfg.DevicePassthrough {
+			if d.ID == id {
+				return false
+			}
+		}
+		return true
+	})
 }

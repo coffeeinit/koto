@@ -67,12 +67,15 @@ func TestVMFirewallScriptDefaultDeny(t *testing.T) {
 		"203.0.113.10/32 tcp dport 443 accept", // resolved exact domain
 		"1.1.1.1/32 tcp dport 443 accept",
 		"udp dport 53 accept", // DNS only to gateway filter
-		"ct status dnat accept", "koto-fw-default-deny-out", "koto-fw-default-deny-in",
+		"koto-fw-default-deny-out", "koto-fw-default-deny-in",
 		"ct state established,related accept",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("script missing %q:\n%s", want, script)
 		}
+	}
+	if strings.Contains(script, "ct status dnat") {
+		t.Fatal("DNAT published-port accept remnant in VM firewall script")
 	}
 	if strings.Contains(script, "egress-nat") {
 		t.Fatal("default must not open NAT egress")

@@ -84,6 +84,27 @@ func StartVM(v *vm.KotoVM, foreground bool) error {
 	if err := util.RequireRoot("starting a vm"); err != nil {
 		return err
 	}
+	// Firecracker version gate before any host side effect: koto
+	// speaks the pinned v1.19 API, an older binary 400s mid-boot.
+	if warn, verr := fc.CheckBinaryVersion(); verr != nil {
+		return verr
+	} else if warn != "" {
+		util.Logf("%s", warn)
+	}
+	// Jailer fail-closed: a VM recorded as jailed never starts
+	// unjailed because the jailer binary vanished.
+	if v.Jailer != nil && v.Jailer.Enabled {
+		if _, jerr := util.LookTool("jailer"); jerr != nil {
+			return errs.Fail(errs.ExitHost, "vm %s uses the jailer but the jailer binary is unavailable (%v); install jailer from the Firecracker v%s release — refusing to start it unjailed", v.Name, jerr, fc.TargetVersion)
+		}
+	} else if v.JailerOptOut {
+		util.Logf("warn  vm %s starting WITHOUT jailer isolation (explicit --no-jailer opt-out recorded at create); Firecracker runs as root with no chroot/uid-drop", v.Name)
+	} else {
+		// Legacy record: unjailed with no explicit opt-out marker
+		// (created before fail-closed create). Never claim the user
+		// opted out; new VMs cannot be created this way.
+		util.Logf("warn  vm %s starting WITHOUT jailer isolation (legacy record with no --no-jailer opt-out marker; recreate it to get the default jailer, or record an explicit opt-out); Firecracker runs as root with no chroot/uid-drop", v.Name)
+	}
 	for _, t := range []string{"firecracker", "ip", "nft", "mkfs.ext4"} {
 		if _, err := util.LookTool(t); err != nil {
 			return err
@@ -452,6 +473,11 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 	if err != nil {
 		return err
 	}
+	if warn, verr := fc.CheckBinaryVersion(); verr != nil {
+		return verr
+	} else if warn != "" {
+		util.Logf("%s", warn)
+	}
 	v.PID = os.Getpid()
 	_ = vm.Save(v)
 
@@ -513,9 +539,14 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		if st, err := os.Stat(vm.ConsolePath(name)); err == nil {
 			consoleOffset = st.Size()
 		}
-		var logMax int64
+		// Bounded by default: console.log (guest serial via stdout)
+		// rotates at 16MiB keeping 3, even without --log-max-size,
+		// so a chatty guest cannot fill the host disk.
+		logMax := int64(16 << 20)
 		if v.LogMaxSize != "" {
-			logMax, _ = util.ParseSize(v.LogMaxSize)
+			if parsed, perr := util.ParseSize(v.LogMaxSize); perr == nil && parsed > 0 {
+				logMax = parsed
+			}
 		}
 		console, err := newRotatingWriter(vm.ConsolePath(name), logMax, v.LogKeep)
 		if err != nil {
@@ -795,14 +826,26 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 		client := fc.NewClient(vm.APIPath(name))
 		err = nil
 		attemptedRestore := restoreLabel != ""
+		restoredPaused := false
 		if fcOpts == nil || !fcOpts.NoAPI {
 			err = client.WaitReady(5 * time.Second)
+		}
+		if err == nil && (fcOpts == nil || !fcOpts.NoAPI) {
+			// Live version gate (GET /version): the binary check
+			// cannot see a jailer-staged or swapped binary.
+			if warn, verr := client.CheckVersion(); verr != nil {
+				err = verr
+			} else if warn != "" {
+				util.Logf("%s", warn)
+			}
 		}
 		if err == nil {
 			switch {
 			case restoreLabel != "":
-				memHandler, err = loadSnapshotWithOpts(client, name, restoreLabel, jailSpec, chrootRoot,
+				var resumed bool
+				memHandler, resumed, err = loadSnapshotWithOptsState(client, name, restoreLabel, jailSpec, chrootRoot,
 					func(f string, a ...any) { fmt.Fprintf(pw, "uffd: "+f+"\n", a...) })
+				restoredPaused = err == nil && !resumed
 				restoreLabel = ""
 			case fcOpts != nil && fcOpts.ConfigFile != "":
 				// Firecracker configured and started the VM from the
@@ -853,6 +896,9 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 			return bootErr
 		}
 		v.State = "running"
+		if restoredPaused {
+			v.State = "paused"
+		}
 		v.StartedAt = util.NowStamp()
 		v.FinishedAt = ""
 		v.ExitCode = nil
@@ -939,7 +985,10 @@ func Supervise(name, restoreLabel string, foreground bool) error {
 // jailer uid/gid, as the Firecracker UFFD document requires) and
 // returned so the supervisor owns its lifetime. An external handler
 // socket is bind-mounted into the chroot when jailed.
-func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec jailer.Spec, chrootRoot string, logf func(string, ...any)) (*snapshot.UFFDHandler, error) {
+// The returned bool is the resumed state the VM must be recorded
+// in: false for a --resume=false restore (recorded paused, never
+// running), true once Firecracker confirms Running.
+func loadSnapshotWithOptsState(client *fc.Client, name, restoreLabel string, jailSpec jailer.Spec, chrootRoot string, logf func(string, ...any)) (*snapshot.UFFDHandler, bool, error) {
 	snap := vm.SnapDir(name, restoreLabel)
 	params := fc.SnapshotLoadParams{
 		SnapshotPath: filepath.Join(snap, "vmstate"),
@@ -953,7 +1002,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 	if util.FileExists(optsPath) {
 		var saved fc.SnapshotLoadParams
 		if err := util.ReadJSON(optsPath, &saved); err != nil {
-			return nil, errs.Fail(errs.ExitFailed, "restore opts %s corrupt: %v (refusing silent fallback to File+resume)", optsPath, err)
+			return nil, false, errs.Fail(errs.ExitFailed, "restore opts %s corrupt: %v (refusing silent fallback to File+resume)", optsPath, err)
 		}
 		if saved.SnapshotPath != "" {
 			params = saved
@@ -988,7 +1037,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 			Logf: logf,
 		}
 		if err := handler.Start(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if jailSpec.Enabled {
 			params.MemBackend.BackendPath = "/run/uffd.sock"
@@ -1013,7 +1062,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 			if handler != nil {
 				handler.Close()
 			}
-			return nil, err
+			return nil, false, err
 		}
 		mapPath := func(host string) string {
 			if rel, ok := staged[host]; ok {
@@ -1031,7 +1080,7 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 				if handler != nil {
 					handler.Close()
 				}
-				return nil, serr
+				return nil, false, serr
 			}
 			params.MemBackend.BackendPath = inChroot
 		}
@@ -1046,13 +1095,49 @@ func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec
 		}
 	}
 
+	// Logger + metrics before /snapshot/load: after a resume the
+	// guest is already running and early output is lost.
+	if verr := applyLoggerMetrics(client, name, jailSpec.Enabled); verr != nil {
+		if handler != nil {
+			handler.Close()
+		}
+		return nil, false, verr
+	}
 	if err := client.LoadSnapshot(params); err != nil {
 		if handler != nil {
 			handler.Close()
 		}
-		return nil, err
+		return nil, false, errs.Fail(errs.ExitFailed, "snapshot load %s/%s failed: %v (vm not started; fix the cause and restore again)", name, restoreLabel, err)
 	}
-	return handler, nil
+	// Verify resumed state instead of assuming it: a load landing
+	// Paused when resume was requested gets one explicit resume;
+	// failure is a failed restore (caller records exited, never
+	// running). A --resume=false load landing Running is paused so
+	// the recorded paused state is the truth.
+	if info, ierr := client.GetInstanceInfo(); ierr == nil && info.State != "" {
+		switch {
+		case params.ResumeVM && info.State == "Paused":
+			if rerr := client.SetState("Resumed"); rerr != nil {
+				if handler != nil {
+					handler.Close()
+				}
+				return nil, false, errs.Fail(errs.ExitFailed, "snapshot %s/%s loaded but resuming vm %s failed: %v (vm not recorded running; restore again)", name, restoreLabel, name, rerr)
+			}
+		case params.ResumeVM && info.State != "Running":
+			if handler != nil {
+				handler.Close()
+			}
+			return nil, false, errs.Fail(errs.ExitFailed, "snapshot %s/%s loaded but vm %s is %q, not Running (vm not recorded running)", name, restoreLabel, name, info.State)
+		case !params.ResumeVM && info.State == "Running":
+			if rerr := client.SetState("Paused"); rerr != nil {
+				if handler != nil {
+					handler.Close()
+				}
+				return nil, false, errs.Fail(errs.ExitFailed, "snapshot %s/%s loaded running despite --resume=false and pausing vm %s failed: %v", name, restoreLabel, name, rerr)
+			}
+		}
+	}
+	return handler, params.ResumeVM, nil
 }
 
 // bootFresh configures a new Firecracker v1.19.0 VM and starts it.
@@ -1246,6 +1331,9 @@ func bootFresh(client *fc.Client, v *vm.KotoVM, img *image.Image, drives []bootc
 		var serialRL *fc.TokenBucket
 		if v.Serial.RateLimiter != nil {
 			serialRL = v.Serial.RateLimiter.Bandwidth
+		}
+		if serialRL == nil {
+			serialRL = fc.DefaultSerialRateLimiter()
 		}
 		if err := client.PutSerial(fc.SerialConfig{
 			SerialOutPath: v.Serial.OutPath,
@@ -1488,14 +1576,17 @@ func growExt4ToDiskSize(v *vm.KotoVM, path string) error {
 	return nil
 }
 
-// rotateConsoleLog rotates console.log at start when --log-max-size is set.
+// rotateConsoleLog rotates console.log at start past the bound
+// (16MiB default, --log-max-size overrides; same bound the rotating
+// writer enforces during the run).
 func rotateConsoleLog(v *vm.KotoVM) {
-	if v.LogMaxSize == "" {
-		return
-	}
-	max, err := util.ParseSize(v.LogMaxSize)
-	if err != nil || max <= 0 {
-		return
+	max := int64(16 << 20)
+	if v.LogMaxSize != "" {
+		parsed, err := util.ParseSize(v.LogMaxSize)
+		if err != nil || parsed <= 0 {
+			return
+		}
+		max = parsed
 	}
 	path := vm.ConsolePath(v.Name)
 	st, err := os.Stat(path)
@@ -1511,4 +1602,51 @@ func rotateConsoleLog(v *vm.KotoVM) {
 		_ = os.Rename(fmt.Sprintf("%s.%d", path, i), fmt.Sprintf("%s.%d", path, i+1))
 	}
 	_ = os.Rename(path, path+".1")
+}
+
+// applyLoggerMetrics PUTs /logger (when configured) and /metrics
+// (always, mirroring bootFresh) for a snapshot restore, before
+// /snapshot/load. Jailed paths are the chroot /run files the
+// supervisor symlinks the VM's log/metrics paths to.
+func applyLoggerMetrics(client *fc.Client, name string, jailed bool) error {
+	v, err := vm.Load(name)
+	if err != nil {
+		// No record (unit-test / partial state): still set the
+		// default metrics path before load; logger stays unset.
+		v = &vm.KotoVM{Name: name}
+	}
+	if v.Logger != nil {
+		logger := vm.LoggerOf(v)
+		logPath := logger.LogPath
+		if jailed {
+			logPath = "/run/firecracker.log"
+		} else if dir := filepath.Dir(logPath); dir != "" && dir != "." {
+			if merr := os.MkdirAll(dir, 0o700); merr != nil {
+				return errs.Fail(errs.ExitHost, "logger log_path %s: create parent dir: %v", logPath, merr)
+			}
+		}
+		if err := client.PutLogger(fc.Logger{
+			LogPath: logPath, Level: logger.Level, ShowLevel: logger.ShowLevel,
+			ShowLogOrigin: logger.ShowLogOrigin, Module: logger.Module,
+		}); err != nil {
+			return errs.Fail(errs.ExitFailed, "set logger before snapshot load: %v", err)
+		}
+	}
+	metricsCfg := vm.MetricsOf(v)
+	metricsPath := metricsCfg.MetricsPath
+	if jailed {
+		metricsPath = "/run/metrics.json"
+	}
+	if err := client.PutMetrics(fc.Metrics{
+		MetricsPath: metricsPath, EmitID: metricsCfg.EmitID, Properties: metricsCfg.Properties,
+	}); err != nil {
+		return errs.Fail(errs.ExitFailed, "set metrics before snapshot load: %v", err)
+	}
+	return nil
+}
+
+// loadSnapshotWithOpts is the resumed-state-agnostic wrapper.
+func loadSnapshotWithOpts(client *fc.Client, name, restoreLabel string, jailSpec jailer.Spec, chrootRoot string, logf func(string, ...any)) (*snapshot.UFFDHandler, error) {
+	handler, _, err := loadSnapshotWithOptsState(client, name, restoreLabel, jailSpec, chrootRoot, logf)
+	return handler, err
 }

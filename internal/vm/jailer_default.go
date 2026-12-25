@@ -12,9 +12,10 @@ import (
 type jailerChoice int
 
 const (
-	// jailerDefault: no explicit request. The jailer is enabled when a
-	// usable binary is present, and creation falls back to unjailed
-	// Firecracker with a warning when it is not.
+	// jailerDefault: no explicit request. The jailer is required:
+	// creation fails closed when no usable binary is present, so a
+	// new VM is never silently unjailed. --no-jailer is the only
+	// opt-out, and it is persisted (KotoVM.JailerOptOut).
 	jailerDefault jailerChoice = iota
 	// jailerOn: --jailer, jailer: true, or a jailer-only flag such as
 	// --jailer-uid/--cpuset. Fails closed when no usable jailer exists:
@@ -25,8 +26,10 @@ const (
 )
 
 // resolveJailer decides jailer enablement for a new VM from the user's
-// choice and a jailer probe. warning is non-empty only for the default
-// fallback; the caller prints it once the VM record exists.
+// choice and a jailer probe. Default and explicit-on both fail
+// closed when the jailer is unavailable; only jailerOff creates an
+// unjailed VM. warning is retained for caller compatibility and is
+// always empty now (no warned fallback).
 func resolveJailer(choice jailerChoice, a jailer.Availability) (enabled bool, warning string, err error) {
 	switch choice {
 	case jailerOff:
@@ -38,13 +41,13 @@ func resolveJailer(choice jailerChoice, a jailer.Availability) (enabled bool, wa
 		return false, "", errs.Fail(errs.ExitHost,
 			"jailer was requested but is unavailable: %s; install jailer from the Firecracker v%s release, or pass --no-jailer to create the VM without it",
 			a.Reason, fc.TargetVersion)
-	default: // jailerDefault
+	default: // jailerDefault: fail closed, never silently unjailed
 		if a.Usable {
 			return true, "", nil
 		}
-		return false, "warn  " + a.Reason +
-			"; creating this VM without jailer isolation — install jailer from the Firecracker v" + fc.TargetVersion +
-			" release for the default chroot/uid-drop sandbox (see koto doctor), or pass --no-jailer to opt out explicitly", nil
+		return false, "", errs.Fail(errs.ExitHost,
+			"jailer is required by default but is unavailable: %s; install jailer from the Firecracker v%s release for the default chroot/uid-drop sandbox (see koto doctor), or pass --no-jailer to explicitly create this VM without jailer isolation",
+			a.Reason, fc.TargetVersion)
 	}
 }
 

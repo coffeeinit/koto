@@ -72,8 +72,11 @@ func BuildGroup(rest []string) error {
 	return Build(rest)
 }
 
-// Build implements `koto build` / `koto image build`. Detection order:
-// firecracker.yml (native) -> packer (JS/React, PHP, Python). No Railpack/BuildKit.
+// Build implements `koto build` / `koto image build`. The only
+// recipe is an explicit firecracker.yml (build: ext4/squashfs +
+// networking.firewall); its packages/run steps execute in a trusted
+// host chroot (see builder.go). No packer/autobuild, Dockerfile,
+// Railpack or BuildKit: koto never invents a build recipe.
 // It only builds and stores microVM images and never starts a VM.
 func Build(rest []string) error {
 	var ymlFile, tag, fsFormat, builder, planFile string
@@ -106,15 +109,18 @@ func Build(rest []string) error {
 	if err != nil {
 		return err
 	}
+	if planFile != "" {
+		return errs.Fail(errs.ExitUsage, "--plan removed: no packer/autobuild plan; add a firecracker.yml recipe (build: + networking.firewall) and koto build -f firecracker.yml . (trusted chroot build steps only)")
+	}
 	rep := newProgressReporter("build", jsonProgress)
-	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, planFile, labels, stripPaths, buildArgs, noCache, rep); err != nil {
+	if err := buildCmd(args, ymlFile, tag, fsFormat, builder, labels, stripPaths, buildArgs, noCache, rep); err != nil {
 		rep.failed("build", err)
 		return err
 	}
 	return nil
 }
 
-func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, labels, stripPaths, buildArgs []string, noCache bool, rep *progressReporter) error {
+func buildCmd(args []string, ymlFile, tag, fsFormat, builder string, labels, stripPaths, buildArgs []string, noCache bool, rep *progressReporter) error {
 	if fsFormat != "" {
 		fsFormat = strings.ToLower(fsFormat)
 		if fsFormat != "squashfs" && fsFormat != "ext4" {
@@ -147,18 +153,7 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 	if builder == "" {
 		builder = "auto"
 	}
-	if planFile != "" {
-		if !filepath.IsAbs(planFile) {
-			if abs, err := filepath.Abs(planFile); err == nil {
-				planFile = abs
-			}
-		}
-		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, planFile, labels, stripPaths, noCache, rep)
-	}
-	if builder == "packer" {
-		return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
-	}
-	// Explicit -f file wins; Dockerfile/Containerfile via -f needs dockerfile builder.
+	// Explicit -f file wins; Dockerfile/Containerfile via -f is unsupported.
 	if ymlFile != "" && util.FileExists(ymlFile) {
 		base := filepath.Base(ymlFile)
 		if base == "Dockerfile" || base == "Containerfile" {
@@ -172,22 +167,18 @@ func buildCmd(args []string, ymlFile, tag, fsFormat, builder, planFile string, l
 			if kind != sourceKoto {
 				return errs.Fail(errs.ExitUsage, "--builder koto but no firecracker.yml in %s; add a firecracker.yml recipe or use --builder auto", contextDir)
 			}
-		case "packer":
-			return buildPacker(contextDir, tag, repoDefaultName, fsFormat, "", labels, stripPaths, noCache, rep)
-		default: // auto: firecracker.yml only; packer is explicit --builder packer
+		default: // auto: firecracker.yml only
 			switch kind {
-			case sourcePacker:
-				return errs.Fail(errs.ExitUsage, "no firecracker.yml in %s (koto never invents a build recipe); add a firecracker.yml, or explicitly use --builder packer for the detected %s app", contextDir, detail)
 			case sourceDockerfile:
 				return dockerfileUnsupported(detail)
 			case sourceNone:
-				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker.yml. Add a firecracker.yml recipe, or explicitly use --builder packer for a JS/PHP/Python app", contextDir)
+				return errs.Fail(errs.ExitUsage, "nothing to build in %s: no firecracker.yml. Add a firecracker.yml recipe (build: + networking.firewall); koto never invents a build recipe", contextDir)
 			}
 		}
 		ymlFile = filepath.Join(contextDir, detail)
 	}
 	if !util.FileExists(ymlFile) {
-		return errs.Fail(errs.ExitUsage, "no firecracker.yml image recipe found in %s (add firecracker.yml or a packer-supported JS/PHP/Python app; or import a local OCI/docker archive with koto import)", contextDir)
+		return errs.Fail(errs.ExitUsage, "no firecracker.yml image recipe found in %s (add a firecracker.yml recipe, or import a local OCI/docker archive with koto import)", contextDir)
 	}
 	lower := strings.ToLower(ymlFile)
 	if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
@@ -508,4 +499,42 @@ func EnsureImageForRun(imageArg, ymlPath, pullPolicy string, allowBuild bool) (*
 		}
 	}
 	return nil, errs.Fail(errs.ExitNotFound, "image %s not in local store; build it: koto build -f firecracker.yml -t %s . or pull it: koto pull %s", imageArg, imageArg, imageArg)
+}
+
+// buildSourceKind is what detectBuildSource found in a context dir.
+type buildSourceKind string
+
+const (
+	sourceKoto       buildSourceKind = "koto"
+	sourceDockerfile buildSourceKind = "dockerfile"
+	sourceNone       buildSourceKind = ""
+)
+
+func detectBuildSource(dir string) (buildSourceKind, string) {
+	for _, cand := range BuildConfigFileCandidates {
+		if util.FileExists(filepath.Join(dir, cand)) {
+			return sourceKoto, cand
+		}
+	}
+	for _, cand := range []string{"Dockerfile", "Containerfile"} {
+		if util.FileExists(filepath.Join(dir, cand)) {
+			return sourceDockerfile, cand
+		}
+	}
+	return sourceNone, ""
+}
+
+func normalizeBuilder(s string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "auto", "koto":
+		return strings.ToLower(strings.TrimSpace(s)), nil
+	case "packer":
+		return "", errs.Fail(errs.ExitUsage, "--builder packer removed: no zero-config autobuild; add a firecracker.yml recipe (build: + networking.firewall) and koto build -f firecracker.yml . (trusted chroot build steps only)")
+	default:
+		return "", errs.Fail(errs.ExitUsage, "invalid --builder %q (auto|koto; packer/Dockerfile/Railpack/BuildKit removed)", s)
+	}
+}
+
+func dockerfileUnsupported(detail string) error {
+	return errs.Fail(errs.ExitUsage, "%s found but Dockerfile builds are not supported (no BuildKit): add a firecracker.yml recipe (build: + networking.firewall)", detail)
 }

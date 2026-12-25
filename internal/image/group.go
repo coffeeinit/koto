@@ -177,6 +177,7 @@ func ImageGroup(rest []string, deps Deps) error {
 			}
 			var freed int64
 			var files int
+			// blobs/packer is the legacy packer cache: clear it too.
 			for _, dir := range []string{state.StatePath("blobs", "sha256"), state.StatePath("blobs", "packer")} {
 				entries, _ := os.ReadDir(dir)
 				for _, e := range entries {
@@ -191,7 +192,7 @@ func ImageGroup(rest []string, deps Deps) error {
 					}
 				}
 			}
-			util.Outf("cleared %d cached blob/packer files (%s); images untouched, images untouched", files, util.HumanSize(freed))
+			util.Outf("cleared %d cached blob files (%s); images untouched", files, util.HumanSize(freed))
 			return nil
 		}
 		return errs.Fail(errs.ExitUsage, cli.UsageImageCacheClear)

@@ -29,7 +29,7 @@ drives:
 network-interfaces:
   - iface_id: eth0
     host_dev_name: tap-ssh-alpine
-    guest_mac: "06:00:AC:10:00:03"
+    guest_mac: "06:00:AC:10:00:19"
 networking:
   firewall:
     mode: allowlist

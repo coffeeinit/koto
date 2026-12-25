@@ -11,63 +11,52 @@ package cli
 
 // RootHelp is the text for koto help with no command.
 const RootHelp = `koto — Docker-style commands for Firecracker v1.19.0 microVMs. One binary, one machine.
+One firecracker.yml: official Firecracker config + build (ext4/squashfs)
++ networking.firewall. No guest agent: ssh/scp root@<vm-ip> yourself.
 
-usage: koto <command> [flags]        (grammar: koto <noun> <verb>, plus Docker shortcuts)
+usage: koto <command> [flags]
 
-Host & Declarative
-  init, install, uninstall, upgrade, version, doctor, diagnose, node
-  info [--json], status [--json] (alias of system status/info), events
-  apply, diff, delete, get
-  completion bash|zsh|fish
-  system info|status|start|stop|restart|logs|prune|df
-  host top|capacity
-  os import|pull|ls
-  profile create|ls|use|inspect
-  preset ls|create|inspect|rm
-
-Images and builds
-  build, build cache ls|prune, convert, pull
-  image ls|inspect|verify|tag|rm|history|diff|export|import|save|load|
-        prune|mount|unmount|convert|pull
-  save|load|tag|rmi|history|commit|export|import|pull
-  kernel ls|add|inspect|rm
-
-Virtual machines
-  run, create, ps, start, stop, restart, pause, unpause, kill, rm
-  vm create|run|up|ls|inspect|config|start|stop|restart|pause|unpause|
-     kill|rm|rename|update|resize|clone|commit|diff|export|wait|events|
-     logs|stats|metrics|health|top|attach|console|debug
-  vm rootfs|network|volume|drive|machine-config|cpu-config|hotplug-memory|
-     boot-source|mmds|balloon|entropy|serial|logger|enclave|pmem|
-     device-passthrough|api|vsock
-
-Storage and networking
-  volume create|ls|inspect|attach|detach|resize|clone|snapshot|backup|
-         restore|check|format|mount|unmount|usage|cp|prune|rm
-  network create|ls|inspect|connect|disconnect|update|policy|dns|route|
-          prune|rm|group|tap|bridge|ip|nat|firewall
-  port publish|ls|inspect|update|rm
-
-Snapshots, access and observability
+Core
+  build -f firecracker.yml .     Build image (trusted chroot steps only)
+  run, create, ps, start, stop, restart, kill, pause, unpause, wait
+  rm, rename, logs, inspect, stats, top, update
+  image ls|inspect|tag|rm|prune|pull|save|load|export|import|convert
+  volume create|ls|inspect|attach|detach|resize|clone|backup|restore|prune|rm
+  network ls|inspect|prune|firewall
   snapshot create|ls|inspect|restore|export|import|prune|rm
-  checkpoint create|restore|ls
-  exec|cp|agent removed: bare VM, ssh root@<vm-ip> yourself
-     (default user root, change in image/sshd); stats|top|health|debug host-side.
-  container ls|run|create|start|stop|restart|kill|pause|unpause|wait|rm|
-     rename|logs|attach|stats|top|inspect|update|port|diff|
-     export|commit|health|debug|events|prune  (Docker noun alias of VM verbs)
-  console attach|detach|logs|inspect
-  metrics host|node|firecracker|prometheus
-  jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|
-         start|stop
-  security check | security profile list|show|validate|export|compile
-  cpu-template list|show|init|validate|helper
-  compose up|down|ps|logs|config|build|restart|stop|start|rm|top
+  system df|prune|info
+  version, doctor, help, completion bash|zsh|fish
 
-Environment: KOTO_HOME (state folder, default /var/lib/koto), KOTO_KERNEL (vmlinux),
+Also
+  init, convert, pull, images, tag, rmi, save, load, export, import, history
+  attach, console attach|logs|inspect, health, debug (host-side)
+  kernel ls|inspect|verify (read-only; shared /var/koto/vmlinux)
+  metrics host|firecracker VM
+  security check
+
+Advanced (Firecracker wrappers)
+  vm <verb>   machine-config|cpu-config|boot-source|drive|pmem|balloon|
+              entropy|serial|logger|enclave|device-passthrough|mmds|
+              network-interface|vsock|api|action|config|instance-info
+  jailer status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|start|stop
+  firecracker version|info|start|stop|describe-snapshot|seccomp
+  cpu-template list|show|init|validate|helper
+  snapshot-editor edit-memory|rebase|info-vmstate
+  build cache ls|prune, builder prune
+
+Removed (clear error, never silent no-op): exec, cp, agent, port,
+port-forward, compose, apply, checkpoint, container, events, diff,
+commit, preset, profile, os, diagnose, node, host, install,
+uninstall, upgrade, metrics prometheus|node, security profile,
+kernel add|install|use|rm. Guest entry is your own ssh/scp to the
+guest IP (default user root, change in image/sshd); no host ports
+are published (no DNAT) — reachability is baked networking.firewall
+allow_in, edit firecracker.yml + rebuild to change.
+
+Environment: KOTO_HOME (state folder, default /var/lib/koto), KOTO_KERNEL (vmlinux)
 Pull public images: koto pull [docker.io/|ghcr.io/|quay.io/]REPO[:TAG].
 No koto registry: no push/login/search.
-Exit codes: 0 ok, 1 failed, 2 usage/not implemented, 3 not found,
+Exit codes: 0 ok, 1 failed, 2 usage/removed, 3 not found,
 4 host problem, 5 build failed.
 
 Run koto help <command> for details.
@@ -75,51 +64,56 @@ Run koto help <command> for details.
 
 // UsageByCmd maps a command name to its usage text.
 var UsageByCmd = map[string]string{
-	"run": `usage: koto run [-d] [flags] IMAGE [COMMAND...]
+	"run": `usage: koto run [-d] [flags] IMAGE
 
 IMAGE must exist locally; koto never auto-pulls or auto-builds. A missing
 image is a plain error unless --pull missing|always or --build is passed.
-Then boots a Firecracker
-v1.19.0 microVM. When -f firecracker.yml (or cwd firecracker.yml) is referenced, unset VM/
-network/security parameters are inherited from firecracker.yml; CLI flags always override.
+Then boots a Firecracker v1.19.0 microVM; guest boots its own /sbin/init.
+When -f firecracker.yml is referenced, unset VM/network/security
+parameters are inherited from firecracker.yml; CLI flags always override.
+No COMMAND, --env/--env-file, -u/--user, -w/--workdir, --entrypoint,
+--tmpfs, --hostname, --stop-signal or --dns: no guest agent to apply
+them (clear error) — bake into the image (firecracker.yml build:) or
+pass data via MMDS (mmds-config data:), then rebuild. No -p: no host
+port publishing/DNAT; reach the guest at its IP subject to baked
+networking.firewall allow_in (edit firecracker.yml + rebuild).
 
   -d                          Run in the background
   --name NAME                 VM name (lowercase, unique)
-  --hostname HOST             Guest hostname
   -f, --file PATH             Optional firecracker.yml recipe/config path
   --pull missing|always|never Image policy: pull from public registry only when explicitly set (default never)
   --build                     Build missing IMAGE from the recipe in the -f file (explicit only)
-  --label K=V                 Labels (repeatable)
-  --cpus N                    vCPU count (default 1, or the current profile)
-  --memory MiB                Memory (default 256, or the current profile)
+  --label K=V                 Host-only labels (repeatable; stored on the
+                              VM record for ps/inspect/filter, never sent
+                              to the guest)
+  --cpus N                    vCPU count (default 1)
+  --memory MiB                Memory (default 256)
   --smt                       Enable hyperthreading (SMT)
   --cpu-template T            None|C3|T2|T2S|T2CL|T2A|V1N1 (or custom name)
   --cpu-config FILE           Custom Firecracker /cpu-config JSON file
   --huge-pages MODE           None|Transparent|2M
   --pcie-hotplug-ports N      PCIe hotplug ports (0..31; omits pci=off)
   --track-dirty-pages         Enable dirty page tracking for diff snapshots
-  -u, --user USER             Guest workload user (name or uid:gid)
-  -w, --workdir DIR           Guest working directory
-  --entrypoint CMD            Override image ENTRYPOINT
-  --stop-signal SIG           Graceful stop signal (default SIGTERM)
   --stop-timeout SEC          Wait before SIGKILL (default 10)
-  -e K=V                      Environment (repeatable)
-  --env-file FILE             Read environment from a file
-  -p [HOST_IP:]HOST:GUEST     Publish a port (default: NO ports forwarded)
-  -v SRC:DST[:ro]             Volume name or host folder (repeatable)
-  --tmpfs PATH[:size=64m,mode=1777]   Memory-backed folder (repeatable)
-  --writable-overlay VOLUME   Persistent overlay upper on ext4 volume (squashfs root)
+  -v SRC:DST[:ro]             Explicit volume preferred: SRC is a koto
+                              volume name (persistent drive) or a host
+                              folder. A host folder is NOT a live mount:
+                              it is snapshot-packed into a drive at VM
+                              start, so later host edits are invisible
+                              and guest writes do not come back. Use a
+                              named volume for shared/persistent data.
+  --writable-overlay VOLUME   Persistent overlay upper on an explicit ext4
+                              volume (squashfs root stays read-only; guest
+                              writes land in that volume, not the image)
   --network NAME|none         Network (default "default", localhost isolated)
   --extra-network NAME        Secondary network, real guest NIC eth1+ (repeatable)
   --ip ADDR                   Static guest IP inside the network subnet
-  --dns IP                    Custom guest DNS resolver (repeatable)
   The firewall allowlist is baked into the image (firecracker.yml
                               networking.firewall: mode deny|allowlist|allow-all
                               + allow_out/allow_in); runtime cannot change
                               it — edit firecracker.yml, rebuild.
-                              --name; no -p). Different agent types = different
-                              images with different baked firewall allowlists.
-  --force-capacity            Override host capacity admission (max VMs/RAM)
+                              Different agent types = different images
+                              with different baked firewall allowlists.
   --allow-localhost           Opt out of host localhost (127.0.0.0/8) isolation
   --jailer                    Run Firecracker inside the jailer chroot (default for
                               new VMs when a usable jailer binary is present; explicit
@@ -145,7 +139,7 @@ network/security parameters are inherited from firecracker.yml; CLI flags always
   --log-max-size SIZE / --log-keep N  Console log rotation at start
 Planned (exit 2, v2): --spread --require
 `,
-	"create": "usage: koto create [flags] IMAGE [COMMAND...]\n\nSame flags as koto run (checks local image, else builds from firecracker.yml), without starting the VM.\nNew VMs use the jailer by default when a usable jailer binary is present\n(warned fallback to unjailed Firecracker when it is not); --no-jailer opts out.\nExisting VMs keep the jailer setting stored on their record.\n",
+	"create": "usage: koto create [flags] IMAGE\n\nSame flags as koto run (no COMMAND/-p/--env/--user/--workdir/--entrypoint/--tmpfs/--hostname/--stop-signal; bake into image or MMDS), without starting the VM.\nNew VMs require the jailer by default (creation fails closed when no usable\njailer binary is present); --no-jailer explicitly opts out.\nExisting VMs keep the jailer setting stored on their record.\n",
 	"ps": `usage: koto ps [-a] [-q] [--filter K=V] [--format TEMPLATE] [--json]
 
   -a, --all     Include created and exited VMs
@@ -153,7 +147,7 @@ Planned (exit 2, v2): --spread --require
   --selector k=v[,k2]  Label selector (k=v, k!=v, k, !k)
 `,
 	"start":   "usage: koto start NAME...\n",
-	"stop":    "usage: koto stop [-t SECONDS] NAME...\n\nSends the image's stop signal, waits (default 10s), then kills.\n",
+	"stop":    "usage: koto stop [-t SECONDS] NAME...\n\nHost-side stop: waits (default 10s), then kills Firecracker. No guest agent/signal delivery.\n",
 	"restart": "usage: koto restart [-t SECONDS] NAME...\n",
 	"pause":   "usage: koto pause NAME...\n",
 	"unpause": "usage: koto unpause NAME...\n",
@@ -174,32 +168,27 @@ Planned (exit 2, v2): --spread --require
 	"stats":   "usage: koto stats [--json] [NAME...]\n\nHost-side per VM: Firecracker metrics + cgroup cpu/memory/pids + TAP rx/tx + RSS. No guest agent.\n",
 	"top":     "usage: koto top [--json] [NAME...]\n\nSame host-side stats as koto stats. No guest agent.\n",
 	"inspect": "usage: koto inspect [--json|-o json] [-f FORMAT] NAME...\n\nFull view of a VM, image, volume or network. -f is a Go template,\ne.g. koto inspect -f '{{.State}} {{.IP}}' web\n",
-	"events":  "usage: koto events [-f] [--json] [--filter type=T]\n",
-	"build": `usage: koto build [-f firecracker.yml] [--build-arg KEY=VALUE]... [-t NAME:TAG] [--builder auto|koto|packer] [--plan packer-plan.json] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
+	"events":  "usage: koto events (removed): use koto logs NAME, koto ps -a, or koto inspect NAME\n",
+	"build": `usage: koto build [-f firecracker.yml] [--build-arg KEY=VALUE]... [-t NAME:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--label K=V] [--strip PATH] [CONTEXT | GITHUB_URL]
 
-Builds microVM images. Detection order: firecracker.yml (native, deterministic;
-->
-packer (own builder: JS/React, PHP/composer, Python; install/build steps run
-in a labelled builder-rootfs chroot (trusted code only; no guest agent)
-without KVM or with KOTO_BUILDER_VM=0, never on host, output direct
-ext4/squashfs).
-No Railpack, no BuildKit, no Dockerfile builds.
-FIREWALL IS MANDATORY: no networking.firewall block in firecracker.yml =
-mode deny, deny all in+out baked into the image (apt/apk/pip/npm/DNS
-will fail). Use networking: {firewall: {mode: allowlist,
-allow_out: [...]}} (the firewall allowlist) for exactly what the VM
-may reach, or networking: {firewall: {mode: allow-all}} to open
-outbound (your responsibility, dev only). Networking is baked into
-the image and immutable at runtime: change = edit firecracker.yml, rebuild. Build steps
-(packages/run) execute in a host chroot with host network — NOT
-firewalled; trusted recipes only. Baked policy governs the running VM.
---plan accepts packer plan
-JSON (Railpack BuildPlan compatible). CONTEXT may be a local directory or a
-GitHub/Git URL, so repos without firecracker.yml still build zero-config.
+Builds a microVM image from one explicit firecracker.yml only
+(official Firecracker config + build: ext4/squashfs +
+networking.firewall). No packer/autobuild, no --plan, no
+Dockerfile/Railpack/BuildKit: a repo without firecracker.yml is a
+clear error, never an invented recipe.
+Build steps (packages/run) execute in a trusted host chroot on the
+host kernel with host network — NOT firewalled, NOT in a builder
+microVM (no guest agent); trusted recipes only. Output is packed
+directly to ext4/squashfs.
+FIREWALL IS MANDATORY: no networking.firewall block = mode deny,
+deny all in+out baked into the image. Use
+networking: {firewall: {mode: allowlist, allow_out: [...]}} for
+exactly what the VM may reach, or {mode: allow-all} to open
+outbound (your responsibility). Networking is baked into the image
+and immutable at runtime: change = edit firecracker.yml, rebuild.
 
 Subcommands:
-  cache ls [--json]    List build cache entries (--json:
-                       [{name,path,size_bytes}], [] when none)
+  cache ls [--json]    List build cache entries
   cache prune          Remove all build cache entries
 `,
 	"convert": `usage: koto convert [SRC | -f firecracker.yml | GITHUB_URL] [-t DEST:TAG] [--format ext4|squashfs | --ext4 | --squashfs] [--source-format auto|oci|docker]
@@ -253,11 +242,10 @@ Lifecycle:
   up|start, stop, restart, pause, unpause, kill, rm, rename, wait, wait-healthy
   reboot, shutdown, halt, health, health-check set
   update|resize NAME [--cpus N] [--memory MiB]
-  clone SOURCE DEST, commit NAME IMAGE, diff NAME, export NAME -o FILE,
-  import FILE [--name N], preset apply VM PRESET
-Guest access:
+  clone SOURCE DEST, export NAME -o FILE, import FILE [--name N]
+Guest access (host-side only; guest via ssh/scp root@<vm-ip> yourself):
   attach|console, debug, top, stats, metrics [export|flush],
-  logs, events, ip, ports, env ls|set|unset
+  logs, ip
   label|unlabel|annotate, protect|unprotect, lock|unlock, restart-policy set
 Firecracker config (VM must be stopped unless noted):
   machine-config show|set|patch, cpu-config show|set, boot-source show|set,
@@ -280,7 +268,8 @@ Firecracker config (VM must be stopped unless noted):
 `,
 	"snapshot": `usage: koto snapshot <verb>
 
-  create NAME [--label L] [--diff] [--sync-files]
+  create NAME [--label L] [--diff] [--sync-files=true|false]
+                         (sync_snapshot_files defaults true; --sync-files=false opts out)
   ls [NAME]
   inspect ID
   restore NAME --label L [--mem-backend File|Uffd|SharedMemfd] [--clock-realtime]
@@ -289,37 +278,36 @@ Firecracker config (VM must be stopped unless noted):
                          [--network-override ID=DEV] [--vsock-override UDS]
   export|import|prune|rm
 `,
-	"apply":  "usage: koto apply [-f firecracker.yml] [--dry-run]\n\nBuild (if build: present) and run the one VM declared in firecracker.yml (official FullVmConfiguration + build + networking.firewall).\n",
-	"diff":   "usage: koto diff VM | koto diff -f firecracker.yml\n\nVM: changed files vs image. -f: declared file vs existing VM record.\n",
-	"delete": "usage: koto delete [-f firecracker.yml] [--force]\n\nRemoves VMs declared in firecracker.yml.\n",
-	"get":    "usage: koto get <vm|image|volume|network|kernel|snapshot> [NAME]\n",
+	"apply":  "usage: koto apply (removed): use koto build -f firecracker.yml . then koto run -d -f firecracker.yml IMAGE\n",
+	"diff":   "usage: koto diff (removed): no guest-file diff; ssh root@<vm-ip> yourself\n",
+	"delete": "usage: koto delete (removed): use koto stop NAME and koto rm NAME\n",
+	"get":    "usage: koto get (removed): use koto ps -a / image ls / volume ls / network ls / snapshot ls\n",
 	"volume": `usage: koto volume <verb> [args]
   create [--size 1g] [--format ext4|squashfs|raw] NAME
   ls|inspect|attach|detach|resize|clone|snapshot|backup|restore|
-  check|format|mount|unmount|usage|cp|prune|rm
+  check|format|usage|prune|rm
+  Explicit named volumes are the persistent/shared-data path
+  (koto run -v VOLUME:/data IMAGE). Host folders via -v are
+  snapshot-packed at start, not live mounts. No volume cp/mount:
+  scp root@<vm-ip> yourself for guest files.
 `,
-	"network": `usage: koto network <verb> [args]
-  create|ls|inspect|connect|disconnect|update|policy|dns|route|
-  prune|rm|group|tap|bridge|ip|nat|firewall|audit
-  Firewall allowlist itself is baked from firecracker.yml
-  networking.firewall; host operator may mutate live per VM
-  (network firewall allow|mode|reset), guest never can.
+	"network": `usage: koto network <ls|inspect|prune|firewall|audit> [args]
+  ls|inspect|prune     Networks (default network created on first run)
+  firewall|audit       Baked networking.firewall inspection/host override
+  Guest reachability is baked from firecracker.yml networking.firewall;
+  change = edit firecracker.yml, rebuild. No create/connect/port DNAT.
 `,
-	"kernel": `usage: koto kernel <verb> [args]
+	"kernel": `usage: koto kernel <ls|inspect|verify> [args]
 
-  ls|list [--json]                       Installed guest kernels
-  add PATH                               Install a vmlinux file (name from file)
-  install NAME --file PATH [--version V] Install a vmlinux under NAME
+  ls|list [--json]     Installed guest kernels (shared /var/koto/vmlinux)
   inspect NAME... [--json]
-  verify NAME                            Check the kernel file is present/valid
-  use NAME                               Make it the default kernel
-  rm|remove NAME [-f]
+  verify NAME          Check the kernel file is present/valid
+  Kernel CRUD removed: install.sh registers the shared kernel.
 `,
 	"jailer": `usage: koto jailer <verb>
 
-New VMs run through the jailer by default when a usable jailer binary is
-present; when it is missing/unusable, creation warns and falls back to
-unjailed Firecracker. --no-jailer (or jailer: false in firecracker.yml) opts out
+New VMs require the jailer by default; when it is missing/unusable,
+creation fails closed. --no-jailer (or jailer: false in firecracker.yml) opts out
 per VM. Existing VMs keep the jailer setting stored on their record.
 
   status                         Check jailer binary and chroot directory
@@ -330,10 +318,10 @@ per VM. Existing VMs keep the jailer setting stored on their record.
   netns VM [--path PATH | --clear]
   inspect|logs|cleanup|start|stop VM
 `,
-	"security": `usage: koto security <verb>
+	"security": `usage: koto security check
 
-  check                          Audit KOTO_HOME, /dev/kvm, localhost isolation & seccomp
-  profile list|show|validate|export   Manage Firecracker seccomp filter profiles
+  check   Audit KOTO_HOME, /dev/kvm, localhost isolation & seccomp
+  Seccomp profile CRUD removed: --seccomp per VM / baked in image.
 `,
 	"cpu-template": `usage: koto cpu-template <verb> [args]
 
@@ -347,68 +335,25 @@ per VM. Existing VMs keep the jailer setting stored on their record.
   validate FILE                  Validate a custom /cpu-config JSON file
   helper [ARGS...]               Run cpu-template-helper from the Firecracker release
 `,
-	"compose": `usage: koto compose [-f FILE] [-p PROJECT] <up|down|ps|logs|config|build|restart|stop|start|rm|top> [flags] [SERVICE...]
-
-One firecracker.yml, one VM (build.name): official Firecracker
-FullVmConfiguration + build + networking.firewall only. Default
-file: firecracker.yml in the current directory.
-
-Docker-style flags:
-  up [-d|--detach] [SERVICE...]     start services (always detached)
-  down [-v|--volumes]               stop+remove VMs; -v also removes named volumes
-  ps [-a|--all]                     running only; -a also shows exited
-  logs [-f|--follow] [--tail N|all] [-t|--timestamps] [SERVICE...]
-  rm [-f|--force] [SERVICE...]      -f stops running VMs first
-Note: -f FILE goes before the verb (koto compose -f compose.yml logs -f).
-`,
-	"system": `usage: koto system <info|status|start|stop|restart|logs|prune|df>
+	"compose": "usage: koto compose (removed): use koto build -f firecracker.yml . then koto run -d -f firecracker.yml IMAGE (one file, one VM)\n",
+	"system": `usage: koto system <df|prune|info>
   df state sizes / prune unused / info host+VM summary
 `,
-	"info":     "usage: koto info [--json]\n",
-	"status":   "usage: koto status [--json]\n\nAlias of koto system status (same report as koto info), for UI/backend callers.\n",
-	"diagnose": "usage: koto diagnose [--json|-o json] [--bucket s3://bucket[/prefix]]\n\nDoctor host checks (KVM, Firecracker, jailer, nft, seccomp, cgroup v2,\nkernel, disk) plus, with --bucket, an S3 conditional-write probe:\ncreate-if-absent and compare-and-swap must both reject stale writes\n(412), or the store is unsafe for fleet ownership. Probe key is cleaned\nup. Credentials/endpoint from AWS_* env (KOTO_S3_ENDPOINT for\nS3-compatible stores). Exit 4 on any FAIL.\n",
-	"doctor":   "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer is a warning, not a failure: new VMs then fall back\nto unjailed Firecracker with a warning (--no-jailer opts out explicitly).\n",
-	"node": `usage: koto node [detail|ls|metrics|logs] [--json] [-o json] [--tail N]
-
-Local node detail (v1 single host), expanded: hostname, role, OS/kernel,
-KVM, Firecracker and jailer presence/version, host RAM (total/free/
-available/used/buffers/cached/swap with percents), CPU count/load/uptime
-and /proc/stat CPU times with percents, processes, state-filesystem disk
-(total/free/available/used/inodes with percents), every network interface
-(rx/tx bytes/packets/errors/drops plus totals), per-VM state counts,
-allocated vCPU/memory, supervisor/Firecracker pid/RSS/CPU seconds, jailer,
-guest IP, published ports and metrics/log sizes with totals, bridge
-kotobr0 and tap counters, ip_forward/route_localnet, and the state-dir
-storage breakdown by subdir. Human output is grouped with all fields;
---json is the same report with numeric values (no subset). Cluster
-registration is v1.1; role is standalone.
-
-  detail|ls          Full node detail (default)
-  metrics [--json]   Same full report as metrics (see also: koto metrics host|node)
-  logs [--tail N]    Last N console-log lines per VM, prefixed [vm] (default 50, capped at 1000 per VM)
-`,
+	"info":      "usage: koto info [--json]\n",
+	"status":    "usage: koto status [--json]\n\nAlias of koto system info, for UI/backend callers.\n",
+	"diagnose":  "usage: koto diagnose (removed): use koto doctor [--json]\n",
+	"doctor":    "usage: koto doctor [--json|-o json]\n\nChecks KVM, Firecracker, jailer, kernel, network and tools. Exit 4 on host problems.\nA missing/unusable jailer warns here, but new VM creation fails closed\n(jailer required by default; --no-jailer opts out explicitly).\n",
+	"node":      "usage: koto node (removed): use koto system info, koto metrics host, or koto doctor\n",
 	"version":   "usage: koto version [--json]\n",
-	"container": "usage: koto container <verb> [args]\n\nDocker-v1 noun group, alias of the VM verbs (ls=ps, run, create, start, stop, restart, kill, pause, unpause, wait, rm, rename, logs, attach, stats, top, inspect, update, port, diff, export, commit, health, debug, events, prune). Daemonless, same Firecracker VM.\n",
+	"container": "usage: koto container (removed): duplicate noun group; use VM verbs directly (koto run|ps|start|stop|logs|inspect)\n",
 	"builder":   "usage: koto builder prune\n\nAlias of koto build cache prune. Builds: koto build.\n",
 	"agent":     "usage: koto agent <verb> [args]\n\nNo guest/node agent is shipped (official Firecracker only, guest /sbin/init): clear error. Use SSH or koto console attach / koto logs.\n",
-	"port": `usage: koto port <verb> [args]
-
-No host ports are published unless you ask.
-
-  publish VM [HOST_IP:]HOST:GUEST[/tcp|udp]
-  ls [--json] [VM]       Published ports (bare koto port / koto port VM = ls).
-                         --json: [{vm,host_ip,host_port,guest_port,protocol,
-                         id,mapping}], [] when none.
-  inspect [--json] ID    One port by HOST, HOST/PROTO or HOST_IP:HOST/PROTO;
-                         --json prints the same object shape as ls entries.
-  update ID HOST:GUEST[/PROTO]
-  rm ID
-`,
-	"init": "usage: koto init [--simple|--full|--compose]\n\nWrites one starter firecracker.yml (build + official FullVmConfiguration + networking.firewall); --full adds balloon/logger/metrics.\n",
+	"port":      "usage: koto port (removed): no host port publishing/DNAT; reach the guest at its IP (koto ps / koto inspect NAME) subject to baked networking.firewall allow_in in firecracker.yml (edit + rebuild to change), ssh root@<vm-ip> yourself\n",
+	"init":      "usage: koto init [--simple|--full]\n\nWrites one starter firecracker.yml (build + official FullVmConfiguration + networking.firewall); --full adds balloon/logger/metrics.\n",
 
 	"attach":     "usage: koto attach NAME\n\nAttach to a VM console (serial). Detach with Ctrl-] where supported.\n",
 	"console":    "usage: koto console <attach|detach|logs|inspect> NAME\n",
-	"checkpoint": "usage: koto checkpoint <create|restore|ls> [VM|ID]\n\nVM checkpoints (Firecracker snapshots). See also: koto snapshot.\n",
+	"checkpoint": "usage: koto checkpoint (removed): use koto snapshot create|ls|inspect|restore|rm\n",
 	"firecracker": `usage: koto firecracker <verb> [args]
 
 Firecracker 1.19.0 binary/process operations.
@@ -424,44 +369,35 @@ Firecracker 1.19.0 binary/process operations.
   describe-snapshot FILE       firecracker --describe-snapshot FILE
   seccomp inspect VM           Seccomp mode/filter staged for a VM
 `,
-	"metrics": `usage: koto metrics <host|node|firecracker|prometheus> [NAME|VM] [--json] [-o json] [--flush]
+	"metrics": `usage: koto metrics <host|firecracker> [VM] [--json] [--flush]
 
-  host [--json]          Full rich node/host report: RAM, CPU/load/uptime/times,
-                         processes, disk/inodes, interfaces, per-VM allocation and
-                         Firecracker RSS/CPU, jailer, bridge/taps, sysctls, storage
-                         breakdown. Human grouped, or --json numeric (no subset).
-  node [NAME] [--json]   Same full report for the local node. NAME is optional
-                         (the old required-NAME form still works) and is echoed
-                         as requested_node next to the local hostname.
+  host [--json]          Host report (RAM/CPU/disk/interfaces/per-VM)
   firecracker VM [--flush] [--json|--raw]
-                         Latest Firecracker metrics record from the VM metrics
-                         file ($KOTO_HOME/vms/VM/metrics.json); --flush asks
-                         Firecracker to write a fresh record first.
-  prometheus             Prometheus text exposition (koto_vm_* gauges) for
-                         scraping by a local Prometheus/node exporter.
+                         Latest Firecracker metrics record for VM
+  prometheus|node removed: use metrics host|firecracker, stats, system info.
 `,
-	"preset":          "usage: koto preset <ls|create|inspect|rm> [NAME] [flags]\n\nReusable VM configuration presets. create flags: --cpus N --memory MiB --kernel NAME|PATH --rootfs IMAGE --rootfs-format squashfs|ext4 --boot-args ARGS --network NAME|none --drive ID=PATH[:ro] (repeatable) [--force]. Apply with: koto vm preset apply VM PRESET (VM must be stopped).\n",
-	"profile":         "usage: koto profile <create|ls|use|inspect> [NAME]\n\nNamed default profiles for run/create.\n",
-	"os":              "usage: koto os <import|pull|ls>\n\nGuest OS base images: local archive import or public registry pull.\n",
+	"preset":          "usage: koto preset (removed): put settings in firecracker.yml and rebuild\n",
+	"profile":         "usage: koto profile (removed): put settings in firecracker.yml and rebuild\n",
+	"os":              "usage: koto os (removed): use koto pull / koto import / koto image ls\n",
 	"pull":            "usage: koto pull [--json] [--format squashfs|ext4] [--force] [REGISTRY/]REPO[:TAG]\n\nPull from a public OCI registry (docker.io default, ghcr.io/, quay.io/, ...).\nAnonymous by default; private: KOTO_PULL_TOKEN or KOTO_PULL_USERNAME/KOTO_PULL_PASSWORD.\nKoto has no registry of its own: no push/login/search.\n",
 	"save":            "usage: koto save IMAGE [-o FILE] [--format koto|oci]\n\nTar of offline image files host-side only (rootfs.ext4/squashfs + image.json); no live guest, no in-place edit. --format oci writes OCI layout tar.\n",
 	"history":         "usage: koto history IMAGE\n\nImage build steps and sizes (alias of koto image history).\n",
-	"commit":          "usage: koto commit VM [IMAGE:TAG]\n\nStop VM first; copies its offline disk file whole host-side as new image, no guest in-place edit (alias of koto vm commit).\n",
+	"commit":          "usage: koto commit (removed): no guest-disk tar/commit; edit firecracker.yml, koto build a new image, or koto snapshot create\n",
 	"export":          "usage: koto export IMAGE -o FILE [--format koto|oci]\n\nExport an image archive (alias of koto image export).\n",
 	"import":          "usage: koto import FILE\n\nImport an image archive (alias of koto load; auto-detects koto/OCI/Docker tar).\n",
 	"load":            "usage: koto load FILE\n\nLoad an image archive (docker load equivalent). Auto-detects koto save,\nstandard OCI layout and Docker save tars.\n",
 	"completion":      "usage: koto completion bash|zsh|fish\n\nPrint shell completion script.\n",
-	"host":            "usage: koto host [top|capacity [--json]]\n\nHost overview (koto info), host process top, or capacity/headroom.\n",
-	"host capacity":   "usage: koto host capacity [--json]\n",
-	"up":              "usage: koto up [-f FILE] [-p PROJECT] [-d|--detach]\n\nAlias of koto compose up.\n",
-	"down":            "usage: koto down [-f FILE] [-p PROJECT] [-v|--volumes]\n\nAlias of koto compose down.\n",
-	"port-forward":    "usage: koto port-forward VM HOST:GUEST[/tcp|udp]\n\nAlias of koto port publish. No ports are published unless you ask.\n",
+	"host":            "usage: koto host (removed): use koto system info, koto metrics host, or koto doctor\n",
+	"host capacity":   "usage: koto host capacity (removed): use koto system info or koto metrics host\n",
+	"up":              "usage: koto up (removed): use koto build -f firecracker.yml . then koto run -d -f firecracker.yml IMAGE\n",
+	"down":            "usage: koto down (removed): use koto stop NAME and koto rm NAME\n",
+	"port-forward":    "usage: koto port-forward (removed): no host DNAT; reach guest at its IP subject to baked networking.firewall allow_in (edit + rebuild)\n",
 	"update":          "usage: koto update NAME [--cpus N] [--memory MiB]\n\nUpdate VM resources (docker update equivalent).\n",
-	"install":         "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]\n\nInstalls this koto binary into --prefix (default /usr/local/bin), creates the state directories, then runs the koto doctor host checks. Firecracker and a guest kernel are not downloaded; doctor lists what is missing (docs/INSTALL.md).\n",
-	"uninstall":       "usage: koto uninstall [--prefix DIR] [--purge] [--force]\n\nRemoves koto from --prefix (default /usr/local/bin). State is preserved unless --purge deletes $KOTO_HOME. Refuses while VMs are running unless --force.\n",
-	"upgrade":         "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]\n\n--check reports the running/installed versions. --from installs a newer local koto binary after a version check (downgrades need --force). Remote download is not built in this beta: no signed release channel is configured, so plain koto upgrade exits 2.\n",
+	"install":         "usage: koto install (removed): use ./install.sh (docs/INSTALL.md); koto doctor checks the host\n",
+	"uninstall":       "usage: koto uninstall (removed): use ./install.sh --uninstall (docs/INSTALL.md)\n",
+	"upgrade":         "usage: koto upgrade (removed): use ./install.sh (docs/INSTALL.md)\n",
 	"debug":           "usage: koto debug NAME\n\nHost bundle state+stats+health+metrics+console/supervisor logs. Guest command: ssh root@<vm-ip> yourself, bare VM. No guest agent.\n",
-	"health":          "usage: koto health NAME [--port N] [--http /path] [--timeout 30s]\n\nHost TCP/HTTP probe to guest IP (default port: published/inbound-allow, else 22). wait-healthy retries. No guest agent.\n",
+	"health":          "usage: koto health NAME [--port N] [--http /path] [--timeout 30s]\n\nHost TCP/HTTP probe to guest IP (default port: baked allow_in, else 22). wait-healthy retries. No guest agent.\n",
 	"snapshot-editor": "usage: koto snapshot-editor <edit-memory|rebase|info-vmstate> FILE\n\nRequires the Firecracker snapshot-editor companion tool (exit 4 when the companion binary is missing).\n",
 	"supervisor": `usage: koto supervisor NAME [restore LABEL]
 
@@ -476,13 +412,13 @@ const (
 	UsageAgent                       = "usage: koto agent %s VM"
 	UsageAgent4622                   = "usage: koto agent <install|status|restart|logs> VM"
 	UsageAgentNode                   = "usage: koto agent <join|run|status|leave> [flags]\n       koto agent <install|status|restart|logs> VM (guest agent)\n\n  join    --central <url> --token <join-token> [--name N] [--region R] [--label k=v]...\n  run     outbound loop to Central; no inbound port\n  status  show node agent config (no token value)\n  leave   remove node agent config\n"
-	UsageApply                       = "usage: koto apply [-f FILE] [--dry-run] [--build]"
+	UsageApply                       = "usage: koto apply (removed): koto build -f firecracker.yml . && koto run -d -f firecracker.yml IMAGE"
 	UsageAttach                      = "usage: koto attach NAME"
 	UsageBuildCache                  = "usage: koto build cache <ls|prune>"
-	UsageCheckpoint                  = "usage: koto checkpoint %s VM|ID"
-	UsageCheckpointC11D              = "usage: koto checkpoint <create|restore|ls> [VM|ID] [snapshot flags]"
+	UsageCheckpoint                  = "usage: koto checkpoint (removed): use koto snapshot"
+	UsageCheckpointC11D              = "usage: koto checkpoint (removed): use koto snapshot create|ls|restore"
 	UsageCompletion                  = "usage: koto completion bash|zsh|fish"
-	UsageComposeExec                 = "koto compose exec removed: ssh root@<vm-ip> yourself (bare VM)"
+	UsageComposeExec                 = "koto compose (removed): ssh root@<vm-ip> yourself (bare VM)"
 	UsageConsole                     = "usage: koto console <attach|detach|logs|inspect> NAME"
 	UsageConsoleDetach               = "usage: koto console detach NAME"
 	UsageConsoleInspect              = "usage: koto console inspect NAME"
@@ -494,10 +430,10 @@ const (
 	UsageCpuTemplateInit             = "usage: koto cpu-template init [-o FILE]"
 	UsageCpuTemplateShow             = "usage: koto cpu-template show <NAME|FILE>"
 	UsageCpuTemplateValidate         = "usage: koto cpu-template validate FILE"
-	UsageDelete                      = "usage: koto delete [-f FILE] [--force]"
-	UsageDiff                        = "usage: koto diff -f FILE"
-	UsageDiff51Bf                    = "usage: koto diff [-f FILE]"
-	UsageEvents                      = "usage: koto events [NAME]"
+	UsageDelete                      = "usage: koto delete (removed): koto stop NAME && koto rm NAME"
+	UsageDiff                        = "usage: koto diff (removed): ssh root@<vm-ip> yourself"
+	UsageDiff51Bf                    = "usage: koto diff (removed): ssh root@<vm-ip> yourself"
+	UsageEvents                      = "usage: koto events (removed): koto logs NAME"
 	UsageExec                        = "usage: koto exec (removed): ssh root@<vm-ip> yourself (bare VM)"
 	UsageFirecrackerDescribeSnapshot = "usage: koto firecracker describe-snapshot FILE"
 	UsageFirecrackerSeccompInspect   = "usage: koto firecracker seccomp inspect VM"
@@ -526,7 +462,7 @@ to clear it.
   --no-seccomp                    disable Firecracker seccomp filtering
   --seccomp-filter FILE           custom seccomp filter (compiled .bpf)`
 	UsageFirecrackerStop                = "usage: koto firecracker stop VM"
-	UsageGet                            = "usage: koto get <vm|image|volume|network|kernel|snapshot> [NAME]"
+	UsageGet                            = "usage: koto get (removed): koto ps -a"
 	UsageImage                          = "usage: koto image %s IMAGE KEY=VALUE"
 	UsageImage2F27                      = "usage: koto image %s IMAGE [KEY=VALUE]"
 	UsageImage72F4                      = "usage: koto image %s IMAGE"
@@ -543,10 +479,10 @@ to clear it.
 	UsageImageRebuild                   = "usage: koto image rebuild IMAGE"
 	UsageImageUnlabel                   = "usage: koto image unlabel IMAGE KEY"
 	UsageImageVerify                    = "usage: koto image verify IMAGE"
-	UsageInit                           = "usage: koto init [--simple|--full|--compose]"
-	UsageInstall                        = "usage: koto install [--prefix DIR] [--from PATH] [--init-from PATH] [--skip-doctor]"
+	UsageInit                           = "usage: koto init [--simple|--full]"
+	UsageInstall                        = "usage: koto install (removed): use ./install.sh"
 	UsageUninstall                      = "usage: koto uninstall [--prefix DIR] [--purge] [--force]"
-	UsageUpgrade                        = "usage: koto upgrade [--check] [--from PATH] [--prefix DIR] [--force] [--skip-doctor]"
+	UsageUpgrade                        = "usage: koto upgrade (removed): use ./install.sh"
 	UsageInspect                        = "usage: koto inspect [-f FORMAT] NAME..."
 	UsageJailer                         = "usage: koto jailer %s VM"
 	UsageJailerC79C                     = "usage: koto jailer <status|inspect|verify|logs|cleanup|cgroups|limits|netns|config|start|stop>"
@@ -562,15 +498,15 @@ to clear it.
 	UsageJailerLogs                     = "usage: koto jailer logs VM"
 	UsageJailerNetns                    = "usage: koto jailer netns VM [--path /var/run/netns/NAME | --clear]"
 	UsageJailerNetns67B1                = "usage: koto jailer netns VM [--path PATH | --clear]"
-	UsageKernelAdd                      = "usage: koto kernel add PATH"
+	UsageKernelAdd                      = "usage: koto (removed): see koto help"
 	UsageKernelInspect                  = "usage: koto kernel inspect NAME..."
-	UsageKernelInstall                  = "usage: koto kernel install NAME --file PATH [--version V]"
-	UsageKernelInstallFdc3              = "usage: koto kernel install NAME --file PATH [--version V]\n"
+	UsageKernelInstall                  = "usage: koto (removed): see koto help"
+	UsageKernelInstallFdc3              = "usage: koto (removed): see koto help"
 	UsageKernelLs                       = "usage: koto kernel ls\n"
-	UsageKernelRemove                   = "usage: koto kernel remove NAME [-f]\n"
-	UsageKernelRemove9289               = "usage: koto kernel remove NAME"
-	UsageKernelRm                       = "usage: koto kernel rm NAME"
-	UsageKernelUse                      = "usage: koto kernel use NAME"
+	UsageKernelRemove                   = "usage: koto (removed): see koto help"
+	UsageKernelRemove9289               = "usage: koto (removed): see koto help"
+	UsageKernelRm                       = "usage: koto (removed): see koto help"
+	UsageKernelUse                      = "usage: koto (removed): see koto help"
 	UsageKernelVerify                   = "usage: koto kernel verify NAME"
 	UsageKill                           = "usage: koto kill [-s SIGNAL] NAME..."
 	UsageLoad                           = "usage: koto load FILE"
@@ -580,12 +516,12 @@ to clear it.
 	UsageStatsHost                      = "usage: koto stats [--json] [NAME...]"
 	UsageHealthHost                     = "usage: koto health NAME [--port N] [--http /path] [--timeout 30s]"
 	UsageDebugHost                      = "usage: koto debug NAME"
-	UsageMetrics                        = "usage: koto metrics <host|node|firecracker|prometheus> [NAME|VM] [--json] [--flush]"
+	UsageMetrics                        = "usage: koto metrics <host|firecracker> [VM] [--json] [--flush]"
 	UsageMetricsHost                    = "usage: koto metrics host [--json] [-o json]"
-	UsageNodeMetrics                    = "usage: koto node metrics [--json] [-o json]"
-	UsageNodeLogs                       = "usage: koto node logs [--tail N]"
+	UsageNodeMetrics                    = "usage: koto node (removed): koto metrics host"
+	UsageNodeLogs                       = "usage: koto node (removed): koto logs NAME"
 	UsageMetricsFirecracker             = "usage: koto metrics firecracker VM [--flush] [--json|--raw]  (all Firecracker metrics fields; --json numeric, --raw one-line record)"
-	UsageMetricsNode                    = "usage: koto metrics node [NAME] [--json] [-o json]"
+	UsageMetricsNode                    = "usage: koto metrics node (removed): koto metrics host"
 	UsageNetwork                        = "usage: koto network "
 	UsageNetwork2272                    = "usage: koto network %s"
 	UsageNetwork528B                    = "usage: koto network %s create NAME (interface name max 15 characters)"
@@ -629,25 +565,25 @@ to clear it.
 	UsageNetworkRouteC3Fc               = "usage: koto network route <ls|add|rm> [CIDR] [via GATEWAY] [dev DEVICE]"
 	UsageNetworkRouteCa10               = "usage: koto network route <ls|add|rm>"
 	UsageNetworkUpdate                  = "usage: koto network update NAME [--subnet CIDR]"
-	UsageOs                             = "usage: koto os <import|pull|ls>"
-	UsageOsPull                         = "usage: koto os pull [REGISTRY/]REPO[:TAG]"
+	UsageOs                             = "usage: koto os (removed): koto pull / koto import / koto image ls"
+	UsageOsPull                         = "usage: koto (removed): see koto help"
 	UsagePull                           = "usage: koto pull [--json] [--format squashfs|ext4] [--force] [REGISTRY/]REPO[:TAG]\n"
-	UsageOsImport                       = "usage: koto os import ARCHIVE.tar [NAME[:TAG]]\n"
-	UsageOsLs                           = "usage: koto os ls\n"
-	UsagePortLs                         = "usage: koto port [ls] [VM]"
-	UsagePortForward                    = "usage: koto port-forward VM HOST:GUEST"
-	UsagePortInspect                    = "usage: koto port inspect ID (HOST or HOST/PROTO)"
-	UsagePortPublish                    = "usage: koto port publish VM HOST:GUEST"
-	UsagePortRm                         = "usage: koto port rm ID"
-	UsagePortUpdate                     = "usage: koto port update ID HOST:GUEST[/PROTO]"
-	UsagePreset                         = "usage: koto preset <ls|create|inspect|rm>"
-	UsagePresetCreate                   = "usage: koto preset create NAME [--cpus N] [--memory MiB] [--kernel NAME|PATH] [--rootfs IMAGE] [--rootfs-format squashfs|ext4] [--boot-args ARGS] [--network NAME|none] [--drive ID=PATH[:ro]] [--force]"
-	UsagePresetRm                       = "usage: koto preset rm NAME"
-	UsageProfileCreate                  = "usage: koto profile create NAME --cpus N --memory MiB"
-	UsageProfileCreate80B3              = "usage: koto profile create NAME --cpus N --memory MiB\n"
-	UsageProfileInspect                 = "usage: koto profile inspect NAME..."
-	UsageProfileLs                      = "usage: koto profile ls\n"
-	UsageProfileUse                     = "usage: koto profile use NAME"
+	UsageOsImport                       = "usage: koto (removed): see koto help"
+	UsageOsLs                           = "usage: koto (removed): see koto help"
+	UsagePortLs                         = "usage: koto port (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePortForward                    = "usage: koto port-forward (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePortInspect                    = "usage: koto port (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePortPublish                    = "usage: koto port (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePortRm                         = "usage: koto port (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePortUpdate                     = "usage: koto port (removed): no host DNAT; guest IP + baked allow_in"
+	UsagePreset                         = "usage: koto preset (removed): firecracker.yml + rebuild"
+	UsagePresetCreate                   = "usage: koto (removed): see koto help"
+	UsagePresetRm                       = "usage: koto (removed): see koto help"
+	UsageProfileCreate                  = "usage: koto (removed): see koto help"
+	UsageProfileCreate80B3              = "usage: koto (removed): see koto help"
+	UsageProfileInspect                 = "usage: koto (removed): see koto help"
+	UsageProfileLs                      = "usage: koto (removed): see koto help"
+	UsageProfileUse                     = "usage: koto (removed): see koto help"
 	UsageRename                         = "usage: koto rename OLD NEW"
 	UsageRestart                        = "usage: koto restart NAME..."
 	UsageRm                             = "usage: koto rm [-f] NAME..."
@@ -655,15 +591,15 @@ to clear it.
 	UsageRoot                           = "usage: koto %s NAME..."
 	UsageRoot8855                       = "usage: koto %s [flags] IMAGE [COMMAND...]"
 	UsageSave                           = "usage: koto save IMAGE [-o FILE] [--format koto|oci]"
-	UsageSecurity                       = "usage: koto security <check|profile>"
-	UsageSecurityProfile                = "usage: koto security profile <list|show|validate|export|compile> [NAME|FILE] [OUTPUT.bpf]"
-	UsageSecurityProfileCompile         = "usage: koto security profile compile INPUT.json [OUTPUT.bpf]"
-	UsageSecurityProfile55E1            = "usage: koto security profile <list|show|validate|export>"
-	UsageSecurityProfileExport          = "usage: koto security profile export <advanced|basic> [-o FILE]"
-	UsageSecurityProfileShow            = "usage: koto security profile show <advanced|basic|off>"
-	UsageSecurityProfileValidate        = "usage: koto security profile validate FILE"
-	UsageSnapshotCreate                 = "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]"
-	UsageSnapshotCreate79Be             = "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files]\n"
+	UsageSecurity                       = "usage: koto security check"
+	UsageSecurityProfile                = "usage: koto (removed): see koto help"
+	UsageSecurityProfileCompile         = "usage: koto (removed): see koto help"
+	UsageSecurityProfile55E1            = "usage: koto (removed): see koto help"
+	UsageSecurityProfileExport          = "usage: koto (removed): see koto help"
+	UsageSecurityProfileShow            = "usage: koto (removed): see koto help"
+	UsageSecurityProfileValidate        = "usage: koto (removed): see koto help"
+	UsageSnapshotCreate                 = "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files=true|false] (default true)"
+	UsageSnapshotCreate79Be             = "usage: koto snapshot create NAME [--label L] [--diff] [--sync-files=true|false] (default true; --sync-files=false opts out)\n"
 	UsageSnapshotExport                 = "usage: koto snapshot export ID"
 	UsageSnapshotImport                 = "usage: koto snapshot import FILE"
 	UsageSnapshotInspect                = "usage: koto snapshot inspect ID"
@@ -676,12 +612,12 @@ to clear it.
 	UsageStart                          = "usage: koto start NAME..."
 	UsageStats                          = "usage: koto stats NAME..."
 	UsageStop                           = "usage: koto stop [-t SECONDS] NAME..."
-	UsageSystem                         = "usage: koto system <info|status|start|stop|restart|logs|prune|df>"
+	UsageSystem                         = "usage: koto system <df|prune|info>"
 	UsageSystemDf                       = "usage: koto system df\n"
-	UsageSystemLogs                     = "usage: koto system logs [export -o FILE]"
-	UsageSystemLogsExport               = "usage: koto system logs export -o FILE"
+	UsageSystemLogs                     = "usage: koto (removed): see koto help"
+	UsageSystemLogsExport               = "usage: koto (removed): see koto help"
 	UsageSystemPrune                    = "usage: koto system prune [-f]\n"
-	UsageSystemStart                    = "usage: koto system start"
+	UsageSystemStart                    = "usage: koto (removed): see koto help"
 	UsageTag                            = "usage: koto tag SRC DST"
 	UsageTokenRm                        = "usage: koto token rm REGISTRY"
 	UsageTop                            = "usage: koto top NAME..."
@@ -802,7 +738,7 @@ to clear it.
 	UsageVmPmemRateLimitSet             = "usage: koto vm pmem rate-limit set VM ID [--bw-size BYTES] [--bw-refill MS] [--one-time-burst BYTES] [--ops-size N] [--ops-refill MS]"
 	UsageVmPmemRateLimitRm              = "usage: koto vm pmem rate-limit rm VM ID"
 	UsageVmPmemRm                       = "usage: koto vm pmem rm VM ID [--force]"
-	UsageVmPresetApply                  = "usage: koto vm preset apply NAME PRESET"
+	UsageVmPresetApply                  = "usage: koto (removed): see koto help"
 	UsageVmResize                       = "usage: koto vm resize NAME --cpus N --memory MiB"
 	UsageVmRestartPolicySet             = "usage: koto vm restart-policy set NAME POLICY"
 	UsageVmRootfs                       = "usage: koto vm rootfs <set|inspect> NAME [IMAGE]"

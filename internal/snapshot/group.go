@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,7 +54,10 @@ func Group(rest []string, h Hooks) error {
 
 func create(args []string, h Hooks) error {
 	var label string
-	var diff, syncFiles bool
+	var diff bool
+	// sync_snapshot_files defaults true (fsync before success);
+	// --sync-files=false is the explicit opt-out.
+	syncFiles := true
 	fs := cli.NewFlags()
 	fs.Str("label,name", &label)
 	fs.Bool("diff", &diff)
@@ -69,8 +73,16 @@ func create(args []string, h Hooks) error {
 	if err != nil {
 		return err
 	}
-	if v.State != "running" {
-		return errs.Fail(errs.ExitFailed, "vm %s is not running", v.Name)
+	// Paused VMs snapshot in place (Firecracker requires Paused for
+	// /snapshot/create) and stay paused; running VMs are paused for
+	// the snapshot and resumed after.
+	if v.State != "running" && v.State != "paused" {
+		return errs.Fail(errs.ExitFailed, "vm %s is %s, not running or paused; snapshot create needs a live VM", v.Name, v.State)
+	}
+	if diff {
+		if err := diffPrecheck(v); err != nil {
+			return err
+		}
 	}
 	if n := vhostDriveCount(v.Name); n > 0 {
 		return errs.Fail(errs.ExitFailed, "vm %s has %d vhost-user drive(s); Firecracker cannot snapshot a microVM with vhost-user devices — detach them first (koto vm drive detach)", v.Name, n)
@@ -122,10 +134,20 @@ func create(args []string, h Hooks) error {
 		statePath, memPath = fcDir+"/vmstate", fcDir+"/mem"
 	}
 	client := fc.NewClient(apiSock(v.Name))
-	if err := client.SetState("Paused"); err != nil {
+	if warn, verr := client.CheckVersion(); verr != nil {
 		_ = os.RemoveAll(snap)
 		_ = os.RemoveAll(jailDir)
-		return err
+		return verr
+	} else if warn != "" {
+		util.Logf("%s", warn)
+	}
+	wasPaused := v.State == "paused"
+	if !wasPaused {
+		if err := client.SetState("Paused"); err != nil {
+			_ = os.RemoveAll(snap)
+			_ = os.RemoveAll(jailDir)
+			return err
+		}
 	}
 	err = client.CreateSnapshot(fc.SnapshotCreateParams{
 		SnapshotType:      snapType,
@@ -133,24 +155,42 @@ func create(args []string, h Hooks) error {
 		MemFilePath:       memPath,
 		SyncSnapshotFiles: &syncFiles,
 	})
-	resumeErr := client.SetState("Resumed")
+	// Resume before judging the snapshot: a VM left paused by a
+	// failed snapshot (or a failed resume) must be recorded paused,
+	// never left recorded running while Firecracker has it paused.
+	var resumeErr error
+	if !wasPaused {
+		resumeErr = client.SetState("Resumed")
+	}
 	if err != nil {
 		_ = os.RemoveAll(snap)
 		_ = os.RemoveAll(jailDir)
+		if resumeErr != nil {
+			recordVMState(v.Name, "paused")
+			return errs.Fail(errs.ExitFailed, "snapshot create failed (%v) and resuming vm %s also failed (%v); vm is left paused (resume it: koto unpause %s)", err, v.Name, resumeErr, v.Name)
+		}
 		return err
 	}
 	if jailDir != "" {
 		if cerr := collectJailedSnap(jailDir, snap); cerr != nil {
+			if resumeErr != nil {
+				recordVMState(v.Name, "paused")
+			}
 			return errs.Fail(errs.ExitFailed, "snapshot written in jailer chroot %s but collecting it failed: %v (files kept there)", jailDir, cerr)
 		}
 		_ = os.RemoveAll(jailDir)
 	}
-	if resumeErr != nil {
-		return resumeErr
-	}
 	meta := Meta{ID: util.NewID(), VM: v.Name, Label: label, Type: snapType, Created: util.NowStamp(), Image: v.Image, CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Size: util.DirSize(snap), FirecrackerVersion: fc.TargetVersion, SnapshotVersion: SnapshotFormatVersion}
 	if err := util.WriteJSON(filepath.Join(snap, "snapshot.json"), &meta); err != nil {
+		if resumeErr != nil {
+			recordVMState(v.Name, "paused")
+		}
 		return errs.Fail(errs.ExitFailed, "%v", err)
+	}
+	if resumeErr != nil {
+		recordVMState(v.Name, "paused")
+		state.EmitEvent("snapshot", v.Name+"/"+label, "create", "")
+		return errs.Fail(errs.ExitFailed, "snapshot %s saved, but resuming vm %s failed (%v); vm is left paused (resume it: koto unpause %s)", label, v.Name, resumeErr, v.Name)
 	}
 	state.EmitEvent("snapshot", v.Name+"/"+label, "create", "")
 	util.Outf("%s", label)
@@ -341,6 +381,13 @@ func restore(args []string, h Hooks) error {
 			return err
 		}
 	}
+	// Clone warning: restoring resumes the exact guest identity —
+	// hostname, IP/MAC as seen by the guest, SSH host keys, RNG
+	// state, machine-id, leases/tokens. Restoring the same snapshot
+	// twice (or alongside the original) clones that identity; the
+	// guest must re-key/re-address itself, koto cannot do it from
+	// the host (no guest agent).
+	util.Logf("warn  restoring snapshot %s/%s resumes the guest identity as-is (hostname, guest IP/MAC view, SSH host keys, RNG state, machine-id); do not run two restores of it on one network without re-keying/re-addressing inside the guest", v.Name, label)
 	if err := util.WriteJSON(restoreOptsPath(v.Name), &params); err != nil {
 		return errs.Fail(errs.ExitFailed, "%v", err)
 	}
@@ -510,4 +557,65 @@ func collectJailedSnap(jailDir, snap string) error {
 		}
 	}
 	return nil
+}
+
+// diffPrecheck rejects a diff snapshot before any pause/side effect
+// when dirty-page tracking is off: Firecracker would 400 after the VM
+// was already paused. Live GET /vm/config is authoritative when the
+// API answers; the record (hook field, then vm.json) is the fallback.
+func diffPrecheck(v *VMInfo) error {
+	track := v.TrackDirtyPages
+	if cfg, err := fc.NewClient(apiSock(v.Name)).GetVmConfig(); err == nil && cfg.MachineConfig != nil {
+		track = cfg.MachineConfig.TrackDirtyPages
+	} else if !track {
+		track = recordTrackDirtyPages(v.Name)
+	}
+	if !track {
+		return errs.Fail(errs.ExitFailed,
+			"vm %s: diff snapshot requires dirty-page tracking (machine-config track_dirty_pages), which is off; stop the VM, enable it (koto vm machine-config set %s --track-dirty-pages, or track_dirty_pages in firecracker.yml), start it, take a full snapshot first, then diff snapshots work — or drop --diff for a full snapshot",
+			v.Name, v.Name)
+	}
+	return nil
+}
+
+// recordTrackDirtyPages reads TrackDirtyPages from vm.json directly
+// (the snapshot package does not import vm; same pattern as
+// vhostDriveCount).
+func recordTrackDirtyPages(vmName string) bool {
+	data, err := os.ReadFile(filepath.Join(vmDir(vmName), "vm.json"))
+	if err != nil {
+		return false
+	}
+	var rec struct {
+		TrackDirtyPages bool `json:"TrackDirtyPages"`
+	}
+	if json.Unmarshal(data, &rec) != nil {
+		return false
+	}
+	return rec.TrackDirtyPages
+}
+
+// recordVMState rewrites only the State field of vm.json, preserving
+// every other field byte-for-byte at the JSON level. Used when a
+// snapshot resume fails: the record must say paused, not running.
+func recordVMState(vmName, state string) {
+	path := filepath.Join(vmDir(vmName), "vm.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var rec map[string]json.RawMessage
+	if json.Unmarshal(data, &rec) != nil {
+		return
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	rec["State"] = raw
+	out, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, append(out, '\n'), 0o600)
 }

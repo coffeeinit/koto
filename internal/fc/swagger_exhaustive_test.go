@@ -159,21 +159,30 @@ func TestSwagger119ExhaustiveBodiesAndResponses(t *testing.T) {
 		t.Fatalf("steps = %d, want 45 swagger operations", len(steps))
 	}
 	for i, s := range steps {
+		before := len(seen)
 		if err := s.call(); err != nil {
 			t.Fatalf("step %d %s: %v", i, s.op, err)
 		}
-		got := seen[len(seen)-1]
+		if len(seen) == before {
+			t.Fatalf("step %d %s: no request sent", i, s.op)
+		}
+		// The step's own operation is its first request; graceful
+		// hot-unplug deletes may follow it with GET /vm/config polls
+		// until the device is gone.
+		got := seen[before]
 		if got.Method+" "+got.Path != s.op {
 			t.Fatalf("step %d wire = %s %s, want %s", i, got.Method, got.Path, s.op)
+		}
+		for _, extra := range seen[before+1:] {
+			if extra.Method+" "+extra.Path != "GET /vm/config" {
+				t.Fatalf("step %d %s: unexpected extra request %s %s", i, s.op, extra.Method, extra.Path)
+			}
 		}
 		if s.key != "" {
 			if _, ok := got.Body[s.key]; !ok {
 				t.Fatalf("step %d %s body missing %q: %v", i, s.op, s.key, got.Body)
 			}
 		}
-	}
-	if len(seen) != 45 {
-		t.Fatalf("requests = %d, want exactly 45", len(seen))
 	}
 }
 

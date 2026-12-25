@@ -21,7 +21,7 @@ drives:
 network-interfaces:
   - iface_id: eth0
     host_dev_name: tap-dev-open
-    guest_mac: "06:00:AC:10:00:02"
+    guest_mac: "06:00:AC:10:00:11"
 networking:
   firewall:
     mode: allow-all

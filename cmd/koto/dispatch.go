@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
@@ -11,8 +12,6 @@ import (
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/misc"
 	"github.com/coffeeinit/koto/internal/network"
-	"github.com/coffeeinit/koto/internal/osbase"
-	"github.com/coffeeinit/koto/internal/profile"
 	"github.com/coffeeinit/koto/internal/security"
 	"github.com/coffeeinit/koto/internal/snapshot"
 	"github.com/coffeeinit/koto/internal/supervisor"
@@ -77,17 +76,9 @@ func dispatch(argv []string) error {
 	case "doctor":
 		return host.DoctorCmd(rest)
 	case "diagnose":
-		return host.DiagnoseCmd(rest)
-	case "node":
-		return host.NodeCmd(rest)
-	case "host":
-		if len(rest) > 0 && rest[0] == "capacity" {
-			return host.NodeCmd(append([]string{"detail"}, rest[1:]...))
-		}
-		if len(rest) > 0 && rest[0] == "top" {
-			return host.MetricsHostCmd(rest[1:])
-		}
-		return host.InfoCmd(rest)
+		return removedCmd("diagnose", "use koto doctor [--json]")
+	case "node", "host":
+		return removedCmd(cmd, "use koto system info, koto metrics host, or koto doctor")
 
 	// VMs
 	case "run":
@@ -133,6 +124,12 @@ func dispatch(argv []string) error {
 	case "update":
 		return vm.ResizeCmd(rest)
 	case "vm":
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "commit", "diff", "events", "preset", "ports", "env":
+				return removedCmd("vm "+rest[0], "guest files/env via ssh/scp root@<vm-ip> yourself; host state via koto inspect/stats/logs; image change = edit firecracker.yml, rebuild")
+			}
+		}
 		return vm.VMGroup(rest, c)
 	case "port":
 		return vm.PortGroup(rest)
@@ -141,7 +138,7 @@ func dispatch(argv []string) error {
 	case "agent":
 		return guestCmd("agent")(rest)
 	case "events":
-		return eventsCmd(rest)
+		return removedCmd("events", "use koto logs NAME, koto ps -a, or koto inspect NAME")
 	case "supervisor":
 		return supervisorCmd(rest)
 	case "__firewall-dns":
@@ -173,25 +170,43 @@ func dispatch(argv []string) error {
 	case "history":
 		return image.ImageGroup(append([]string{"history"}, rest...), imageDeps())
 	case "commit":
-		return vm.VMGroup(append([]string{"commit"}, rest...), c)
+		return removedCmd("commit", "no guest-disk tar/commit; edit firecracker.yml and koto build a new image, or koto snapshot create")
 	case "export":
 		return image.ImageGroup(append([]string{"export"}, rest...), imageDeps())
 	case "import":
 		return image.LoadCmd(rest)
 	case "os":
-		return osbase.Group(rest)
+		return removedCmd("os", "use koto pull / koto import / koto image ls")
 	case "kernel":
-		return kernel.Group(rest)
+		if len(rest) == 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["kernel"])
+		}
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "ls", "list", "inspect", "verify":
+				return kernel.Group(rest)
+			}
+		}
+		return removedCmd(strings.TrimSpace("kernel "+firstOr(rest, "")), "kernel CRUD removed; install.sh registers the shared /var/koto/vmlinux; read-only: koto kernel ls|inspect|verify")
 
 	// storage, networks, snapshots
 	case "volume":
 		return volume.Group(rest, vm.VolumeHooks())
 	case "network":
-		return network.Group(rest, vm.NetworkHooks())
+		if len(rest) == 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["network"])
+		}
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "ls", "list", "inspect", "prune", "firewall", "audit":
+				return network.Group(rest, vm.NetworkHooks())
+			}
+		}
+		return removedCmd(strings.TrimSpace("network "+firstOr(rest, "")), "only koto network ls|inspect|prune|firewall; guest reachability is baked networking.firewall in firecracker.yml (edit + rebuild), default network is created on first run")
 	case "snapshot":
 		return snapshot.Group(rest, snapshotHooks())
 	case "checkpoint":
-		return checkpointGroup(rest)
+		return removedCmd("checkpoint", "use koto snapshot create|ls|inspect|restore|rm")
 	case "jailer":
 		return jailer.Group(rest, jailerHooks())
 	case "firecracker":
@@ -203,64 +218,53 @@ func dispatch(argv []string) error {
 	case "snapshot-editor":
 		return misc.SnapshotEditorCmd(rest)
 
-	// declarative manifests, presets and compose
-	case "apply":
-		return applyCmd(rest, c)
+	// Declarative/preset/compose surface cut: one firecracker.yml,
+	// build it, run it. Clear error, never a silent no-op.
+	case "apply", "compose", "up", "down":
+		return removedCmd(cmd, "use koto build -f firecracker.yml . then koto run -d -f firecracker.yml IMAGE (one file, one VM)")
 	case "delete":
-		return deleteCmd(rest, c)
+		return removedCmd("delete", "use koto stop NAME and koto rm NAME")
 	case "get":
-		return getCmd(rest)
-	case "preset":
-		return profile.PresetGroup(rest)
-	case "profile":
-		return profile.Group(rest)
-	case "compose":
-		return composeCmd(rest, c)
-	case "up", "down":
-		return composeCmd(append([]string{cmd}, rest...), c)
+		return removedCmd("get", "use koto ps -a, koto image ls, koto volume ls, koto network ls, or koto snapshot ls")
+	case "preset", "profile":
+		return removedCmd(cmd, "put machine/firewall settings in firecracker.yml and rebuild; no stored presets/profiles")
 	case "diff":
-		return diffCmd(rest, c)
+		return removedCmd("diff", "no guest-file diff; ssh root@<vm-ip> yourself, or compare images with koto image inspect")
 
 	// system and security
 	case "system":
-		return system.Group(rest)
+		if len(rest) == 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["system"])
+		}
+		if len(rest) > 0 {
+			switch rest[0] {
+			case "df", "prune", "info":
+				return system.Group(rest)
+			}
+		}
+		return removedCmd(strings.TrimSpace("system "+firstOr(rest, "")), "only koto system df|prune|info; per-VM start/stop/logs are koto start|stop|logs NAME")
 	case "security":
-		return security.Group(rest, securityHooks())
+		if len(rest) == 0 {
+			return errs.Fail(errs.ExitUsage, "%s", cli.UsageByCmd["security"])
+		}
+		if len(rest) > 0 && rest[0] == "check" {
+			return security.Group(rest, securityHooks())
+		}
+		return removedCmd(strings.TrimSpace("security "+firstOr(rest, "")), "only koto security check; seccomp mode is baked/flagged per VM (--seccomp), no profile CRUD")
 
 	// small top-level commands
 	case "init":
 		return misc.InitCmd(rest)
 	case "completion":
 		return misc.CompletionCmd(rest)
-	case "install":
-		return misc.InstallCmd(rest)
-	case "uninstall":
-		return misc.UninstallCmd(rest)
-	case "upgrade":
-		return misc.UpgradeCmd(rest)
+	case "install", "uninstall", "upgrade":
+		return removedCmd(cmd, "use ./install.sh (see docs/INSTALL.md); koto doctor checks the host")
 	case "health", "wait-healthy":
 		return vm.HealthCmd(append([]string{cmd}, rest...))
 	case "debug":
 		return vm.DebugCmd(rest)
 	case "container":
-		// Docker-v1 noun group: alias to the same VM verbs, no daemon.
-		if len(rest) == 0 {
-			return dispatch([]string{"ps"})
-		}
-		verb, args := rest[0], rest[1:]
-		if verb == "ls" || verb == "list" {
-			verb = "ps"
-		}
-		switch verb {
-		case "run", "create", "ps", "start", "stop", "restart", "kill",
-			"pause", "unpause", "wait", "rm", "rename", "logs", "attach",
-			"exec", "cp", "stats", "top", "inspect", "update", "port",
-			"diff", "export", "commit", "health", "debug", "events":
-			return dispatch(append([]string{verb}, args...))
-		case "prune":
-			return dispatch([]string{"system", "prune"})
-		}
-		return errs.Fail(errs.ExitUsage, "unknown container verb %q. Run koto container --help.", verb)
+		return removedCmd("container", "duplicate noun group removed; use the VM verbs directly: koto run|ps|start|stop|logs|inspect")
 	case "builder":
 		if len(rest) > 0 && rest[0] == "prune" {
 			return dispatch(append([]string{"build", "cache", "prune"}, rest[1:]...))
@@ -268,7 +272,14 @@ func dispatch(argv []string) error {
 		return errs.Fail(errs.ExitUsage, "koto builder: only prune (build cache). Use koto build.")
 	case "context", "config", "service", "stack", "swarm", "secret",
 		"plugin", "trust", "node-group":
-		return errs.Fail(errs.ExitUsage, "koto %s: not shipped - koto is daemonless, one machine, no swarm/orchestration. Use koto run/compose/system.", cmd)
+		return errs.Fail(errs.ExitUsage, "koto %s: not shipped - koto is daemonless, one machine, no swarm/orchestration. Use koto run / koto system info.", cmd)
 	}
 	return errs.Fail(errs.ExitUsage, "unknown command %q. Run koto help.", cmd)
+}
+
+func firstOr(rest []string, def string) string {
+	if len(rest) > 0 {
+		return rest[0]
+	}
+	return def
 }

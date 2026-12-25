@@ -193,7 +193,7 @@ func AlwaysDeniedDestination(ip net.IP) bool {
 // deny-by-default is visible, never implicit.
 func FirewallSummary(outbound string, allowOut, allowIn []string) string {
 	if outbound == "nat" {
-		return "firewall: outbound OPEN (networking.firewall mode: allow-all explicitly set), inbound deny except published ports"
+		return "firewall: outbound OPEN (networking.firewall mode: allow-all explicitly set), inbound deny except allow_in"
 	}
 	out := "deny — no allow_out baked; apt/apk/pip/npm updates will fail until allow_out is added"
 	if len(allowOut) > 0 {

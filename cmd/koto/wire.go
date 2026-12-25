@@ -11,14 +11,6 @@ import (
 	"github.com/coffeeinit/koto/internal/vm"
 )
 
-func init() {
-	// GrowFSHook removed: no guest agent; resize ext4 host-side / guest init.
-	// Packer exec steps run in a throwaway builder microVM on KVM
-	// hosts (labelled chroot fallback otherwise; KOTO_BUILDER_VM=0
-	// opts out). See internal/image/builder_isolation.go.
-	image.BuilderVMHook = supervisor.ExecutePackerPlanInBuilderVM
-}
-
 // vmCmds gives the VM package the functions that live in other packages.
 // It is the only place where those packages are joined to the vm package.
 func vmCmds() vm.Cmds {
@@ -35,7 +27,7 @@ func vmCmds() vm.Cmds {
 		Stats:     vm.StatsCmd,
 		Top:       vm.StatsCmd,
 		Health:    vm.HealthCmd,
-		Events:    eventsCmd,
+		Events:    func(rest []string) error { return removedCmd("events", "use koto logs NAME or koto inspect NAME") },
 		Snapshot:  func(rest []string) error { return snapshot.Group(rest, snapshotHooks()) },
 		Jailer:    func(rest []string) error { return jailer.Group(rest, jailerHooks()) },
 	}
@@ -49,10 +41,7 @@ func snapshotHooks() snapshot.Hooks {
 			if err != nil {
 				return nil, err
 			}
-			return &snapshot.VMInfo{
-				Name: v.Name, State: v.State, Image: v.Image,
-				CPUs: v.CPUs, MemoryMiB: v.MemoryMiB, Network: v.Network, IP: v.IP, Passthrough: len(v.Passthrough),
-			}, nil
+			return vm.SnapshotVMInfo(v), nil
 		},
 		Names: func() []string {
 			var out []string
@@ -103,12 +92,10 @@ func prepareRestore(name string) error {
 	if err := network.VMNetUp(v.TapName(), n.Bridge, tapUID, tapGID); err != nil {
 		return err
 	}
-	ports, err := network.PortsUp(v.Ports, v.IP, n)
-	if err != nil {
-		return err
+	if len(v.Ports) > 0 {
+		return errs.Fail(errs.ExitUsage, "vm %s record has legacy published ports: port forwarding/DNAT removed; remove Ports from the VM record or recreate the VM, reach the guest at %s subject to baked networking.firewall allow_in (rebuild to change)", v.Name, v.IP)
 	}
-	v.Ports = ports
-	return vm.Save(v)
+	return nil
 }
 
 // jailerHooks gives the jailer package the VM check and the start and stop commands.

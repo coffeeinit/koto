@@ -16,8 +16,9 @@ func validBootRecord() *KotoVM {
 			{DriveID: "data", Volume: "data", Dest: "/data"},
 			{Volume: "api-data", Dest: "/api"},
 		},
-		Pmem:        []VMPmemConfig{{ID: "pmem0", PathOnHost: "/srv/pmem.img", ReadOnly: true}},
-		Passthrough: []VMPassthroughConfig{{ID: "gpu0", PCIAddress: "0000:01:00.0"}},
+		Pmem: []VMPmemConfig{{ID: "pmem0", PathOnHost: "/srv/pmem.img", ReadOnly: true}},
+		// No passthrough here: it is incompatible with the balloon,
+		// pmem and memory-hotplug above (see matrix test).
 		ExtraInterfaces: []VMInterface{
 			{ID: "eth1", HostDev: "tap1", MAC: "AA:FC:00:00:00:02", MTU: 1500},
 		},
@@ -88,7 +89,10 @@ func TestValidateRecordForBootRejects(t *testing.T) {
 			v.ExtraInterfaces[0].ID = "eth_1"
 			v.ExtraInterfaces = append(v.ExtraInterfaces, VMInterface{ID: "eth-1", HostDev: "tap2"})
 		}, "duplicated"},
-		{"passthrough sbdf", func(v *KotoVM) { v.Passthrough[0].PCIAddress = "gpu" }, "sbdf"},
+		{"passthrough sbdf", func(v *KotoVM) {
+			v.Balloon, v.MemoryHotplug, v.Pmem = nil, nil, nil
+			v.Passthrough = []VMPassthroughConfig{{ID: "gpu0", PCIAddress: "gpu"}}
+		}, "sbdf"},
 		{"iface id empty", func(v *KotoVM) { v.ExtraInterfaces[0].ID = "" }, "iface_id is required"},
 		{"iface id eth0 reserved", func(v *KotoVM) { v.ExtraInterfaces[0].ID = "eth0" }, "reserved"},
 		{"iface dup", func(v *KotoVM) { v.ExtraInterfaces = append(v.ExtraInterfaces, v.ExtraInterfaces[0]) }, "duplicated"},
@@ -116,6 +120,184 @@ func TestValidateRecordForBootRejects(t *testing.T) {
 		tc.mutate(v)
 		err := ValidateRecordForBoot(v)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", tc.name, tc.want, err)
+		}
+	}
+}
+
+// Incompatibility matrix + silent-drop fields (Firecracker v1.19.0
+// upstream resources.rs / enclave_builder.rs / vhost-user config).
+func TestValidateRecordForBootIncompatibilityMatrix(t *testing.T) {
+	enclave := func(cfg map[string]any) *EnclaveConfig {
+		return &EnclaveConfig{Enabled: true, Config: cfg}
+	}
+	// bare is a record with no balloon/hotplug/pmem/passthrough.
+	bare := func() *KotoVM {
+		return &KotoVM{Name: "web", CPUs: 2, MemoryMiB: 512, Network: "default"}
+	}
+	cases := []struct {
+		name   string
+		mutate func(v *KotoVM)
+		want   string // "" = must be accepted
+	}{
+		{"passthrough+balloon", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+			v.Balloon = &BalloonConfig{TargetMiB: 64}
+		}, "device-passthrough is not compatible with balloon"},
+		{"passthrough+pmem", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+			v.Pmem = []VMPmemConfig{{ID: "p", PathOnHost: "/p.img"}}
+		}, "device-passthrough is not compatible with pmem"},
+		{"passthrough+hotplug", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+			v.MemoryHotplug = &MemoryHotplugConfig{TotalSizeMiB: 1024}
+		}, "device-passthrough is not compatible with memory-hotplug"},
+		{"passthrough alone ok", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+		}, ""},
+		{"passthrough pci off", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+			v.BootArgs = "console=ttyS0 pci=off"
+		}, "device-passthrough requires PCI"},
+		{"enclave+balloon", func(v *KotoVM) {
+			v.Enclave, v.Balloon = enclave(nil), &BalloonConfig{TargetMiB: 64}
+		}, "enclave is not compatible with balloon"},
+		{"enclave+pmem", func(v *KotoVM) {
+			v.Enclave, v.Pmem = enclave(nil), []VMPmemConfig{{ID: "p", PathOnHost: "/p.img"}}
+		}, "enclave is not compatible with pmem"},
+		{"enclave+hotplug", func(v *KotoVM) {
+			v.Enclave, v.MemoryHotplug = enclave(nil), &MemoryHotplugConfig{TotalSizeMiB: 1024}
+		}, "enclave is not compatible with memory-hotplug"},
+		{"enclave+passthrough", func(v *KotoVM) {
+			v.Enclave = enclave(nil)
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0"}}
+		}, "enclave is not compatible with device-passthrough"},
+		{"enclave+huge_pages", func(v *KotoVM) { v.Enclave, v.HugePages = enclave(nil), "2M" },
+			"enclave is not compatible with huge_pages"},
+		{"enclave+track_dirty", func(v *KotoVM) { v.Enclave, v.TrackDirtyPages = enclave(nil), true },
+			"enclave is not compatible with track_dirty_pages"},
+		{"enclave+cpu_template", func(v *KotoVM) { v.Enclave, v.CPUTemplate = enclave(nil), "T2" },
+			"enclave is not compatible with cpu_template"},
+		{"enclave+cpu-config", func(v *KotoVM) {
+			v.Enclave, v.CustomCPUConfig = enclave(nil), &fc.CpuConfig{KvmCapabilities: []string{"121"}}
+		}, "enclave is not compatible with cpu-config"},
+		{"enclave+smt", func(v *KotoVM) { v.Enclave, v.SMT = enclave(nil), true },
+			"enclave is not compatible with smt"},
+		{"enclave+pcie ports", func(v *KotoVM) { v.Enclave, v.PCIeHotplugPorts = enclave(nil), 4 },
+			"enclave is not compatible with pcie_hotplug_ports"},
+		{"enclave+socket drive", func(v *KotoVM) {
+			v.Enclave = enclave(nil)
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock"}}
+		}, "enclave is not compatible with vhost-user"},
+		{"enclave confidential+entropy", func(v *KotoVM) {
+			v.Enclave, v.Entropy = enclave(nil), &EntropyConfig{Enabled: true}
+		}, "confidential mode is not compatible with entropy"},
+		{"enclave direct+entropy ok", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"direct_mode": true})
+			v.Entropy = &EntropyConfig{Enabled: true}
+		}, ""},
+		{"enclave odd mem", func(v *KotoVM) { v.Enclave, v.MemoryMiB = enclave(nil), 511 },
+			"enclave requires even mem_size_mib"},
+		{"enclave config unknown key", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"bogus_key": true})
+		}, "enclave.config"},
+		{"enclave cpu_ids count", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"cpu_ids": []any{0.0}})
+		}, "cpu_ids count 1 must equal vcpu_count 2"},
+		{"enclave cpu_ids ok", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"cpu_ids": []any{0.0, 1.0}})
+		}, ""},
+		{"enclave numa vcpu sum", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"numa_nodes": []any{
+				map[string]any{"parent_numa": 0.0, "vcpu_count": 1.0, "mem_size_mib": 512.0}}})
+		}, "numa_nodes vcpu_count total 1 must equal vcpu_count 2"},
+		{"enclave numa mem sum", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"numa_nodes": []any{
+				map[string]any{"parent_numa": 0.0, "vcpu_count": 2.0, "mem_size_mib": 256.0}}})
+		}, "numa_nodes mem_size_mib total 256 must equal mem_size_mib 512"},
+		{"enclave numa ok", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"numa_nodes": []any{
+				map[string]any{"parent_numa": 0.0, "vcpu_count": 1.0, "mem_size_mib": 256.0},
+				map[string]any{"parent_numa": 1.0, "vcpu_count": 1.0, "mem_size_mib": 256.0}}})
+		}, ""},
+		{"dmb without enclave", func(v *KotoVM) { v.Eth0DmbSizeMiB = 16 },
+			"dmb_size_mib 16 cannot be set without enclave"},
+		{"dmb drive without enclave", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Volume: "d", DmbSizeMiB: 16}}
+		}, "cannot be set without enclave"},
+		{"dmb vsock without enclave", func(v *KotoVM) { v.VsockDmbMiB = 16 },
+			"vsock dmb_size_mib 16 cannot be set without enclave"},
+		{"dmb enclave direct", func(v *KotoVM) {
+			v.Enclave = enclave(map[string]any{"direct_mode": true})
+			v.Eth0DmbSizeMiB = 16
+		}, "cannot be set in enclave direct_mode"},
+		{"dmb enclave confidential ok", func(v *KotoVM) {
+			v.Enclave, v.Eth0DmbSizeMiB = enclave(nil), 16
+		}, ""},
+		{"socket drive io_engine", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", IOEngine: "Sync"}}
+		}, "io_engine is not supported on a vhost-user"},
+		{"socket drive rate_limiter", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock",
+				RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: 1, RefillTime: 1}}}}
+		}, "rate_limiter is not supported on a vhost-user"},
+		{"socket drive num_queues", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", NumQueues: 1}}
+		}, "num_queues is not supported on a vhost-user"},
+		{"socket drive blk_size", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", BlkSize: 512}}
+		}, "blk_size is not supported on a vhost-user"},
+		{"socket drive image_format", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", ImageFormat: "Raw"}}
+		}, "image_format is not supported on a vhost-user"},
+		{"socket drive dmb", func(v *KotoVM) {
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", DmbSizeMiB: 16}}
+		}, "dmb_size_mib is not supported on a vhost-user"},
+		{"socket drive cache_type ok", func(v *KotoVM) {
+			// Upstream VhostUserBlockConfig carries cache_type.
+			v.Mounts = []VMMount{{DriveID: "d", Socket: "/run/vu.sock", CacheType: "Writeback"}}
+		}, ""},
+		{"passthrough alias type", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0", Type: "vfio-pci"}}
+		}, "type is not a Firecracker device-passthrough field"},
+		{"passthrough alias msi_vectors", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0", MSIVectors: 4}}
+		}, "msi_vectors is not a Firecracker device-passthrough field"},
+		{"passthrough alias bar_size_mib", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0", BarSizeMiB: 256}}
+		}, "bar_size_mib is not a Firecracker device-passthrough field"},
+		{"passthrough alias host_device", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0", HostDevice: "/dev/vfio/0"}}
+		}, "host_device is not a Firecracker device-passthrough field"},
+		{"passthrough alias iommu_group", func(v *KotoVM) {
+			v.Passthrough = []VMPassthroughConfig{{ID: "g", PCIAddress: "0000:01:00.0", IOMMUGroup: "12"}}
+		}, "iommu_group is not a Firecracker device-passthrough field"},
+		{"entropy disabled with limiter", func(v *KotoVM) {
+			v.Entropy = &EntropyConfig{Enabled: false,
+				RateLimiter: &fc.RateLimiter{Bandwidth: &fc.TokenBucket{Size: 1, RefillTime: 1}}}
+		}, "entropy is disabled"},
+		{"cpu_template plus cpu-config", func(v *KotoVM) {
+			v.CPUTemplate = "T2"
+			v.CustomCPUConfig = &fc.CpuConfig{KvmCapabilities: []string{"121"}}
+		}, "cpu_template \"T2\" and cpu-config"},
+		{"cpu_template None plus cpu-config ok", func(v *KotoVM) {
+			v.CPUTemplate = "None"
+			v.CustomCPUConfig = &fc.CpuConfig{KvmCapabilities: []string{"121"}}
+		}, ""},
+		{"huge Transparent odd mem", func(v *KotoVM) { v.HugePages, v.MemoryMiB = "Transparent", 511 },
+			"huge_pages Transparent requires even mem_size_mib"},
+		{"pcie ports over", func(v *KotoVM) { v.PCIeHotplugPorts = 32 }, "pcie_hotplug_ports 32 must be 0..31"},
+		{"cpu_template bogus", func(v *KotoVM) { v.CPUTemplate = "T3" }, "cpu_template \"T3\" is not a Firecracker template"},
+	}
+	for _, tc := range cases {
+		v := bare()
+		tc.mutate(v)
+		err := ValidateRecordForBoot(v)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: valid record rejected: %v", tc.name, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want error containing %q, got %v", tc.name, tc.want, err)
 		}
 	}

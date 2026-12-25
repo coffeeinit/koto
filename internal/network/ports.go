@@ -1,9 +1,7 @@
 package network
 
 import (
-	"fmt"
 	"net"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,12 +10,14 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
+// nftHandleRe extracts nftables rule handles (shared by firewall/host
+// rule cleanup; DNAT creation itself was removed, see PortRulesUp).
 var nftHandleRe = regexp.MustCompile(`handle (\d+)`)
 
 // ParsePort reads [HOST_IP:]HOST:GUEST[/tcp|udp]. The protocol defaults to tcp.
 // A bind IP of 0.0.0.0 (or an empty one, ":HOST:GUEST") means all IPv4 addresses
-// and is normalised to "". Only IPv4 bind addresses are supported: the DNAT
-// rules are installed in the ip (IPv4) nftables family.
+// and is normalised to "". Legacy parser only: publishing/DNAT
+// was removed (see PortRulesUp); kept so old records still parse.
 func ParsePort(s string) (PortMap, error) {
 	body, proto, hasProto := strings.Cut(s, "/")
 	if hasProto {
@@ -86,200 +86,19 @@ func PortsConflict(a, b PortMap) bool {
 	return wildcard(a.HostIP) || wildcard(b.HostIP) || a.HostIP == b.HostIP
 }
 
-// nftAddRule adds one rule with a unique comment and returns "chain:handle".
-// nftAddRule replaces rules with the same comment and returns the new handle.
-func nftAddRule(chain, comment string, args ...string) (string, error) {
-	listRules := func() (string, error) {
-		return util.RunToolOut(
-			"nft", "-a", "list", "chain", "ip", "koto", chain,
-		)
-	}
-
-	// Remove every old version of this logical rule.
-	out, err := listRules()
-	if err != nil {
-		return "", err
-	}
-
-	for _, line := range strings.Split(out, "\n") {
-		if !strings.Contains(line, `comment "`+comment+`"`) {
-			continue
-		}
-
-		m := nftHandleRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-
-		if err := util.RunTool(
-			"nft", "delete", "rule",
-			"ip", "koto", chain,
-			"handle", m[1],
-		); err != nil {
-			return "", fmt.Errorf(
-				"remove old nft rule %s: %w",
-				comment, err,
-			)
-		}
-	}
-
-	// Install the current rule expression.
-	full := append(
-		[]string{"add", "rule", "ip", "koto", chain},
-		args...,
-	)
-	full = append(full, "comment", `"`+comment+`"`)
-
-	if _, err := util.RunToolOut("nft", full...); err != nil {
-		return "", err
-	}
-
-	// Find the new handle.
-	out, err = listRules()
-	if err != nil {
-		return "", err
-	}
-
-	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, `comment "`+comment+`"`) {
-			if m := nftHandleRe.FindStringSubmatch(line); m != nil {
-				return chain + ":" + m[1], nil
-			}
-		}
-	}
-
-	return "", errs.Fail(
-		errs.ExitHost,
-		"nft rule %s was added but its handle was not found",
-		comment,
-	)
-}
-
-// PortRulesUp adds the DNAT rules ONLY for explicitly published ports.
-// When no ports are requested, zero forwarding or localnet rules are created.
-// PortRulesUp adds DNAT rules for explicitly published ports.
+// PortRulesUp / PortsUp: host DNAT port publishing was removed.
+// A legacy VM record that still lists published ports fails plainly
+// at start/restore (never silently forwarded, never silently
+// dropped): recreate the VM or clear Ports from its record, and
+// reach the guest at its IP subject to baked networking.firewall
+// allow_in (edit firecracker.yml + rebuild to change).
 func PortRulesUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
-	if len(ports) == 0 || ip == "" {
+	if len(ports) == 0 {
 		return ports, nil
 	}
-	if n == nil {
-		return ports, errs.Fail(errs.ExitFailed, "cannot publish ports without a network")
-	}
-	// On failure, remove the rules of every port already brought up so a
-	// half-published set never leaks live DNAT rules.
-	rollback := func(upto int) {
-		for j := 0; j < upto; j++ {
-			_ = RemovePortRules(ports[j])
-			ports[j].Handles = nil
-		}
-	}
-
-	for i := range ports {
-		p := &ports[i]
-		// Drop rules from a previous run first: their handles are about to be
-		// overwritten, and comment-based replacement alone would orphan them
-		// if the comment format ever changes.
-		if len(p.Handles) > 0 {
-			_ = RemovePortRules(*p)
-			p.Handles = nil
-		}
-		dst := fmt.Sprintf("%s:%d", ip, p.Guest)
-		bind := p.HostIP
-		if bind == "" {
-			bind = "any"
-		}
-		base := fmt.Sprintf("koto-%s-%s-%d-%d-%s", ip, bind, p.Host, p.Guest, p.Proto)
-
-		var handles []string
-
-		// Incoming traffic from external interfaces.
-		preArgs := []string{"iifname", "!=", n.Bridge}
-
-		if p.HostIP != "" {
-			preArgs = append(preArgs, "ip", "daddr", p.HostIP)
-		}
-
-		preArgs = append(
-			preArgs,
-			p.Proto, "dport", strconv.Itoa(p.Host),
-			"dnat", "to", dst,
-		)
-
-		h1, err := nftAddRule("prerouting", base+"-pre", preArgs...)
-		if err != nil {
-			rollback(i)
-			return ports, err
-		}
-		handles = append(handles, h1)
-
-		// Locally generated traffic addressed to the host.
-		// A specific HostIP limits the rule to that address.
-		// An empty HostIP matches all local IPv4 addresses.
-		outArgs := []string{}
-
-		if p.HostIP != "" {
-			outArgs = append(outArgs, "ip", "daddr", p.HostIP)
-		} else {
-			outArgs = append(outArgs, "fib", "daddr", "type", "local")
-		}
-
-		outArgs = append(
-			outArgs,
-			p.Proto, "dport", strconv.Itoa(p.Host),
-			"dnat", "to", dst,
-		)
-
-		h2, err := nftAddRule("output", base+"-out", outArgs...)
-		if err != nil {
-			_ = RemovePortRules(PortMap{Handles: handles})
-			rollback(i)
-			return ports, err
-		}
-		handles = append(handles, h2)
-
-		// Hairpin SNAT: a host-localhost client (curl 127.0.0.1:HOST)
-		// is DNAT'd in output with source 127.0.0.1; the guest reply
-		// to 127.0.0.1 is dropped as martian / by localhost isolation.
-		// Masquerade loopback-sourced DNAT traffic out the bridge so
-		// the guest replies to the gateway and conntrack un-DNATs it
-		// back to the localhost client. Guest-initiated traffic to
-		// host localhost stays dropped (input isolation unchanged).
-		hairpin := []string{
-			"oifname", n.Bridge,
-			"ip", "saddr", "127.0.0.0/8",
-			"ip", "daddr", ip,
-			p.Proto, "dport", strconv.Itoa(p.Guest),
-			"ct", "status", "dnat",
-			"masquerade",
-		}
-		h3, err := nftAddRule("postrouting", base+"-hairpin", hairpin...)
-		if err != nil {
-			_ = RemovePortRules(PortMap{Handles: handles})
-			rollback(i)
-			return ports, err
-		}
-		handles = append(handles, h3)
-
-		// Allow loopback DNAT through the bridge.
-		if p.HostIP == "" || p.HostIP == "127.0.0.1" {
-			if err := os.WriteFile(
-				"/proc/sys/net/ipv4/conf/"+n.Bridge+"/route_localnet",
-				[]byte("1"),
-				0o644,
-			); err != nil {
-				_ = RemovePortRules(PortMap{Handles: handles})
-				rollback(i)
-				return ports, fmt.Errorf("enable route_localnet on %s: %w", n.Bridge, err)
-			}
-		}
-
-		p.Handles = handles
-	}
-
-	return ports, nil
+	return ports, errs.Fail(errs.ExitUsage, "published ports removed: no host DNAT for %v; recreate the VM without -p and reach the guest at %s subject to baked networking.firewall allow_in (edit firecracker.yml + rebuild to change)", ports, ip)
 }
 
-// PortsUp is the name used by the supervisor when a VM starts.
 func PortsUp(ports []PortMap, ip string, n *Network) ([]PortMap, error) {
 	return PortRulesUp(ports, ip, n)
 }

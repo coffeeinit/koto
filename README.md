@@ -24,20 +24,20 @@ containers. Firecracker is the VMM; koto does not replace it.** Koto
 calls the Firecracker API directly (`api.sock` + jailer), manages
 images/rootfs/network setup on the host, and gives you the workflow
 you already know (`build`, `import`, `run`, `ps`, `logs`,
-`port`, `volume`, `network`, `snapshot`, `compose`, `apply`) for
+`volume`, `network`, `snapshot`) for
 **Firecracker `v1.19.0` microVMs**. The one thing koto adds:
-**networking mode allowlist** in `firecracker.yml`, baked into the image,
+**networking.firewall allowlist** in `firecracker.yml`, baked into the image,
 immutable at runtime, enforced by host networking. Nothing else is
 invented. Scheduler/central is future/optional, not core CLI.
 No `exec`/`cp`: bare VM, SSH/SCP yourself (`ssh root@<vm-ip>`, default user root, change in image/sshd); `stats`/`top`/`health`/`debug` host-side; `agent` clear-errors, use SSH or `koto console attach`/`koto logs`.
 
 | | |
 | :-- | :-- |
-| **CLI version** | `v1.0.0-beta.3` — single-host beta, not GA — one firecracker.yml: official FullVmConfiguration + build + networking.firewall; full Docker-v1 command surface, guest /sbin/init, no guest agent |
+| **CLI version** | `v1.0.0-beta.4` — single-host beta, not GA — one firecracker.yml: official FullVmConfiguration + build + networking.firewall; core command surface (docs/COMMANDS.md), guest /sbin/init, no guest agent |
 | **Firecracker** | `v1.19.0` stable; full Swagger coverage: 28 paths / 45 operations, each with a CLI command |
 | **Footprint** | Slim static Go binary, zero external dependencies: `koto` on the host; guest runs its own `/sbin/init` |
 | **Control plane** | No daemon. The CLI talks straight to each VM's Firecracker `api.sock` (Unix socket, never exposed remotely); no guest agent |
-| **Recipes** | YAML only (one `firecracker.yml`: official FullVmConfiguration + `build:` + `networking.firewall:`), never a `Dockerfile` — or zero-config packer for JS/PHP/Python |
+| **Recipes** | YAML only (one `firecracker.yml`: official FullVmConfiguration + `build:` + `networking.firewall:`), never a `Dockerfile`, no packer/autobuild |
 | **Images** | Pure-Go OCI Distribution v2 client; squashfs (default) or ext4 rootfs |
 | **State** | `/var/lib/koto` (mode `0700`); one shared `vmlinux` per arch, deduped images |
 
@@ -51,23 +51,23 @@ Docker-like cmd + `firecracker.yml` -> koto CLI translator -> Firecracker Unix s
 Firecracker provides the microVM, jailer, seccomp, vsock and
 snapshots; host Linux provides TAP, bridge, nftables and DNS.
 Firecracker itself does no traffic filtering and has no domain
-allowlist. Koto's only addition is networking mode allowlist:
+allowlist. Koto's only addition is the networking.firewall allowlist:
 domain `allow_out`/`allow_in` in `firecracker.yml`, baked into the image,
 translated by the CLI into host DNS-filter + per-VM nftables IP
 rules, deny by default. Every VM-touching command maps to named
 Firecracker API calls.
 
 - **Real isolation.** Each microVM runs its own kernel under KVM, with seccomp (advanced) and the Firecracker jailer on by default for new VMs (when a usable `jailer` binary is present; warned fallback when it is not, `--no-jailer` opts out).
-- **Familiar UX.** If you can use Docker, you can use `koto run`, `koto logs`, `koto compose -f firecracker.yml up` (one file, one VM).
-- **Secure by default — networking is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open outbound needs explicit `networking: {mode: allow-all}`, your decision and responsibility. Per-agent images in `examples/ai-agent/`. Guests cannot reach host localhost or cloud metadata, and no host ports are published unless you ask with `-p` (note: `-p 8080:80` binds all interfaces like Docker; use `-p 127.0.0.1:8080:80` for localhost-only).
-- **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack — builds are native `firecracker.yml` or koto's own packer.
+- **Familiar UX.** If you can use Docker, you can use `koto build -f firecracker.yml .`, `koto run -d -f firecracker.yml IMAGE`, `koto logs` (one file, one VM; no compose/apply).
+- **Secure by default — networking is mandatory.** No baked allow = no access: even `apt`/`apk`/`pip`/`npm` updates fail until `allow_out` is baked into the image (policy travels with the image anywhere; host enforces, guest cannot bypass). Open outbound needs explicit `networking: {firewall: {mode: allow-all}}`, your decision and responsibility. Per-agent images in `examples/ai-agent/`. Guests cannot reach host localhost or cloud metadata, and no host ports are published (no `-p`, no DNAT): reach the guest at its IP subject to baked `allow_in`.
+- **Nothing to babysit.** No background daemon, no Dockerfiles, no BuildKit/Railpack/packer — builds are explicit `firecracker.yml` only, trusted chroot steps.
 - **UI-ready.** JSON on the main read paths (`--json` / `-o json`, NDJSON import/build progress). Any central/UI layer is future/optional and drives this CLI; it is not core.
 
 ## Table of Contents
 
 1. [Install](#install)
 2. [Quickstart](#quickstart)
-3. [Build: firecracker.yml, packer, GitHub](#build-firecracker-yml-packer-github)
+3. [Build: firecracker.yml](#build-firecracker-yml)
 4. [Images: squashfs vs ext4](#images-squashfs-vs-ext4)
 5. [How it works](#how-it-works)
 6. [Security and networking](#security-and-networking)
@@ -99,7 +99,7 @@ make koto-full            # slim static bin/koto
 sudo ./install.sh         # atomic replace; safe while VMs run
 # manual: sudo install -m 0755 bin/koto /usr/local/bin/.koto.tmp && sudo mv -f /usr/local/bin/.koto.tmp /usr/local/bin/koto
 koto doctor               # KVM, versions, tools, state, disk
-koto node detail          # this host: CPUs, memory, KVM, VM/image counts
+koto system info          # this host: CPUs, memory, KVM, VM/image counts
 ```
 
 ## Quickstart
@@ -109,14 +109,12 @@ koto node detail          # this host: CPUs, memory, KVM, VM/image counts
 # (converted to a microVM rootfs; format is reported)
 docker pull nginx:alpine && docker save nginx:alpine -o nginx.tar && koto import nginx.tar
 
-# Run it as an isolated microVM, publishing a host port
-koto run -d --name web -p 8080:80 nginx:alpine
-curl http://127.0.0.1:8080/
+# Run it as an isolated microVM (no -p/DNAT; guest IP + baked allow_in)
+koto run -d --name web nginx:alpine
+koto ps                    # guest IP
+curl http://<vm-ip>/       # only if baked networking.firewall allow_in permits
 
-# Use it like a container
-koto ps
 koto logs web
-koto port web
 koto inspect web
 
 # Lifecycle
@@ -125,11 +123,16 @@ koto snapshot create web --label before-upgrade
 koto rm -f web
 ```
 
-## Build: firecracker.yml, packer, GitHub
+## Build: firecracker.yml
 
-Three build sources, detected in this order. **No Railpack, no BuildKit, no Dockerfile builds** — `--builder railpack|buildkit|dockerfile` is an error, by design. Details: [docs/PACKER.md](docs/PACKER.md).
+One build source. **No packer/autobuild, no Railpack, no BuildKit,
+no Dockerfile builds** — a repo without `firecracker.yml` is a clear
+error, never an invented recipe. Build steps (`packages`/`run`)
+execute in a trusted host chroot on the host kernel with host
+network — not firewalled, not in a builder microVM; trusted
+recipes only. Output packs directly to ext4/squashfs.
 
-**1. `firecracker.yml`** — one file for build + run. Only extras are `build:` (ext4/squashfs image builder) and `networking.firewall:`; every other top key is official Firecracker FullVmConfiguration. Unknown/extra keys (`services`, `command`, `env`, `ports`, `volumes`, `cpus`, `memory`, `jailer`, …) are rejected:
+**`firecracker.yml`** — one file for build + run. Only extras are `build:` (ext4/squashfs image builder) and `networking.firewall:`; every other top key is official Firecracker FullVmConfiguration. Unknown/extra keys (`services`, `command`, `env`, `ports`, `volumes`, `cpus`, `memory`, `jailer`, …) are rejected:
 
 ```yaml
 build:
@@ -154,27 +157,11 @@ koto build -f firecracker.yml .
 koto run -f firecracker.yml
 ```
 
-**2. Packer** — koto's own zero-config builder (`internal/packer`, reusable pure-Go package) for repos without a `firecracker.yml`. Three no-compile providers today:
-
-| Provider | Detected by | Builder base (local store) |
-| :-- | :-- | :-- |
-| JS / React | `package.json` (npm/pnpm/yarn/bun by lockfile) | `node:22-alpine` |
-| PHP | `composer.json` (artisan / `php -S`) | `php:8.3-cli-alpine` |
-| Python | `requirements.txt` / `pyproject.toml` | `python:3.12-alpine` |
-
-```bash
-cd my-react-app
-koto build --builder packer -t my-app:latest .
-koto run -d --name my-app -p 3000:3000 my-app:latest
-```
-
-Install/build steps run in a labelled builder-rootfs **chroot on the host kernel** (trusted code only; no guest agent, so builder-VM exec is removed - explicit `KOTO_BUILDER_VM=1` errors plainly, auto/`=0` uses chroot and the progress line says so). A builder base image is pulled from docker.io on first use if not in the local store, or provided via `KOTO_BUILDER_ROOTFS`. Output is packed directly to ext4/squashfs, no OCI round-trip. `--plan packer-plan.json` accepts a plan JSON for UI-driven builds. Other stacks get a clear error suggesting `firecracker.yml`.
-
-**3. GitHub / git URL** — shallow-clones, detects `firecracker.yml` or packer app, removes the clone after:
+GitHub/git URL contexts shallow-clone and must contain a
+`firecracker.yml`:
 
 ```bash
 koto build github.com/owner/repo[@ref][#subdir]
-koto build --builder packer github.com/owner/repo#main:app
 ```
 
 Local contexts honour `.kotoignore` (`.git` is always excluded) and `copy:` paths cannot escape the context.
@@ -197,31 +184,30 @@ Local contexts honour `.kotoignore` (`.git` is always excluded) and `copy:` path
 ```mermaid
 flowchart LR
     CLI["koto CLI (host)"] -- "HTTP over Unix socket" --> API["api.sock<br/>Firecracker API"]
-    CLI -- "virtio-vsock (CID 3, port 5000)" --> VS["vsock.sock"]
     API --> FC["Firecracker microVM"]
-    VS --> INIT["/sbin/init (guest PID 1)"]
+    FC --> INIT["/sbin/init (guest PID 1)"]
     FC --- INIT
 ```
 
-**`api.sock`** at `/var/lib/koto/vms/<name>/api.sock` carries the Firecracker API — config (`/machine-config`, `/cpu-config`, `/boot-source`), devices (`/drives`, `/pmem`, `/network-interfaces`, `/device-passthrough`, `/enclave`, `/hotplug/memory`), runtime (`/balloon`, `/mmds`, `/vsock`), actions and `/snapshot/*`. Every endpoint in the official Firecracker 1.19.0 Swagger (28 paths, 45 operations) has a typed client method, a CLI command, and a mock-`api.sock` test: docs/FIRECRACKER-API-COVERAGE.md.
+**`api.sock`** at `/var/lib/koto/vms/<name>/api.sock` carries the Firecracker API — config (`/machine-config`, `/cpu-config`, `/boot-source`), devices (`/drives`, `/pmem`, `/network-interfaces`, `/device-passthrough`, `/enclave`, `/hotplug/memory`), runtime (`/balloon`, `/mmds`, `/vsock`), actions and `/snapshot/*`. Vsock, when configured, is the official Firecracker device for your own guest app protocol only — koto ships no vsock agent. See docs/FIRECRACKER-AUDIT.md.
 
 **No guest agent/daemon.** Guest boots own `/sbin/init`; bare VM, user SSH/SCP themselves to guest sshd (examples/ssh-alpine, default user root), `stats`/`top` host Firecracker metrics+cgroup+TAP, `health` host TCP/HTTP probe, `debug` host logs+metrics bundle. `exec`/`cp`/`agent` clear-error.
 
 ## Security and networking
 
 - **Jailer.** On by default for new VMs when a usable `jailer` binary is present: kernel/rootfs/volumes are staged into a chroot and Firecracker launches through `jailer` (UID/GID drop, PID namespace, resource limits, cgroups v2). If the binary is missing/unusable, creation warns and falls back to unjailed Firecracker (`koto doctor` warns too); `--no-jailer` (or `jailer: false` in firecracker.yml) opts out per VM, and an explicit `--jailer` fails instead of silently downgrading. Existing VMs keep the jailer setting stored on their record. Inspect with `koto jailer status|verify|config|cgroups|limits|netns`.
-- **Seccomp.** Defaults to `advanced` (Firecracker strict level 2). Also `basic`, `off`, or custom filters; see `koto security profile list|show|export|validate`.
-- **Localhost isolation.** Guests cannot reach host `127.0.0.0/8` or host-local sockets by default (opt out with `--allow-localhost`). No host ports are exposed unless you pass `-p [HOST_IP:]HOST:GUEST[/tcp|udp]`.
-- **Networking: deny by default, both ways.** New VMs/networks get **no inbound and no outbound** automatically — nothing goes out, no updates, no DNS — until you list it. Open egress requires writing `networking: {mode: allow-all}` explicitly. Published ports (`-p`) remain explicit inbound allows; established/related return traffic is allowed. Guests can never reach host localhost, host-local addresses, or cloud metadata `169.254.169.254`; LAN/RFC1918 is denied unless allowlisted. Enforcement is host-side per-VM nftables (rebuilt on every VM start; siblings cannot rewrite each other's policy), so guest root cannot bypass it.
+- **Seccomp.** Defaults to `advanced` (Firecracker strict level 2). Also `basic`, `off`, or custom filters via `--seccomp`; audit with `koto security check` (profile CRUD removed).
+- **Localhost isolation.** Guests cannot reach host `127.0.0.0/8` or host-local sockets by default. No host ports are published (no `-p`/DNAT); guest IP reachability is baked `allow_in` only.
+- **Networking: deny by default, both ways.** New VMs/networks get **no inbound and no outbound** automatically — nothing goes out, no updates, no DNS — until you list it. Open egress requires writing `networking: {firewall: {mode: allow-all}}` explicitly. Inbound is baked `allow_in` only (no published ports/DNAT); established/related return traffic is allowed. Guests can never reach host localhost, host-local addresses, or cloud metadata `169.254.169.254`; LAN/RFC1918 is denied unless allowlisted. Enforcement is host-side per-VM nftables (rebuilt on every VM start; siblings cannot rewrite each other's policy), so guest root cannot bypass it.
 - **Networking in firecracker.yml** — one clear section, three modes:
-| `networking.mode` | Meaning |
+| `networking.firewall.mode` | Meaning |
 |---|---|
 | `deny` (default, also when `networking:` omitted) | No in/out at all, baked into image. apt/apk/pip/npm/DNS fail. |
 | `allowlist` | Only `allow_out`/`allow_in` entries (domain, `*.wildcard`, URL→host:port, IP/CIDR). Everything else deny. Requires at least one entry. |
 | `allow-all` | Explicit user decision: all outbound open inbound deny unless baked `allow_in`/`expose:`, metadata/LAN/loopback still blocked. Baked OPEN, warned. |
 
 User flow (one simple way): edit the site/IP list under
-`networking:` in firecracker.yml -> `koto build -t name:tag .` -> new image
+`networking.firewall:` in firecracker.yml -> `koto build -t name:tag .` -> new image
 with new PolicyDigest -> run anywhere, host enforces. Networking is
 baked in the image; the guest can never change it. The host
 operator may mutate it live per VM (`koto network firewall
@@ -241,8 +227,8 @@ allow|mode|reset`, audited; reset restores the baked baseline).
         - "10.0.0.0/8:8080/tcp"
   ```
 
-  Domain entries are enforced by a host-side DNS filter: guest DNS is forced to the gateway resolver, which answers only allowlisted names and admits returned IPs into the VM's nft set with TTL. Direct DNS/DoH elsewhere is dropped. Limits: CDN IP sharing can admit other names on the same IP:port; audit log at `$KOTO_HOME/firewall/dns-audit.log`, denied packets logged to the host kernel log (`koto-fw-deny-*`). CLI parity: `--allow-out` / `--allow-in` / `--profile ai-agent` / `--ttl 30m`. Build/run output prints the firewall state explicitly.
-- **Image-level isolation:** the `networking:` policy + jailer/seccomp/user/rootfs defaults are baked into the image at build time (`image.json` Policy, mirrored to `org.koto.networking.mode` OCI label, covered by a tamper-evident `PolicyDigest`). VMs inherit it with no flags; guest cannot change it, host operator may mutate live per VM (audited, reset restores baked). Imported foreign images with no baked policy default to deny both ways. `koto images` shows a NETWORKING column (`deny|allowlist|allow-all OPEN`); build/run output prints `networking: <mode>` + `isolation:` lines.
+  Domain entries are enforced by a host-side DNS filter: guest DNS is forced to the gateway resolver, which answers only allowlisted names and admits returned IPs into the VM's nft set with TTL. Direct DNS/DoH elsewhere is dropped. Limits: CDN IP sharing can admit other names on the same IP:port; audit log at `$KOTO_HOME/firewall/dns-audit.log`, denied packets logged to the host kernel log (`koto-fw-deny-*`). Build/run output prints the firewall state explicitly.
+- **Image-level isolation:** the `networking.firewall:` policy + jailer/seccomp/user/rootfs defaults are baked into the image at build time (`image.json` Policy, mirrored to an OCI label, covered by a tamper-evident `PolicyDigest`). VMs inherit it with no flags; guest cannot change it, host operator may mutate live per VM (audited, reset restores baked). Imported foreign images with no baked policy default to deny both ways. `koto images` shows a NETWORKING column (`deny|allowlist|allow-all OPEN`); build/run output prints `networking: <mode>` + `isolation:` lines.
 - **Distroless images:** `from: distroless/static` (also `base`, `cc`, `python3`, `nodejs22`, `java21`; `:debug` only when explicit) aliases to `gcr.io/distroless/*-debian12:nonroot` (name only — base must be in local store or local archive; koto never pulls it). No shell/apk — copy a prebuilt artifact; `packages:`/`run:` on distroless/scratch is a clear build error. Defaults: user `65532:65532`, squashfs read-only, label `org.koto.image-type=distroless`. See `examples/distroless-static/` and `examples/ai-agent/`. Full official example: `examples/full-firecracker/`.
 - Audit anytime with `koto security check` and `koto doctor` (both report firewall posture; open NAT egress warns).
 
@@ -253,28 +239,28 @@ koto volume create --size 2G --format ext4 myvol
 koto run -d --name db -v myvol:/data postgres:alpine
 ```
 
-Volumes survive VM removal unless explicitly deleted. For databases use the recommended squashfs image + ext4 volume at the data directory — Formats: `ext4` (writable, check/resize/backup/snapshot), `squashfs` (read-only bundles), `raw`. Ephemeral guest-RAM mounts via `--tmpfs /cache:size=64M,mode=0755` (guest init/fstab mounts them).
+Volumes survive VM removal unless explicitly deleted. Explicit named volume is the preferred persistent/shared-data path (squashfs image + ext4 volume at the data directory). A host folder `-v /host/dir:/data` is snapshot-packed into a drive at VM start, not a live mount: later host edits are invisible and guest writes do not come back. `--writable-overlay VOLUME` puts squashfs-root writes in that explicit ext4 volume. Formats: `ext4`, `squashfs`, `raw`. No `--tmpfs` flag (bake guest tmpfs into image init/fstab).
 
 ## CLI reference
 
 | Area | Commands |
 | :-- | :-- |
-| **VM lifecycle** | `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `attach`, `logs`, `stats`, `top`, `inspect`, `port`, `events`, `console` |
+| **VM lifecycle** | `run`, `create`, `ps`, `start`, `stop`, `restart`, `pause`, `unpause`, `kill`, `wait`, `rm`, `rename`, `attach`, `logs`, `stats`, `top`, `inspect`, `update`, `console` |
 | **Firecracker controls** (`koto vm ...`) | `machine-config`, `cpu-config`, `boot-source`, `drive`, `pmem`, `device-passthrough`, `network-interface`, `vsock`, `balloon`, `hotplug-memory`, `entropy`, `serial`, `mmds`, `enclave`, `metrics`, `api` |
-| **Images** | `pull`, `build`, `convert`, `import`, `tag`, `rmi`, `save`, `load`, `image ...`, `os import|pull`, `kernel ...` |
-| **Storage and networks** | `volume ...`, `network ...`, `snapshot ...`, `checkpoint ...` |
+| **Images** | `pull`, `build`, `convert`, `import`, `tag`, `rmi`, `save`, `load`, `image ...`, `kernel ls|inspect|verify` |
+| **Storage and networks** | `volume ...`, `network ls|inspect|prune|firewall`, `snapshot ...` |
 | **Security** | `jailer ...`, `security ...`, `cpu-template ...` |
-| **Declarative** | `apply`, `diff`, `delete`, `get`, `compose`, `init` |
-| **System** | `doctor`, `node detail`, `system info|df|prune`, `version` |
+| **Removed** | `exec`, `cp`, `agent`, `port`, `compose`, `apply`, `checkpoint`, `container`, `events`, `diff`, `commit` — clear error, see docs/COMMANDS.md |
+| **System** | `doctor`, `system df|prune|info`, `version`, `help`, `completion` |
 
 Use `koto help <command>` for flags. Help text lives in one central file and is test-enforced.
 
 ## JSON / UI readiness and roadmap
 
-- `--json` / `-o json` / `--format json` on list/inspect/doctor/node/stats/metrics with numeric types (bytes, counts) — no string scraping.
+- `--json` / `-o json` / `--format json` on list/inspect/doctor/stats/metrics with numeric types (bytes, counts) — no string scraping.
 - Import/build stream NDJSON progress with `--json`; `KOTO_JSON_ERRORS=1` gives structured errors; exit codes are stable (below).
 
-**Roadmap:** v1 is single-host CLI (beta now). Next is the **koto-central** web UI (Docker-Desktop-like dashboard; its backend runs on the host and talks to the CLI/`api.sock`, the UI owns auth — the Firecracker API itself is never exposed). **v1.1** adds node/cluster registration, only after v1 is stable in real use. No cluster features are faked in v1: `koto node detail` reports `standalone`.
+**Roadmap:** v1 is single-host CLI (beta now). Next is the **koto-central** web UI (Docker-Desktop-like dashboard; its backend runs on the host and talks to the CLI/`api.sock`, the UI owns auth — the Firecracker API itself is never exposed). **v1.1** adds node/cluster registration, only after v1 is stable in real use. No cluster features are faked in v1 (`koto node` clear-errors).
 
 ## Pull public images — no koto registry
 
@@ -299,8 +285,8 @@ layout tar) or a koto tar; `koto load`/`koto import` auto-detects
 koto / OCI / Docker save tars on the other host. Copy/tar rule,
 real microVM: tar only carries whole offline image/disk files
 host-side (`save`/`load`, `vm export`/`import` stopped VM rootfs+
-overlay+volumes, `commit` stopped VM disk copy, snapshot
-export/import vmstate+mem; Firecracker snapshot does not carry
+overlay+volumes, snapshot export/import vmstate+mem;
+Firecracker snapshot does not carry
 disk). Koto never opens/edits guest files in place on host
 (`volume cp`, image/volume mount/cat removed);
 live guest copy is your own `scp ./file root@<vm-ip>:/path`. Build from empty
@@ -314,9 +300,6 @@ with `from: scratch` in firecracker.yml (copy a static binary,
 | `KOTO_HOME` | Root state directory (default `/var/lib/koto`) |
 | `KOTO_KERNEL` | Default `vmlinux` kernel binary path |
 | `KOTO_JSON_ERRORS` | Set to `1` for structured JSON errors |
-| `KOTO_BUILDER_ROOTFS` | Override packer builder rootfs directory |
-| `KOTO_BUILDER_VM` | Packer builder isolation: unset/`auto` = microVM on KVM hosts, labelled chroot fallback without KVM; `0` = opt out to chroot; `1` = require microVM |
-| `KOTO_BUILDER_CPUS` / `KOTO_BUILDER_MEMORY_MIB` / `KOTO_BUILDER_TIMEOUT` | Builder VM size (default 2 / 2048) and step timeout (default `30m`, `0` disables) |
 | `KOTO_NO_ELEVATE` | Set to `1` to skip sudo re-exec |
 | `KOTO_SNAPSHOT_EDITOR` / `KOTO_INIT_BIN` / `KOTO_GIT_BIN` | Companion binary path overrides |
 | `KOTO_FC_URL` / `KOTO_KERNEL_URL` / `KOTO_DOWNLOAD_CACHE` | install.sh download mirrors/cache |
@@ -346,7 +329,7 @@ go test ./...                    # unit + mock-api.sock tests
 make size                        # slim binary sizes
 ```
 
-On a KVM host, the full-system harness exercises the real workflow (build/import → run → logs → published port via `curl` → snapshot/restore → compose) with strict PASS/FAIL and a report file:
+On a KVM host, the full-system harness exercises the real workflow (build/import → run → logs → guest-IP curl per baked allow_in → snapshot/restore) with strict PASS/FAIL and a report file:
 
 ```bash
 make koto-full && sudo ./install.sh

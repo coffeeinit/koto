@@ -149,8 +149,24 @@ func (c *Client) GetEntropy() ([]byte, error) {
 	}
 	return json.Marshal(cfg.Entropy)
 }
-func (c *Client) PutEntropy(e EntropyDevice) error   { return c.Do("PUT", "/entropy", e) }
-func (c *Client) PutSerial(s SerialConfig) error     { return c.Do("PUT", "/serial", s) }
+func (c *Client) PutEntropy(e EntropyDevice) error { return c.Do("PUT", "/entropy", e) }
+
+// DefaultSerialRateLimiter bounds serial output when the user
+// configured a serial device without a rate limiter: 256KiB/s with a
+// 256KiB burst. A chatty/broken guest must not fill the host disk via
+// serial_out_path (the console log itself is separately bounded by
+// rotation in the supervisor). Explicit buckets are never replaced;
+// --bw-bytes sets a different bound.
+func DefaultSerialRateLimiter() *TokenBucket {
+	return &TokenBucket{Size: 256 * 1024, OneTimeBurst: 256 * 1024, RefillTime: 1000}
+}
+
+func (c *Client) PutSerial(s SerialConfig) error {
+	if s.RateLimiter == nil {
+		s.RateLimiter = DefaultSerialRateLimiter()
+	}
+	return c.Do("PUT", "/serial", s)
+}
 func (c *Client) PutMMDSConfig(cfg MmdsConfig) error { return c.Do("PUT", "/mmds/config", cfg) }
 func (c *Client) PutMMDS(data any) error             { return c.Do("PUT", "/mmds", data) }
 func (c *Client) PatchMMDS(data any) error           { return c.Do("PATCH", "/mmds", data) }

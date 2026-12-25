@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/coffeeinit/koto/internal/config"
 	"github.com/coffeeinit/koto/internal/errs"
@@ -190,7 +189,7 @@ type KotoVM struct {
 	Locked           bool                  `json:"Locked,omitempty"`
 	Preset           string                `json:"Preset,omitempty"`
 	RootfsFormat     string                `json:"RootfsFormat,omitempty"` // expected rootfs format from a preset: squashfs|ext4
-	Ports            []network.PortMap     `json:"Ports,omitempty"`
+	Ports            []network.PortMap     `json:"Ports,omitempty"`        // legacy published ports only: DNAT removed, start refuses, CleanupVM deletes old rules
 	Mounts           []VMMount             `json:"Mounts,omitempty"`
 	Tmpfs            []TmpfsMount          `json:"Tmpfs,omitempty"`
 	WritableOverlay  string                `json:"WritableOverlay,omitempty"` // ext4 volume name for persistent overlay upper
@@ -203,6 +202,7 @@ type KotoVM struct {
 	MMDS             *MMDSConfig           `json:"MMDS,omitempty"`
 	Enclave          *EnclaveConfig        `json:"Enclave,omitempty"`
 	Jailer           *jailer.Spec          `json:"Jailer,omitempty"`
+	JailerOptOut     bool                  `json:"JailerOptOut,omitempty"`    // explicit --no-jailer at create; distinguishes opt-out from legacy unjailed records at start
 	SeccompMode      string                `json:"SeccompMode,omitempty"`     // advanced | basic | off
 	SeccompFilter    string                `json:"SeccompFilter,omitempty"`   // path to custom filter JSON/BPF
 	Firecracker      *fc.StartOptions      `json:"Firecracker,omitempty"`     // koto firecracker start process flags
@@ -554,15 +554,6 @@ func TapNameFor(name string, idx int) string {
 		sum = sha256.Sum256([]byte(name))
 	}
 	return "kt-" + hex.EncodeToString(sum[:])[:12]
-}
-
-// PortsString lists the published ports for display.
-func (v *KotoVM) PortsString() string {
-	var ps []string
-	for _, p := range v.Ports {
-		ps = append(ps, p.String())
-	}
-	return strings.Join(ps, ", ")
 }
 
 // KernelPathFor returns the kernel that a VM boots: its own setting, or the host default.

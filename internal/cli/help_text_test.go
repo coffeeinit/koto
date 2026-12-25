@@ -72,3 +72,44 @@ func TestNoScatteredUsageLiterals(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Root help: core first, advanced last, removed named plainly.
+func TestRootHelpCoreFirstRemovedNamed(t *testing.T) {
+	core := strings.Index(RootHelp, "\nCore\n")
+	adv := strings.Index(RootHelp, "Advanced (Firecracker wrappers)")
+	removed := strings.Index(RootHelp, "Removed (clear error")
+	if core < 0 || adv < core || removed < adv {
+		t.Fatalf("root help order core=%d advanced=%d removed=%d", core, adv, removed)
+	}
+	for _, w := range []string{"build -f firecracker.yml", "snapshot create", "system df|prune|info",
+		"network ls|inspect|prune|firewall", "exec, cp, agent, port", "compose, apply, checkpoint"} {
+		if !strings.Contains(RootHelp, w) {
+			t.Errorf("root help missing %q", w)
+		}
+	}
+	for _, stale := range []string{"port publish", "compose up", "checkpoint create",
+		"metrics host|node|firecracker|prometheus", "network create", "install, uninstall, upgrade, version"} {
+		if strings.Contains(RootHelp, stale) {
+			t.Errorf("root help still advertises %q", stale)
+		}
+	}
+	// Run/build help: no no-effect flags, bake/MMDS + volume semantics.
+	run := UsageByCmd["run"]
+	for _, w := range []string{"bake into the image", "MMDS", "snapshot-packed",
+		"Explicit volume preferred", "Host-only labels", "no host\nport publishing/DNAT"} {
+		if !strings.Contains(run, w) {
+			t.Errorf("run help missing %q", w)
+		}
+	}
+	for _, stale := range []string{"--hostname HOST", "Publish a port", "--tmpfs PATH", "Guest workload user"} {
+		if strings.Contains(run, stale) {
+			t.Errorf("run help still advertises %q", stale)
+		}
+	}
+	build := UsageByCmd["build"]
+	for _, w := range []string{"No packer/autobuild", "trusted host chroot", "networking.firewall"} {
+		if !strings.Contains(build, w) {
+			t.Errorf("build help missing %q", w)
+		}
+	}
+}

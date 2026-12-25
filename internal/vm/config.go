@@ -55,6 +55,57 @@ func requireHotplugPorts(v *KotoVM, action string) error {
 	return nil
 }
 
+// requireStopped is the pre-boot-only guard: Firecracker rejects
+// these PUT/PATCH config calls after InstanceStart with an opaque
+// 400. Fail first, in koto, naming the stop-first fix. The change is
+// NOT silently recorded for next boot.
+func requireStopped(v *KotoVM, what string) error {
+	if isLive(v) || v.State == "starting" {
+		return errs.Fail(errs.ExitFailed,
+			"vm %s is %s: %s is pre-boot only — stop the VM first (koto stop %s), set it, then start it; nothing was changed",
+			v.Name, v.State, what, v.Name)
+	}
+	return nil
+}
+
+// requireLiveState is the action state guard (pause only running,
+// resume only paused, ...): wrong state is a clear koto error
+// before any Firecracker call.
+func requireLiveState(v *KotoVM, action string, states ...string) error {
+	for _, st := range states {
+		if v.State == st {
+			return nil
+		}
+	}
+	return errs.Fail(errs.ExitFailed, "vm %s is %s: %s requires %s", v.Name, v.State, action, strings.Join(states, " or "))
+}
+
+// ReconcileLiveState asks Firecracker (GET /) for the true state of
+// a live VM and returns the koto state it maps to, plus the
+// effective config (GET /vm/config). ps/inspect wiring lives in
+// lifecycle.go; this is the shared live check it (and instance-info
+// / config full) uses so a stale record never outranks Firecracker.
+func ReconcileLiveState(v *KotoVM) (string, *fc.FullVmConfiguration, error) {
+	client := fc.NewClient(APIPath(v.Name))
+	info, err := client.GetInstanceInfo()
+	if err != nil {
+		return "", nil, err
+	}
+	cfg, err := client.GetVmConfig()
+	if err != nil {
+		return "", nil, err
+	}
+	switch info.State {
+	case "Running":
+		return "running", cfg, nil
+	case "Paused":
+		return "paused", cfg, nil
+	case "Not started":
+		return "starting", cfg, nil
+	}
+	return strings.ToLower(info.State), cfg, nil
+}
+
 // rlJSON renders a rate limiter compactly for ls lines ("null" when unset).
 func rlJSON(rl *fc.RateLimiter) string {
 	if rl == nil {
@@ -196,11 +247,16 @@ func InstanceInfoCmd(rest []string) error {
 		return err
 	}
 	if v.State == "running" || v.State == "paused" {
-		info, err := fc.NewClient(APIPath(v.Name)).GetInstanceInfo()
+		live, cfg, err := ReconcileLiveState(v)
 		if err != nil {
-			return err
+			return errs.Fail(errs.ExitFailed, "vm %s recorded %s but Firecracker API does not answer (%v); state may be stale (koto ps -a)", v.Name, v.State, err)
 		}
-		return cli.InspectObjects([]any{info}, "")
+		fcState := map[string]string{"running": "Running", "paused": "Paused", "starting": "Not started"}[live]
+		return cli.InspectObjects([]any{map[string]any{
+			"id": v.Name, "state": fcState, "live_state": live, "recorded_state": v.State,
+			"vmm_version": fc.TargetVersion, "app_name": "koto",
+			"effective_config": cfg,
+		}}, "")
 	}
 	return cli.InspectObjects([]any{fc.InstanceInfo{
 		ID:         v.Name,
@@ -276,6 +332,9 @@ func BootSourceCmd(rest []string) error {
 			"initrd_path":       v.Initrd,
 		})
 	case "set":
+		if err := requireStopped(v, "boot-source (PUT /boot-source)"); err != nil {
+			return err
+		}
 		var kernel, argsText, initrd string
 		fs := cli.NewFlags()
 		fs.Str("kernel", &kernel)
@@ -384,6 +443,9 @@ func MachineConfigCmd(rest []string) error {
 		util.Outf("mem_backend         %s", mb)
 		return nil
 	case "set":
+		if err := requireStopped(v, "machine-config (PATCH /machine-config)"); err != nil {
+			return err
+		}
 		var cpus, memMiB, pciePorts int
 		var smt, trackDirty bool
 		var cpuTemplate, hugePages, memStr, memBackend string
@@ -501,6 +563,9 @@ func MachineConfigCmd(rest []string) error {
 		util.Outf("%s", v.Name)
 		return nil
 	case "patch":
+		if err := requireStopped(v, "machine-config (PATCH /machine-config)"); err != nil {
+			return err
+		}
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
@@ -623,6 +688,9 @@ func CPUConfigCmd(rest []string) error {
 		// print the stored shape, live or stopped.
 		return printJSON(cpuConfigShape(v))
 	case "set":
+		if err := requireStopped(v, "cpu-config (PUT /cpu-config)"); err != nil {
+			return err
+		}
 		var file string
 		fs := cli.NewFlags()
 		fs.Str("f,file", &file)
@@ -693,6 +761,11 @@ func BalloonCmd(rest []string) error {
 		}
 		if err := requireDevice(v, "balloon", "balloon hinting", v.Balloon != nil); err != nil {
 			return err
+		}
+		if rest[1] != "status" {
+			if err := requireLiveState(v, "balloon hinting "+rest[1], "running"); err != nil {
+				return err
+			}
 		}
 		client := fc.NewClient(APIPath(v.Name))
 		switch sub {
@@ -987,6 +1060,9 @@ func EntropyCmd(rest []string) error {
 			}
 		}
 		if disable {
+			if err := requireStopped(v, "entropy disable (device removal)"); err != nil {
+				return err
+			}
 			orig, err := cloneVM(v)
 			if err != nil {
 				return err
@@ -1063,6 +1139,9 @@ func EntropyCmd(rest []string) error {
 				rl = nil
 			}
 		}
+		if err := requireStopped(v, "entropy (PUT /entropy)"); err != nil {
+			return err
+		}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1103,11 +1182,19 @@ func SerialCmd(rest []string) error {
 				bucket = v.Serial.RateLimiter.Bandwidth
 			}
 		}
+		if bucket == nil {
+			// Effective bound: supervisor applies this default at
+			// boot (and console.log rotates at 16MiB by default).
+			bucket = fc.DefaultSerialRateLimiter()
+		}
 		return printJSON(map[string]any{
 			"serial_out_path": outPath,
 			"rate_limiter":    bucket,
 		})
 	case "set":
+		if err := requireStopped(v, "serial (PUT /serial)"); err != nil {
+			return err
+		}
 		if err := requireDevice(v, "serial", "PUT /serial", v.Serial != nil); err != nil {
 			return err
 		}
@@ -1175,11 +1262,10 @@ func SerialCmd(rest []string) error {
 				bucket.RefillTime = int64(bwRefill)
 			}
 		}
-		if bucket != nil {
-			serial.RateLimiter = &fc.RateLimiter{Bandwidth: bucket}
-		} else {
-			serial.RateLimiter = nil
+		if bucket == nil {
+			bucket = fc.DefaultSerialRateLimiter()
 		}
+		serial.RateLimiter = &fc.RateLimiter{Bandwidth: bucket}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1348,6 +1434,9 @@ func EnclaveCmd(rest []string) error {
 		}
 		return printJSON(enclaveShape(v))
 	case "set":
+		if err := requireStopped(v, "enclave (PUT /enclave)"); err != nil {
+			return err
+		}
 		var enabled, debugMode, directMode, overcommit, accounting bool
 		var file, cpuIDs, hotplugMode string
 		fs := cli.NewFlags()
@@ -1491,6 +1580,7 @@ func PmemCmd(rest []string) error {
 		if err := requireHotplugPorts(v, "pmem add (hotplug)"); err != nil {
 			return err
 		}
+		id = fc.SanitizeID(id)
 		for _, existing := range v.Pmem {
 			if existing.ID == id {
 				return errs.Fail(errs.ExitFailed, "pmem %q already exists on vm %s", id, v.Name)
@@ -1517,7 +1607,7 @@ func PmemCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemInspect)
 		}
 		for _, p := range v.Pmem {
-			if p.ID == rest[2] {
+			if p.ID == fc.SanitizeID(rest[2]) {
 				return cli.InspectObjects([]any{p}, "")
 			}
 		}
@@ -1533,7 +1623,7 @@ func PmemCmd(rest []string) error {
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmPmemRm)
 		}
-		id := args[0]
+		id := fc.SanitizeID(args[0])
 		kept := make([]VMPmemConfig, 0, len(v.Pmem))
 		found := false
 		for _, p := range v.Pmem {
@@ -1580,21 +1670,24 @@ func DevicePassthroughCmd(rest []string) error {
 	switch verb {
 	case "ls", "list":
 		for _, d := range v.Passthrough {
-			util.Outf("%s\tsbdf=%s\ttype=%s\thost_device=%s\tpci_address=%s\tiommu_group=%s\tmsi_vectors=%d\tbar_size_mib=%d",
-				d.ID, d.PCIAddress, d.Type, d.HostDevice, d.PCIAddress, d.IOMMUGroup, d.MSIVectors, d.BarSizeMiB)
+			// Firecracker v1.19 device-passthrough is id+sbdf only.
+			util.Outf("%s\tsbdf=%s", d.ID, d.PCIAddress)
 		}
 		return nil
 	case "add":
-		var id, typ, hostDev, pciAddr, iommuGroup string
-		var msi, barMiB int
+		// Removed non-swagger flags clear-error by name instead of
+		// a generic unknown-flag error: passthrough is id+sbdf only.
+		for _, a := range rest[2:] {
+			name, _, _ := strings.Cut(a, "=")
+			switch name {
+			case "--type", "--host-device", "--iommu-group", "--msi-vectors", "--bar-size-mib", "--dmb-size":
+				return errs.Fail(errs.ExitUsage, "device-passthrough %s is not a Firecracker v1.19 field (swagger is id+sbdf only); remove %s and pass --id ID --sbdf SBDF", name, name)
+			}
+		}
+		var id, pciAddr string
 		fs := cli.NewFlags()
 		fs.Str("id", &id)
-		fs.Str("type", &typ)
-		fs.Str("host-device", &hostDev)
 		fs.Str("pci-address,sbdf", &pciAddr)
-		fs.Str("iommu-group", &iommuGroup)
-		fs.Int("msi-vectors", &msi)
-		fs.Int("bar-size-mib,dmb-size", &barMiB)
 		args, err := fs.Parse(rest[2:], cli.UsageVmDevicePassthroughAdd)
 		if err != nil {
 			return err
@@ -1605,15 +1698,13 @@ func DevicePassthroughCmd(rest []string) error {
 		if err := requireHotplugPorts(v, "device-passthrough add (hotplug)"); err != nil {
 			return err
 		}
+		id = fc.SanitizeID(id)
 		for _, existing := range v.Passthrough {
 			if existing.ID == id {
 				return errs.Fail(errs.ExitFailed, "device-passthrough %q already exists on vm %s", id, v.Name)
 			}
 		}
-		dev := VMPassthroughConfig{
-			ID: id, Type: typ, HostDevice: hostDev, PCIAddress: pciAddr,
-			IOMMUGroup: iommuGroup, MSIVectors: msi, BarSizeMiB: barMiB,
-		}
+		dev := VMPassthroughConfig{ID: id, PCIAddress: pciAddr}
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -1634,7 +1725,7 @@ func DevicePassthroughCmd(rest []string) error {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughInspect)
 		}
 		for _, d := range v.Passthrough {
-			if d.ID == rest[2] {
+			if d.ID == fc.SanitizeID(rest[2]) {
 				return cli.InspectObjects([]any{d}, "")
 			}
 		}
@@ -1650,7 +1741,7 @@ func DevicePassthroughCmd(rest []string) error {
 		if len(args) != 1 {
 			return errs.Fail(errs.ExitUsage, cli.UsageVmDevicePassthroughRm)
 		}
-		id := args[0]
+		id := fc.SanitizeID(args[0])
 		kept := make([]VMPassthroughConfig, 0, len(v.Passthrough))
 		found := false
 		for _, d := range v.Passthrough {
@@ -1795,6 +1886,9 @@ func MMDSCmd(rest []string) error {
 				"disable_host_get": m.DisableHostGet, "enabled": m.Enabled,
 			})
 		case "set":
+			if err := requireStopped(v, "mmds config (PUT /mmds/config)"); err != nil {
+				return err
+			}
 			if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
 				return err
 			}
@@ -1871,6 +1965,9 @@ func MMDSCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		if err := requireStopped(v, "mmds version (PUT /mmds/config)"); err != nil {
+			return err
+		}
 		if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
 			return err
 		}
@@ -1914,6 +2011,9 @@ func MMDSCmd(rest []string) error {
 	client := fc.NewClient(APIPath(v.Name))
 	switch verb {
 	case "enable":
+		if err := requireStopped(v, "mmds enable (PUT /mmds/config)"); err != nil {
+			return err
+		}
 		if err := requireDevice(v, "mmds", "PUT /mmds/config", v.MMDS != nil && v.MMDS.Enabled); err != nil {
 			return err
 		}
@@ -1973,6 +2073,9 @@ func MMDSCmd(rest []string) error {
 		util.Outf("%s", v.Name)
 		return nil
 	case "set", "patch":
+		if err := requireLiveState(v, "mmds "+verb, "running", "paused"); err != nil {
+			return err
+		}
 		if err := requireDevice(v, "mmds", "/mmds", v.MMDS != nil && v.MMDS.Enabled); err != nil {
 			return err
 		}
@@ -2002,6 +2105,12 @@ func MMDSCmd(rest []string) error {
 		}
 		return client.PutMMDS(payload)
 	case "show", "inspect", "get":
+		if v.MMDS != nil && v.MMDS.DisableHostGet {
+			return errs.Fail(errs.ExitFailed, "vm %s: MMDS host GET is disabled (disable_host_get=true); the guest can still read MMDS, the host cannot — stop the VM and set --disable-host-get=false (koto vm mmds config set %s --disable-host-get=false), then start it", v.Name, v.Name)
+		}
+		if err := requireLiveState(v, "mmds show", "running", "paused"); err != nil {
+			return err
+		}
 		data, err := client.GetMMDS()
 		if err != nil {
 			return err
@@ -2066,10 +2175,22 @@ func ActionCmd(rest []string) error {
 		return err
 	}
 	switch rest[1] {
-	case "FlushMetrics", "InstanceStart", "SendCtrlAltDel":
-		return fc.NewClient(APIPath(v.Name)).PutAction(rest[1])
+	case "FlushMetrics":
+		if err := requireLiveState(v, "action FlushMetrics", "running", "paused"); err != nil {
+			return err
+		}
+	case "SendCtrlAltDel":
+		if err := requireLiveState(v, "action SendCtrlAltDel", "running"); err != nil {
+			return err
+		}
+	case "InstanceStart":
+		// Only the supervisor starts a VM (it owns config + state);
+		// a bare InstanceStart here would desync the record.
+		return errs.Fail(errs.ExitFailed, "vm %s is %s: InstanceStart is supervisor-owned; start it with koto start %s", v.Name, v.State, v.Name)
+	default:
+		return errs.Fail(errs.ExitUsage, "invalid action %q", rest[1])
 	}
-	return errs.Fail(errs.ExitUsage, "invalid action %q", rest[1])
+	return fc.NewClient(APIPath(v.Name)).PutAction(rest[1])
 }
 
 // ConfigCmd implements koto vm config show|diff|export|apply|validate.
@@ -2097,22 +2218,20 @@ func ConfigCmd(rest []string) error {
 	}
 	switch verb {
 	case "full":
-		// GET /vm/config: the live FullVmConfiguration from Firecracker.
+		// GET /vm/config: the live effective FullVmConfiguration
+		// from Firecracker (not the stored record; next-boot record
+		// changes are not in here until restart).
 		if v.State != "running" && v.State != "paused" {
 			return errs.Fail(errs.ExitFailed, "vm %s is %s; full config needs a running VM (use vm config show for the stored record)", v.Name, v.State)
 		}
-		data, err := fc.NewClient(APIPath(v.Name)).Get("/vm/config")
+		live, cfg, err := ReconcileLiveState(v)
 		if err != nil {
-			return err
+			return errs.Fail(errs.ExitFailed, "vm %s recorded %s but Firecracker API does not answer (%v); state may be stale (koto ps -a)", v.Name, v.State, err)
 		}
-		var raw any
-		if json.Unmarshal(data, &raw) != nil {
-			fmt.Print(string(data))
-			return nil
-		}
-		out, _ := json.MarshalIndent(raw, "", "  ")
-		fmt.Println(string(out))
-		return nil
+		return printJSON(map[string]any{
+			"recorded_state": v.State, "live_state": live,
+			"effective_config": cfg,
+		})
 	case "show":
 		data, err := json.MarshalIndent(v, "", "  ")
 		if err != nil {
@@ -2226,7 +2345,11 @@ func NetworkInterfaceCmd(rest []string) error {
 		if err := saveOrFail(v); err != nil {
 			return err
 		}
-		util.Outf("%s %s", rest[3], v.MAC)
+		if isLive(v) || v.State == "starting" {
+			util.Outf("%s %s (next boot only: vm %s is %s, stop/start to apply)", rest[3], v.MAC, v.Name, v.State)
+		} else {
+			util.Outf("%s %s", rest[3], v.MAC)
+		}
 		return nil
 	}
 	if len(rest) < 2 {
@@ -2284,6 +2407,10 @@ func NetworkInterfaceCmd(rest []string) error {
 				return err
 			}
 		}
+		if isLive(v) && (fs.Seen("mtu,dmb-size-mib,dmb-size,host-dev") || mac != "") {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: network-interface mtu/dmb/mac/host-dev are pre-boot only — stop the VM first (koto stop %s), set them, then start it; live change: rate-limit only (PATCH); nothing was changed", v.Name, v.State, v.Name)
+		}
+		ifaceID = fc.SanitizeID(ifaceID)
 		orig, err := cloneVM(v)
 		if err != nil {
 			return err
@@ -2390,7 +2517,11 @@ func NetworkInterfaceCmd(rest []string) error {
 		if err != nil {
 			return err
 		}
+		id = fc.SanitizeID(id)
 		if id == "eth0" {
+			if err := requireStopped(v, "network-interface eth0 config (PUT /network-interfaces/eth0)"); err != nil {
+				return err
+			}
 			// Configuring the primary interface: mtu/dmb/mac and
 			// limiters persist and apply at boot.
 			if fs.Seen("mtu") {
@@ -2458,7 +2589,21 @@ func NetworkInterfaceCmd(rest []string) error {
 		}
 		ifaceID := "eth0"
 		if len(args) > 0 {
-			ifaceID = args[0]
+			ifaceID = fc.SanitizeID(args[0])
+		}
+		if ifaceID == "eth0" && !isLive(v) {
+			return errs.Fail(errs.ExitFailed, "vm %s is %s: eth0 is the primary interface and cannot be removed while stopped (use --network none at create, or hot-unplug it while running with pcie_hotplug_ports > 0)", v.Name, v.State)
+		}
+		if ifaceID != "eth0" {
+			found := false
+			for _, e := range v.ExtraInterfaces {
+				if e.ID == ifaceID {
+					found = true
+				}
+			}
+			if !found {
+				return errs.NotFound("network interface", ifaceID)
+			}
 		}
 		if err := requireHotplugPorts(v, "network-interface rm (hot-unplug)"); err != nil {
 			return err
@@ -2488,6 +2633,10 @@ func NetworkInterfaceCmd(rest []string) error {
 			}
 			if err := saveOrFail(v); err != nil {
 				return err
+			}
+			if isLive(v) || v.State == "starting" {
+				util.Outf("%s (next boot only: vm %s is %s, stop/start to apply)", v.MAC, v.Name, v.State)
+				return nil
 			}
 		}
 		util.Outf("%s", v.MAC)

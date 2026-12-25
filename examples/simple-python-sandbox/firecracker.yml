@@ -28,7 +28,7 @@ drives:
 network-interfaces:
   - iface_id: eth0
     host_dev_name: tap-py-sandbox
-    guest_mac: "06:00:AC:10:00:02"
+    guest_mac: "06:00:AC:10:00:18"
 networking:
   firewall:
     mode: allowlist

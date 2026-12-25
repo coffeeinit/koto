@@ -3,7 +3,6 @@ package host
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -240,59 +239,47 @@ type NetworkMetrics struct {
 	Totals         NetTotals         `json:"totals"`
 }
 
-// VMPortMetrics is one published port of a VM.
-type VMPortMetrics struct {
-	HostIP string `json:"host_ip"`
-	Host   int    `json:"host"`
-	Guest  int    `json:"guest"`
-	Proto  string `json:"proto"`
-	String string `json:"string"`
-}
-
 // VMNodeMetrics is one VM as seen from the node: allocation, live
 // supervisor/Firecracker process usage, jailer, network, file sizes.
 type VMNodeMetrics struct {
-	Name                  string          `json:"name"`
-	State                 string          `json:"state"`
-	Image                 string          `json:"image"`
-	Network               string          `json:"network"`
-	GuestIP               string          `json:"guest_ip"`
-	MAC                   string          `json:"mac"`
-	TapName               string          `json:"tap_name"`
-	VCPUs                 int             `json:"vcpus"`
-	MemoryMiB             int             `json:"memory_mib"`
-	MemoryBytes           int64           `json:"memory_bytes"`
-	PID                   int             `json:"pid"`
-	SupervisorPID         int             `json:"supervisor_pid"`
-	FirecrackerPID        int             `json:"firecracker_pid"`
-	SupervisorPresent     bool            `json:"supervisor_process_present"`
-	FirecrackerPresent    bool            `json:"firecracker_process_present"`
-	SupervisorRSSBytes    int64           `json:"supervisor_rss_bytes"`
-	SupervisorCPUSeconds  float64         `json:"supervisor_cpu_seconds"`
-	FirecrackerRSSBytes   int64           `json:"firecracker_rss_bytes"`
-	FirecrackerCPUSeconds float64         `json:"firecracker_cpu_seconds"`
-	JailerEnabled         bool            `json:"jailer_enabled"`
-	JailerUID             int             `json:"jailer_uid"`
-	JailerGID             int             `json:"jailer_gid"`
-	JailerChrootBaseDir   string          `json:"jailer_chroot_base_dir"`
-	JailerNetNS           string          `json:"jailer_netns"`
-	JailerNewPidNS        bool            `json:"jailer_new_pid_ns"`
-	Ports                 []VMPortMetrics `json:"ports"`
-	PortStrings           []string        `json:"port_strings"`
-	PortsCount            int             `json:"ports_count"`
-	MetricsPath           string          `json:"metrics_path"`
-	MetricsBytes          int64           `json:"metrics_bytes"`
-	ConsoleLogPath        string          `json:"console_log_path"`
-	ConsoleLogBytes       int64           `json:"console_log_bytes"`
-	FirecrackerLogPath    string          `json:"firecracker_log_path"`
-	FirecrackerLogBytes   int64           `json:"firecracker_log_bytes"`
-	SupervisorLogPath     string          `json:"supervisor_log_path"`
-	SupervisorLogBytes    int64           `json:"supervisor_log_bytes"`
-	LogBytesTotal         int64           `json:"log_bytes_total"`
-	DirBytes              int64           `json:"dir_bytes"`
-	CreatedAt             string          `json:"created_at"`
-	StartedAt             string          `json:"started_at"`
-	FinishedAt            string          `json:"finished_at"`
+	Name                  string  `json:"name"`
+	State                 string  `json:"state"`
+	Image                 string  `json:"image"`
+	Network               string  `json:"network"`
+	GuestIP               string  `json:"guest_ip"`
+	MAC                   string  `json:"mac"`
+	TapName               string  `json:"tap_name"`
+	VCPUs                 int     `json:"vcpus"`
+	MemoryMiB             int     `json:"memory_mib"`
+	MemoryBytes           int64   `json:"memory_bytes"`
+	PID                   int     `json:"pid"`
+	SupervisorPID         int     `json:"supervisor_pid"`
+	FirecrackerPID        int     `json:"firecracker_pid"`
+	SupervisorPresent     bool    `json:"supervisor_process_present"`
+	FirecrackerPresent    bool    `json:"firecracker_process_present"`
+	SupervisorRSSBytes    int64   `json:"supervisor_rss_bytes"`
+	SupervisorCPUSeconds  float64 `json:"supervisor_cpu_seconds"`
+	FirecrackerRSSBytes   int64   `json:"firecracker_rss_bytes"`
+	FirecrackerCPUSeconds float64 `json:"firecracker_cpu_seconds"`
+	JailerEnabled         bool    `json:"jailer_enabled"`
+	JailerUID             int     `json:"jailer_uid"`
+	JailerGID             int     `json:"jailer_gid"`
+	JailerChrootBaseDir   string  `json:"jailer_chroot_base_dir"`
+	JailerNetNS           string  `json:"jailer_netns"`
+	JailerNewPidNS        bool    `json:"jailer_new_pid_ns"`
+	MetricsPath           string  `json:"metrics_path"`
+	MetricsBytes          int64   `json:"metrics_bytes"`
+	ConsoleLogPath        string  `json:"console_log_path"`
+	ConsoleLogBytes       int64   `json:"console_log_bytes"`
+	FirecrackerLogPath    string  `json:"firecracker_log_path"`
+	FirecrackerLogBytes   int64   `json:"firecracker_log_bytes"`
+	SupervisorLogPath     string  `json:"supervisor_log_path"`
+	SupervisorLogBytes    int64   `json:"supervisor_log_bytes"`
+	LogBytesTotal         int64   `json:"log_bytes_total"`
+	DirBytes              int64   `json:"dir_bytes"`
+	CreatedAt             string  `json:"created_at"`
+	StartedAt             string  `json:"started_at"`
+	FinishedAt            string  `json:"finished_at"`
 }
 
 // VMNodeAggregate is per-state counts, allocation and usage totals
@@ -317,7 +304,6 @@ type VMNodeAggregate struct {
 	FirecrackerCPUSecondsTotal float64         `json:"firecracker_cpu_seconds_total"`
 	SupervisorRSSBytesTotal    int64           `json:"supervisor_rss_bytes_total"`
 	SupervisorCPUSecondsTotal  float64         `json:"supervisor_cpu_seconds_total"`
-	PortsTotal                 int             `json:"ports_total"`
 	JailedCount                int             `json:"jailed_count"`
 	JailedRunningCount         int             `json:"jailed_running_count"`
 	MetricsBytesTotal          int64           `json:"metrics_bytes_total"`
@@ -752,7 +738,6 @@ func collectVMs() VMNodeAggregate {
 			GuestIP: v.IP, MAC: v.MAC, TapName: v.TapName(),
 			VCPUs: v.CPUs, MemoryMiB: v.MemoryMiB, MemoryBytes: int64(v.MemoryMiB) * 1024 * 1024,
 			PID: v.PID, SupervisorPID: v.PID, FirecrackerPID: v.FCPID,
-			Ports: []VMPortMetrics{}, PortStrings: []string{},
 			MetricsPath: vm.MetricsPathOf(v), ConsoleLogPath: vm.ConsolePath(v.Name),
 			FirecrackerLogPath: vm.LogPath(v.Name), SupervisorLogPath: vm.SupLogPath(v.Name),
 			CreatedAt: v.CreatedAt, StartedAt: v.StartedAt, FinishedAt: v.FinishedAt,
@@ -767,11 +752,6 @@ func collectVMs() VMNodeAggregate {
 			m.JailerNetNS = v.Jailer.NetNS
 			m.JailerNewPidNS = v.Jailer.NewPidNS
 		}
-		for _, p := range v.Ports {
-			m.Ports = append(m.Ports, VMPortMetrics{HostIP: p.HostIP, Host: p.Host, Guest: p.Guest, Proto: p.Proto, String: p.String()})
-			m.PortStrings = append(m.PortStrings, p.String())
-		}
-		m.PortsCount = len(m.Ports)
 		m.MetricsBytes = fileSize(m.MetricsPath)
 		m.ConsoleLogBytes = fileSize(m.ConsoleLogPath)
 		m.FirecrackerLogBytes = fileSize(m.FirecrackerLogPath)
@@ -807,7 +787,6 @@ func collectVMs() VMNodeAggregate {
 		agg.FirecrackerCPUSecondsTotal += m.FirecrackerCPUSeconds
 		agg.SupervisorRSSBytesTotal += m.SupervisorRSSBytes
 		agg.SupervisorCPUSecondsTotal += m.SupervisorCPUSeconds
-		agg.PortsTotal += m.PortsCount
 		if m.JailerEnabled {
 			agg.JailedCount++
 			if v.State == "running" || v.State == "paused" {
@@ -1014,17 +993,13 @@ func PrintNodeMetrics(m NodeMetrics) {
 	util.Outf("  allocated_vcpus=%d allocated_memory_mib=%d allocated_memory=%s", a.AllocatedVCPUs, a.AllocatedMemoryMiB, bytesHuman(a.AllocatedMemoryBytes))
 	util.Outf("  running_vcpus=%d running_memory_mib=%d running_memory=%s paused_vcpus=%d paused_memory_mib=%d paused_memory=%s", a.RunningVCPUs, a.RunningMemoryMiB, bytesHuman(a.RunningMemoryBytes), a.PausedVCPUs, a.PausedMemoryMiB, bytesHuman(a.PausedMemoryBytes))
 	util.Outf("  firecracker_rss_total=%s firecracker_cpu_seconds_total=%.2f supervisor_rss_total=%s supervisor_cpu_seconds_total=%.2f", bytesHuman(a.FirecrackerRSSBytesTotal), a.FirecrackerCPUSecondsTotal, bytesHuman(a.SupervisorRSSBytesTotal), a.SupervisorCPUSecondsTotal)
-	util.Outf("  ports_total=%d jailed_count=%d jailed_running_count=%d", a.PortsTotal, a.JailedCount, a.JailedRunningCount)
+	util.Outf("  jailed_count=%d jailed_running_count=%d", a.JailedCount, a.JailedRunningCount)
 	util.Outf("  metrics_bytes_total=%d console_log_bytes_total=%d firecracker_log_bytes_total=%d supervisor_log_bytes_total=%d log_bytes_total=%d vm_dir_bytes_total=%d", a.MetricsBytesTotal, a.ConsoleLogBytesTotal, a.FirecrackerLogBytesTotal, a.SupervisorLogBytesTotal, a.LogBytesTotal, a.VMDirBytesTotal)
 	for _, v := range a.List {
 		util.Outf("  vm %s state=%s image=%s network=%s guest_ip=%s mac=%s tap=%s", v.Name, v.State, v.Image, v.Network, v.GuestIP, v.MAC, v.TapName)
 		util.Outf("    vcpus=%d memory_mib=%d memory=%s pid=%d supervisor_pid=%d firecracker_pid=%d", v.VCPUs, v.MemoryMiB, bytesHuman(v.MemoryBytes), v.PID, v.SupervisorPID, v.FirecrackerPID)
 		util.Outf("    supervisor_process_present=%v supervisor_rss=%s supervisor_cpu_seconds=%.2f firecracker_process_present=%v firecracker_rss=%s firecracker_cpu_seconds=%.2f", v.SupervisorPresent, bytesHuman(v.SupervisorRSSBytes), v.SupervisorCPUSeconds, v.FirecrackerPresent, bytesHuman(v.FirecrackerRSSBytes), v.FirecrackerCPUSeconds)
 		util.Outf("    jailer_enabled=%v jailer_uid=%d jailer_gid=%d jailer_chroot_base_dir=%s jailer_netns=%s jailer_new_pid_ns=%v", v.JailerEnabled, v.JailerUID, v.JailerGID, v.JailerChrootBaseDir, v.JailerNetNS, v.JailerNewPidNS)
-		util.Outf("    ports_count=%d ports=%s", v.PortsCount, strings.Join(v.PortStrings, ","))
-		for _, port := range v.Ports {
-			util.Outf("    port host_ip=%s host=%d guest=%d proto=%s string=%s", port.HostIP, port.Host, port.Guest, port.Proto, port.String)
-		}
 		util.Outf("    metrics_path=%s metrics_bytes=%d console_log_path=%s console_log_bytes=%d", v.MetricsPath, v.MetricsBytes, v.ConsoleLogPath, v.ConsoleLogBytes)
 		util.Outf("    firecracker_log_path=%s firecracker_log_bytes=%d supervisor_log_path=%s supervisor_log_bytes=%d log_bytes_total=%d dir_bytes=%d", v.FirecrackerLogPath, v.FirecrackerLogBytes, v.SupervisorLogPath, v.SupervisorLogBytes, v.LogBytesTotal, v.DirBytes)
 		util.Outf("    created_at=%s started_at=%s finished_at=%s", v.CreatedAt, v.StartedAt, v.FinishedAt)
@@ -1078,23 +1053,6 @@ func parseJSONOutputFlags(rest []string, usage string) (args []string, asJSON bo
 	return args, asJSON, nil
 }
 
-// NodeMetricsCmd implements the node-metrics spelling.
-func NodeMetricsCmd(rest []string) error {
-	args, asJSON, err := parseJSONOutputFlags(rest, cli.UsageNodeMetrics)
-	if err != nil {
-		return err
-	}
-	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageNodeMetrics)
-	}
-	m := CollectNodeMetrics("")
-	if asJSON {
-		return printNodeMetricsJSON(m)
-	}
-	PrintNodeMetrics(m)
-	return nil
-}
-
 // MetricsHostCmd implements the metrics-host spelling: the full rich
 // node report (host section included), human grouped or --json.
 func MetricsHostCmd(rest []string) error {
@@ -1110,136 +1068,5 @@ func MetricsHostCmd(rest []string) error {
 		return printNodeMetricsJSON(m)
 	}
 	PrintNodeMetrics(m)
-	return nil
-}
-
-// MetricsNodeCmd implements the metrics-node spelling. NAME is
-// optional (the old required-NAME form keeps working); a given NAME is
-// echoed as requested_node alongside the local hostname.
-func MetricsNodeCmd(rest []string) error {
-	args, asJSON, err := parseJSONOutputFlags(rest, cli.UsageMetricsNode)
-	if err != nil {
-		return err
-	}
-	if len(args) > 1 {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageMetricsNode)
-	}
-	requested := ""
-	if len(args) == 1 {
-		requested = args[0]
-	}
-	m := CollectNodeMetrics(requested)
-	if asJSON {
-		return printNodeMetricsJSON(m)
-	}
-	PrintNodeMetrics(m)
-	return nil
-}
-
-// Node log tail bounds: per VM, capped lines and capped line length.
-const (
-	nodeLogsDefaultTail = 50
-	nodeLogsMaxTail     = 1000
-	nodeLogsMaxLine     = 4096
-)
-
-// readTailLines returns the last n lines of path, reading only a
-// capped tail window of the file. Lines are truncated to
-// nodeLogsMaxLine bytes.
-func readTailLines(path string, n int) []string {
-	if n <= 0 {
-		return nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil
-	}
-	window := int64(n) * nodeLogsMaxLine
-	if window < 64*1024 {
-		window = 64 * 1024
-	}
-	if window > 8*1024*1024 {
-		window = 8 * 1024 * 1024
-	}
-	start := st.Size() - window
-	if start < 0 {
-		start = 0
-	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return nil
-	}
-	b, err := io.ReadAll(f)
-	if err != nil {
-		return nil
-	}
-	text := string(b)
-	if start > 0 {
-		// Drop the partial first line of the window.
-		if i := strings.IndexByte(text, '\n'); i >= 0 {
-			text = text[i+1:]
-		} else {
-			return nil
-		}
-	}
-	text = strings.TrimSuffix(text, "\n")
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(text, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	for i, l := range lines {
-		l = strings.TrimSuffix(l, "\r")
-		if len(l) > nodeLogsMaxLine {
-			l = l[:nodeLogsMaxLine] + "…[truncated]"
-		}
-		lines[i] = l
-	}
-	return lines
-}
-
-// nodeLogLines returns the prefixed console-log tail of every VM:
-// "[vm-name] line", at most tail lines per VM (capped).
-func nodeLogLines(tail int) []string {
-	if tail > nodeLogsMaxTail {
-		tail = nodeLogsMaxTail
-	}
-	var out []string
-	for _, v := range vm.List() {
-		for _, line := range readTailLines(vm.ConsolePath(v.Name), tail) {
-			out = append(out, "["+v.Name+"] "+line)
-		}
-	}
-	return out
-}
-
-// NodeLogsCmd implements the node-logs spelling.
-func NodeLogsCmd(rest []string) error {
-	tail := nodeLogsDefaultTail
-	fs := cli.NewFlags()
-	fs.Int("tail", &tail)
-	args, err := fs.Parse(rest, cli.UsageNodeLogs)
-	if err != nil {
-		return err
-	}
-	if len(args) != 0 {
-		return errs.Fail(errs.ExitUsage, "%s", cli.UsageNodeLogs)
-	}
-	if tail < 0 {
-		return errs.Fail(errs.ExitUsage, "invalid --tail %d (a non-negative number, capped at %d per VM)", tail, nodeLogsMaxTail)
-	}
-	if tail > nodeLogsMaxTail {
-		util.Logf("note: --tail capped at %d lines per VM", nodeLogsMaxTail)
-		tail = nodeLogsMaxTail
-	}
-	for _, line := range nodeLogLines(tail) {
-		util.Outf("%s", line)
-	}
 	return nil
 }

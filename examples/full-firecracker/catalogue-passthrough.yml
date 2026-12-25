@@ -1,0 +1,32 @@
+# CATALOGUE (device-passthrough + pmem): PCIe/VFIO passthrough shape.
+# Needs a host PCI device bound to vfio-pci and PCI enabled; on a
+# host without one this validates but cannot boot.
+#
+# Passthrough incompatibilities honoured here: no balloon, no
+# memory-hotplug (virtio-mem), no enclave. pmem is shown in the
+# runnable firecracker.yml companion note below instead, because
+# passthrough + pmem together are also rejected by Firecracker —
+# pick one of device-passthrough / pmem per VM:
+#   pmem: [{id: pmem0, path_on_host: /srv/pmem.img, root_device: false, read_only: true}]
+# Swagger DevicePassthrough is id+sbdf only (no type/host_device/
+# iommu_group/msi_vectors/bar_size_mib — those are rejected).
+build: {name: gpu-app, tag: latest, from: "oci://alpine:3.20", format: squashfs}
+drives:
+  - drive_id: rootfs
+    path_on_host: gpu-app.squashfs
+    is_root_device: true
+    is_read_only: true
+boot-source: {kernel_image_path: /var/koto/vmlinux, boot_args: "console=ttyS0 reboot=k panic=1 root=/dev/vda ro init=/sbin/init"}
+logger: {log_path: /var/log/koto/gpu.log, level: Info, show_level: true, show_log_origin: true}
+machine-config: {vcpu_count: 2, mem_size_mib: 512, smt: false, cpu_template: None, huge_pages: None, track_dirty_pages: false, pcie_hotplug_ports: 4}
+metrics: {metrics_path: /var/log/koto/gpu.metrics, emit_id: true, properties: {app: gpu-app}}
+network-interfaces:
+  - iface_id: eth0
+    host_dev_name: tap-gpu-app
+    guest_mac: "06:00:AC:10:00:04"
+    mtu: 1500
+vsock: {guest_cid: 3, uds_path: /run/koto/gpu.vsock}
+entropy: {rate_limiter: {bandwidth: {size: 1048576, refill_time: 1000}}}
+device-passthrough: [{id: gpu0, sbdf: "0000:01:00.0"}]
+networking:
+  firewall: {mode: allowlist, allow_out: ["1.1.1.1/32:443/tcp"]}

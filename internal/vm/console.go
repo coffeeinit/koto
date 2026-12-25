@@ -46,10 +46,12 @@ func LogsCmd(rest []string) error {
 	if len(args) != 1 {
 		return errs.Fail(errs.ExitUsage, cli.UsageLogs)
 	}
-	name := args[0]
-	if _, err := Load(name); err != nil {
+	// Canonical name: logs by ID prefix must read the real VM's log.
+	loaded, err := Load(args[0])
+	if err != nil {
 		return err
 	}
+	name := loaded.Name
 	tailN := 200 // sane default; --tail all for full log
 	if tail != "" && tail != "all" {
 		tailN, err = atoiTail(tail)
@@ -105,6 +107,12 @@ func LogsCmd(rest []string) error {
 			if n > 0 {
 				offset += int64(n)
 				buf += string(chunk[:n])
+				// Bound the partial-line buffer: a guest emitting
+				// one endless line must not grow host memory.
+				if len(buf) > 1<<20 && !strings.Contains(buf, "\n") {
+					PrintConsoleLine(buf[:1<<20]+"…[truncated]", timestamps)
+					buf = ""
+				}
 				for {
 					i := strings.IndexByte(buf, '\n')
 					if i < 0 {
@@ -155,25 +163,25 @@ func streamLogTail(path string, tailN int, timestamps bool) int64 {
 	if st != nil {
 		size = st.Size()
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	if tailN < 0 {
-		for sc.Scan() {
-			PrintConsoleLine(sc.Text(), timestamps)
-		}
+		readBoundedLines(f, func(line string) { PrintConsoleLine(line, timestamps) })
 		return size
 	}
-	ring := make([]string, 0, tailN)
-	for sc.Scan() {
+	ringCap := tailN
+	if ringCap > 100000 {
+		ringCap = 100000
+	}
+	ring := make([]string, 0, ringCap)
+	readBoundedLines(f, func(line string) {
 		if tailN == 0 {
-			continue
+			return
 		}
 		if len(ring) == tailN {
 			copy(ring, ring[1:])
 			ring = ring[:tailN-1]
 		}
-		ring = append(ring, sc.Text())
-	}
+		ring = append(ring, line)
+	})
 	for _, l := range ring {
 		PrintConsoleLine(l, timestamps)
 	}
@@ -195,24 +203,21 @@ func streamLogTailFiltered(path string, tailN int, timestamps bool, grep, since 
 	if st != nil {
 		size = st.Size()
 	}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var matched []string
-	for sc.Scan() {
-		line := sc.Text()
+	readBoundedLines(f, func(line string) {
 		if grep != "" && !strings.Contains(line, grep) {
-			continue
+			return
 		}
 		if since != "" {
 			if i := strings.IndexByte(line, ' '); i <= 0 || line[:i] < since {
-				continue
+				return
 			}
 		}
 		matched = append(matched, line)
 		if tailN >= 0 && len(matched) > tailN && tailN > 0 {
 			matched = matched[len(matched)-tailN:]
 		}
-	}
+	})
 	if tailN == 0 {
 		matched = nil
 	}
@@ -233,21 +238,39 @@ func exportLog(path, dst, grep, since string) error {
 		return err
 	}
 	defer out.Close()
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	w := bufio.NewWriter(out)
 	defer w.Flush()
-	for sc.Scan() {
-		line := sc.Text()
+	readBoundedLines(in, func(line string) {
 		if grep != "" && !strings.Contains(line, grep) {
-			continue
+			return
 		}
 		if since != "" {
 			if i := strings.IndexByte(line, ' '); i <= 0 || line[:i] < since {
-				continue
+				return
 			}
 		}
 		_, _ = w.WriteString(line + "\n")
-	}
+	})
 	return nil
+}
+
+// readBoundedLines calls fn for each line in f, capping each line at
+// 1MiB (truncation marker appended) and continuing past over-long
+// lines instead of stopping like bufio.Scanner does at its limit.
+func readBoundedLines(f *os.File, fn func(string)) {
+	br := bufio.NewReaderSize(f, 32*1024)
+	for {
+		line, err := br.ReadString('\n')
+		line = strings.TrimRight(line, "\n")
+		line = strings.TrimRight(line, "\r")
+		if len(line) > 1<<20 {
+			line = line[:1<<20] + "…[truncated]"
+		}
+		if line != "" || err == nil {
+			fn(line)
+		}
+		if err != nil {
+			return
+		}
+	}
 }

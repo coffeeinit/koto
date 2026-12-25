@@ -211,11 +211,10 @@ services:
 		t.Fatalf("write koto.yml: %v", err)
 	}
 
-	if err := dispatch([]string{"diff", "-f", "koto.yml"}); err != nil {
-		t.Fatalf("koto diff: %v", err)
-	}
-	if err := dispatch([]string{"apply", "-f", "koto.yml", "--dry-run"}); err != nil {
-		t.Fatalf("koto apply --dry-run: %v", err)
+	for _, removed := range [][]string{{"diff", "-f", "koto.yml"}, {"apply", "-f", "koto.yml", "--dry-run"}, {"compose", "up"}} {
+		if err := dispatch(removed); err == nil {
+			t.Fatalf("%v should clear-error as removed", removed)
+		}
 	}
 	if err := dispatch([]string{"build", "-f", "koto.yml", "-t", "agent-sandbox-base:latest", "."}); err != nil {
 		t.Fatalf("koto build -f koto.yml: %v", err)
@@ -294,9 +293,8 @@ services:
 		{"vm", "enclave", "set", "e2e-vm", "--enabled"},
 		{"vm", "balloon", "set", "e2e-vm", "--target", "256"},
 		{"vm", "vsock", "show", "e2e-vm"},
-		{"get", "vm", "e2e-vm"},
-		{"get", "images"},
-		{"registry", "rm", "local"},
+		{"inspect", "e2e-vm"},
+		{"images"},
 	} {
 		if err := dispatch(cmd); err != nil {
 			t.Fatalf("dispatch %v failed: %v", cmd, err)
@@ -304,19 +302,12 @@ services:
 	}
 
 	// 6. Test Network Isolation Policies, Security Profiles, Jailer Config, CPU Templates & CLI Parameter Parity
-	if err := dispatch([]string{
-		"network", "create", "--subnet", "172.29.0.0/24", "--driver", "isolated",
-		"--outbound", "restricted", "--outbound-allow", "1.1.1.1/32:443/tcp",
-		"--inbound", "deny", "--inbound-allow", "10.0.0.0/8:8080", "e2e-isolated",
-	}); err != nil {
-		t.Fatalf("network create isolated: %v", err)
+	if err := dispatch([]string{"network", "create", "--subnet", "172.29.0.0/24", "e2e-isolated"}); err == nil {
+		t.Fatal("network create should clear-error as removed (ls/prune/firewall only)")
 	}
 	if err := dispatch([]string{
 		"create", "--name", "hardened-cli-vm",
 		"--cpus", "2", "--memory", "512M", "--cpu-template", "T2",
-		"--network", "e2e-isolated",
-		"--egress", "restricted", "--egress-allow", "9.9.9.9/32:443",
-		"--tmpfs", "/cache:size=32M,mode=0755",
 		"--jailer", "--jailer-uid", "1200", "--jailer-gid", "1200", "--cgroup-mem", "512M",
 		"--seccomp", "basic",
 		"agent-sandbox-base:latest",
@@ -327,7 +318,7 @@ services:
 	if err != nil {
 		t.Fatalf("vm.Load hardened-cli-vm: %v", err)
 	}
-	if hvm.Jailer == nil || !hvm.Jailer.Enabled || hvm.Jailer.UID != 1200 || hvm.SeccompMode != "basic" || len(hvm.Tmpfs) != 1 || hvm.Tmpfs[0].Mode != "0755" {
+	if hvm.Jailer == nil || !hvm.Jailer.Enabled || hvm.Jailer.UID != 1200 || hvm.SeccompMode != "basic" || len(hvm.Tmpfs) != 0 {
 		t.Fatalf("unexpected hardened VM record: %+v", hvm)
 	}
 	cpuCfgOut := filepath.Join(work, "cpu-config.json")
@@ -336,8 +327,6 @@ services:
 		{"jailer", "config", "show", "hardened-cli-vm"},
 		{"jailer", "limits", "hardened-cli-vm", "--nofile", "4096"},
 		{"jailer", "inspect", "hardened-cli-vm"},
-		{"security", "profile", "list"},
-		{"security", "profile", "show", "advanced"},
 		{"security", "check"},
 		{"cpu-template", "list"},
 		{"cpu-template", "show", "C3"},

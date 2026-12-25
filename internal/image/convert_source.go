@@ -323,7 +323,7 @@ func extractRootfsFile(path, format, destDir string) error {
 		return err
 	}
 	// unsquashfs creates destDir itself but not its parent
-	// (/var/lib/koto/tmp/packer-XXX must exist first).
+	// (its parent under the state tmp dir must exist first).
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o700); err != nil {
 		return errs.Fail(errs.ExitBuild, "create extract parent: %v", err)
 	}

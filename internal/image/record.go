@@ -195,7 +195,7 @@ func ResolveImage(s string) (*Image, error) {
 func SaveImage(img *Image) error {
 	img.SchemaVersion = ImageSchemaVersion
 	// Deny by default IN THE IMAGE ITSELF: every creation path
-	// (firecracker.yml build, packer, OCI pull, convert, load) funnels
+	// (firecracker.yml build, OCI pull, convert, load) funnels
 	// through SaveImage, so an image with no policy gets an
 	// explicit deny policy stamped here — never a silent open
 	// image, never a runtime-only default. Source labels carrying

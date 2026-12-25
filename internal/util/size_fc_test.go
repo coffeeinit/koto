@@ -19,3 +19,17 @@ func TestParseMemoryMaxAndSizeOverflow(t *testing.T) {
 		t.Error("negative size accepted")
 	}
 }
+
+func TestMaxMemoryMiBForArch(t *testing.T) {
+	// Firecracker aarch64 DRAM_MEM_MAX_SIZE is 1022 GiB.
+	for _, arch := range []string{"arm64", "aarch64", "ARM64"} {
+		if got := MaxMemoryMiBForArch(arch); got != 1022<<10 {
+			t.Errorf("MaxMemoryMiBForArch(%q) = %d, want %d", arch, got, 1022<<10)
+		}
+	}
+	for _, arch := range []string{"amd64", "x86_64", ""} {
+		if got := MaxMemoryMiBForArch(arch); got != MaxMemoryMiB {
+			t.Errorf("MaxMemoryMiBForArch(%q) = %d, want %d", arch, got, MaxMemoryMiB)
+		}
+	}
+}

@@ -1,5 +1,6 @@
 // Package network holds the network records, host setup (bridge, tap, nftables),
-// port forwarding, localhost isolation, inbound/outbound policies, and network groups.
+// localhost isolation, inbound/outbound policies, and network groups.
+// No port forwarding/DNAT: guest reachability is baked allow_in.
 // It does not import the vm package. VM data comes in through Hooks.
 package network
 
@@ -96,7 +97,9 @@ type NetworkGroup struct {
 	Created string   `json:"Created"`
 }
 
-// PortMap is one published port. Handles are the live nftables rule handles.
+// PortMap is one legacy published port (DNAT removed; records
+// carrying it are refused at start). Handles are old nftables
+// rule handles, kept only so PortsDown can delete them.
 type PortMap struct {
 	HostIP  string   `json:"HostIP,omitempty"` // optional bind IP (e.g. 127.0.0.1)
 	Host    int      `json:"Host"`
@@ -124,9 +127,8 @@ type VMStatus struct {
 // Hooks gives network commands the VM data and the VM actions they need.
 // The vm package fills it in.
 type Hooks struct {
-	VMs       func() []VMStatus
-	Connect   func(netName, vmName string, connect bool) error
-	RateLimit func(rest []string) error
+	VMs     func() []VMStatus
+	Connect func(netName, vmName string, connect bool) error
 	// FirewallOverride implements the host-operator per-VM firewall
 	// commands: rest is allow|mode|reset ... (see FirewallCmd).
 	FirewallOverride func(rest []string) error

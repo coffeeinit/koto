@@ -178,11 +178,8 @@ func StatsCmd(rest []string) error {
 // ---- health (host probe) ----
 
 func healthPort(v *KotoVM) int {
-	for _, p := range v.Ports {
-		if p.Guest > 0 {
-			return p.Guest
-		}
-	}
+	// Baked allow_in first, else ssh. Legacy published Ports are
+	// not a health target: DNAT was removed.
 	for _, rule := range v.InboundAllow {
 		// 127.0.0.1/32:8080/tcp
 		if i := strings.LastIndex(rule, ":"); i >= 0 {

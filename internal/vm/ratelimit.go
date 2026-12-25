@@ -225,16 +225,9 @@ func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
 	if err := fc.ValidateRateLimiter("drive "+driveID+" rate_limiter", rl); err != nil {
 		return err
 	}
-	idx := -1
-	patchID := driveID
-	for i := range v.Mounts {
-		if driveID == v.Mounts[i].DriveID || driveID == v.Mounts[i].Volume {
-			idx = i
-			if v.Mounts[i].DriveID != "" {
-				patchID = v.Mounts[i].DriveID
-			}
-			break
-		}
+	idx, patchID, _ := findDriveMount(v, driveID)
+	if patchID == "" {
+		patchID = driveID // unrecorded live drive (e.g. rootfs): PATCH as named
 	}
 	if idx < 0 && !isLive(v) {
 		return errs.NotFound("drive", driveID)
@@ -264,7 +257,7 @@ func applyDriveRateLimit(v *KotoVM, driveID string, rl *fc.RateLimiter) error {
 		return err
 	}
 	if !isLive(v) {
-		util.Outf("%s %s", v.Name, driveID)
+		util.Outf("%s %s", v.Name, patchID)
 	}
 	return nil
 }

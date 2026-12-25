@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.0.0-beta.4 — revamp: official-only, simpler, no silent no-ops
+
+Config: cpu-config string path, true v1.19.0 swagger vendored,
+incompatibility matrix (enclave/passthrough/DMB/vhost/balloon/
+pmem/hotplug), gdb_socket_path clear error, silent-drop fields
+rejected, YAML validation (pcie ports, cpu_template, huge_pages
+Transparent even mem, enclave cpu/numa), arch memory cap,
+socket-drive subset, metrics properties typed, balloon amount
+required, cpu_template+cpu-config conflict error, defaults table
+docs/FIRECRACKER-YML.md, full example = labelled catalogues.
+Lifecycle: snapshot sync default true, rw cache Writeback default,
+serial/log bounds, Firecracker >=1.19 version gate, live ps/inspect
+reconcile, pre-boot stop-first errors, action state guards, MMDS
+disable_host_get, canonical device ids, paused snapshot create,
+diff dirty precheck, resume-failure state, clone warning,
+logger/metrics before load, jailer fail-closed, graceful unplug poll.
+Central: docs/CENTRAL-PLAN.md plan only, no code.
+
+Simpler surface:
+
+Removed with clear errors (never silent no-ops): port publishing/
+DNAT (`-p`, `port`, `port-forward`; guest IP + baked
+networking.firewall allow_in instead), compose/apply/checkpoint/
+container/events/diff/commit/preset/profile/os/diagnose/node/host/
+install/uninstall/upgrade, metrics prometheus/node, security
+profile + kernel CRUD, network create/connect (ls/inspect/prune/
+firewall only), system status/start/stop/restart/logs
+(df/prune/info only), packer/autobuild + builder microVM (trusted
+firecracker.yml chroot build only). Run COMMAND/--env/--env-file/
+--user/--workdir/--entrypoint/--tmpfs/--hostname/--stop-signal/
+--dns clear-error: bake into image or MMDS, rebuild. Labels are
+host-only; explicit volume preferred, host folder = snapshot pack
+at start, not a live mount. Doctor requires mksquashfs/unsquashfs/
+mkfs.ext4/resize2fs/debugfs. Root help core first, advanced last.
+
 ## v1.0.0-beta.3 — translator complete
 
 exec/cp + volume cp removed (bare VM, ssh/scp root@vm-ip yourself, no host in-place guest edit; tar = whole offline disk/image files only, commit/export/clone carry stopped VM disk), host stats/top/health/debug, container group, builder prune, Firecracker audit 28 API/15 yml, kernel bake + firewall packet + v1 verify scripts. Exactly 2 extras: build ext4/squashfs + networking.firewall.

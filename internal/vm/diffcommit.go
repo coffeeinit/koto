@@ -51,13 +51,6 @@ func VMDiff(v *KotoVM) ([]DiffEntry, error) {
 		sort.Strings(ms)
 		out = append(out, DiffEntry{Field: "mounts", VM: strings.Join(ms, " ")})
 	}
-	if len(v.Ports) > 0 {
-		var ps []string
-		for _, p := range v.Ports {
-			ps = append(ps, p.String())
-		}
-		out = append(out, DiffEntry{Field: "ports", VM: strings.Join(ps, " ")})
-	}
 	if len(v.Labels) > 0 {
 		keys := make([]string, 0, len(v.Labels))
 		for k := range v.Labels {

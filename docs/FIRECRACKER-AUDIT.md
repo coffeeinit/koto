@@ -14,13 +14,13 @@ SSH/SCP themselves (`ssh root@<vm-ip>`, default user root);
 | `/version` | GET | — | `koto version`, `koto firecracker version VM` | — | matched |
 | `/actions` | PUT | — | `koto vm action VM FlushMetrics\|InstanceStart\|SendCtrlAltDel`; start/stop | vm record state | matched |
 | `/vm` | PATCH | — | `koto pause/unpause VM` (Paused/Resumed) | vm record state | matched |
-| `/vm/config` | GET | all FullVmConfiguration | `koto vm config full VM`; show/diff/export/apply/validate stored | vm.json | matched |
+| `/vm/config` | GET | all FullVmConfiguration | `koto vm config full VM`; show/export/validate stored | vm.json | matched |
 | `/machine-config` | GET (+PUT/PATCH pre-boot via config) | `machine-config` | `koto vm machine-config show\|set\|patch VM` | vm.json CPUs/MemoryMiB/... | matched |
 | `/boot-source` | PUT | `boot-source` (`/var/koto/vmlinux`) | `koto vm boot-source show\|set VM`, `boot-args`, `kernel` | vm.json Kernel/BootArgs | matched |
 | `/cpu-config` | PUT | `cpu-config` | `koto vm cpu-config show\|set VM`, `koto cpu-template ...` | vm.json CustomCPUConfig | matched |
 | `/drives/{drive_id}` | PUT/PATCH/DELETE | `drives` | `koto vm drive ls\|attach\|update\|rate-limit\|detach\|inspect VM` | vm.json Mounts[].DriveID | matched |
 | `/network-interfaces/{iface_id}` | PUT/PATCH/DELETE | `network-interfaces` | `koto vm network-interface ls\|add\|set\|rm\|mac VM`; TAP/nft host | vm.json IP/MAC/Eth0HostDev, tap name | matched |
-| `/vsock` | PUT | `vsock` | `koto vm vsock ls\|inspect\|set\|rm\|connect\|listen VM` (exec: app protocol only, ssh root@vm-ip yourself) | vm.json VsockCID/Path | matched |
+| `/vsock` | PUT | `vsock` | `koto vm vsock ls\|inspect\|set\|rm\|connect\|listen VM` (official device only, your own guest app protocol; no koto agent, ssh root@vm-ip yourself) | vm.json VsockCID/Path | matched |
 | `/balloon` | GET/PUT/PATCH | `balloon` | `koto vm balloon show\|set\|resize VM` | vm.json Balloon | matched |
 | `/balloon/statistics` | GET/PATCH | `balloon.stats_polling_interval_s` | `koto vm balloon statistics VM` | vm.json Balloon | matched |
 | `/balloon/hinting/{start,status,stop}` | PATCH/GET/PATCH | `balloon.free_page_hinting` | `koto vm balloon hinting start\|status\|stop VM` | vm.json Balloon | matched |
@@ -64,12 +64,13 @@ SSH/SCP themselves (`ssh root@<vm-ip>`, default user root);
 
 - Invented `GET /cpu-config`, `GET /boot-source`, `GET /entropy`
   removed: official PUT-only, reads now via `GET /vm/config`.
-- Docker `container` noun group added (alias of VM verbs);
-  `builder prune` alias; swarm/daemon groups (`context`, `config`,
-  `service`, `stack`, `swarm`, `secret`, `plugin`, `trust`) clear
-  error, daemonless one machine - no extra orchestration.
+- Duplicate/extra surface cut with clear errors: `container`,
+  compose/apply/checkpoint/events/diff/commit/preset/profile/os/
+  diagnose/node/host/install/uninstall/upgrade, metrics
+  prometheus/node, security profile + kernel CRUD, port/DNAT.
+  Swarm/daemon groups also clear-error (daemonless, one machine).
 - Root help exec/cp removed line: bare VM ssh root@<vm-ip> yourself.
-- Builder docs fixed: labelled chroot, no builder-VM exec claim.
+- Builder: trusted firecracker.yml chroot only; packer/autobuild and builder-VM removed.
 
 ## Copy/tar audit (real microVM)
 
@@ -83,6 +84,5 @@ SSH/SCP themselves (`ssh root@<vm-ip>`, default user root);
   export/import (vmstate+mem only, disk not in Firecracker
   snapshot), volume backup/restore/clone (whole file, stopped/
   detached guards).
-- `commit`: stopped VM only, copies its own rootfs.ext4 whole
-  (never hardlink, digest recomputed); overlay VM refused, use
-  `vm export` tar. `diff`: config only, guest files via ssh.
+- `commit`/`diff` removed (clear error): image change = edit
+  firecracker.yml + rebuild; guest files via ssh yourself.

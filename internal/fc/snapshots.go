@@ -54,9 +54,25 @@ type SnapshotLoadParams struct {
 }
 
 func (c *Client) CreateSnapshot(params SnapshotCreateParams) error {
+	// sync_snapshot_files defaults true: a snapshot that only exists
+	// in the host page cache is not a snapshot. Explicit false (the
+	// caller opted out) is sent as-is.
+	if params.SyncSnapshotFiles == nil {
+		syncFiles := true
+		params.SyncSnapshotFiles = &syncFiles
+	}
 	return c.Do("PUT", "/snapshot/create", params)
 }
 
 func (c *Client) LoadSnapshot(params SnapshotLoadParams) error {
+	for i := range params.DriveOverrides {
+		params.DriveOverrides[i].DriveID = SanitizeID(params.DriveOverrides[i].DriveID)
+	}
+	for i := range params.PmemOverrides {
+		params.PmemOverrides[i].ID = SanitizeID(params.PmemOverrides[i].ID)
+	}
+	for i := range params.NetworkOverrides {
+		params.NetworkOverrides[i].IfaceID = SanitizeID(params.NetworkOverrides[i].IfaceID)
+	}
 	return c.Do("PUT", "/snapshot/load", params)
 }

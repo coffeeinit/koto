@@ -70,6 +70,18 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("ip", &ip)
 	fs.Slice("extra-network", &extraNetworks)
 	fs.Slice("label,l", &labels)
+	fs.Slice("v,volume", &vols)
+	fs.Str("restart", &restart)
+	// No-effect guest flags: parsed only so they clear-error with
+	// bake-in-image/MMDS guidance instead of "unknown flag" or a
+	// silent no-op. There is no guest agent to apply them.
+	fs.Slice("e,env", &envs)
+	fs.Str("env-file", &envFile)
+	fs.Str("u,user", &user)
+	fs.Str("w,workdir", &workdir)
+	fs.Str("entrypoint", &entrypointStr)
+	fs.Slice("tmpfs", &tmpfsSpecs)
+	fs.Slice("p,publish", &ports)
 
 	// OCI & Firecracker v1.19.0 flags
 	fs.Str("stop-signal", &stopSignal)
@@ -89,9 +101,9 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	fs.Str("mem-hotplug", &memHotplugStr)
 
 	// Security & Isolation flags (CLI parity when no firecracker.yml is referenced)
-	// The jailer is on by default for new VMs when a usable jailer binary
-	// is present; --jailer requests it explicitly (fail closed when
-	// unavailable) and --no-jailer opts out.
+	// The jailer is required by default for new VMs (fail closed when
+	// unavailable); --no-jailer is the explicit opt-out, persisted
+	// on the record as JailerOptOut.
 	fs.Bool("jailer", &useJailer)
 	fs.Bool("no-jailer", &noJailer)
 	fs.Int("jailer-uid", &jailerUID)
@@ -135,6 +147,15 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	args, err := fs.Parse(rest, usage)
 	if err != nil {
 		return err
+	}
+	if fs.Seen("p,publish") {
+		return errs.Fail(errs.ExitUsage, "koto run -p removed: no host port publishing/DNAT; reach the guest at its IP (koto ps / koto inspect NAME) subject to baked networking.firewall allow_in in firecracker.yml (edit + rebuild image to change), ssh root@<vm-ip> yourself")
+	}
+	for _, f := range []string{"e,env", "env-file", "u,user", "w,workdir", "entrypoint", "tmpfs", "hostname", "stop-signal", "dns"} {
+		if fs.Seen(f) {
+			name := strings.Split(f, ",")[len(strings.Split(f, ","))-1]
+			return errs.Fail(errs.ExitUsage, "koto run --%s removed: no guest agent to apply it and it would be a silent no-op; bake it into the image (firecracker.yml build:) or pass data via MMDS (mmds-config data: in firecracker.yml, guest reads 169.254.169.254), then rebuild image", name)
+		}
 	}
 	// Jailer choice from the CLI alone, captured before firecracker.yml hydration
 	// fills unset values: jailer-only flags imply an explicit request, and
@@ -185,12 +206,18 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if imageArg == "" {
 		return errs.Fail(errs.ExitUsage, cli.UsageRoot8855, map[bool]string{true: "run", false: "create"}[start])
 	}
+	if cmd := userCmd; len(cmd) > 0 && cmd[0] == "--" {
+		userCmd = cmd[1:]
+	}
+	if len(userCmd) > 0 {
+		return errs.Fail(errs.ExitUsage, "koto run IMAGE COMMAND removed: no guest agent to run %q; guest boots its own /sbin/init, bake the command into the image (firecracker.yml build:) or pass data via MMDS (mmds-config data:), then rebuild image; ssh root@<vm-ip> yourself for a shell", strings.Join(userCmd, " "))
+	}
 	if replicas != 0 {
 		if replicas < 1 || replicas > 1000 {
 			return errs.Fail(errs.ExitUsage, "invalid --replicas %d (1..1000)", replicas)
 		}
 		if replicas > 1 {
-			return runReplicas(rest, imageArg, name, replicas, len(ports) > 0, start, c)
+			return runReplicas(rest, imageArg, name, replicas, false, start, c)
 		}
 	}
 
@@ -332,10 +359,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		return errs.Fail(errs.ExitUsage, "--no-jailer cannot be combined with --jailer-uid, --jailer-gid, --cgroup-cpu, --cgroup-mem, --cpuset or --cpu-shares (they need the jailer)")
 	}
 	// Decide jailer enablement for this new VM: CLI choice wins over
-	// firecracker.yml, which wins over the default (on when a usable jailer
-	// binary is present, warned fallback when it is not). Resolved here
-	// so an explicit request fails before any image pull/build; the
-	// fallback warning is printed once the VM record exists.
+	// firecracker.yml, which wins over the default (jailer required,
+	// fail closed when unavailable). Resolved here so it fails
+	// before any image pull/build.
+	if cpus < 0 || cpus > 64 {
+		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
+	}
 	if profileName == "ai-agent" && cliJailerOff {
 		return errs.Fail(errs.ExitUsage, "profile ai-agent requires the jailer; --no-jailer contradicts it (drop the profile or the flag)")
 	}
@@ -363,30 +392,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if jerr != nil {
 		return jerr
 	}
-	if cpus < 0 || cpus > 64 {
-		return errs.Fail(errs.ExitUsage, "invalid --cpus %d (1..64, Firecracker 1.19 max)", cpus)
-	}
-	if workdir != "" && !strings.HasPrefix(workdir, "/") {
-		return errs.Fail(errs.ExitUsage, "invalid --workdir %q (must be an absolute guest path)", workdir)
-	}
-	if entrypointStr != "" && len(strings.Fields(entrypointStr)) == 0 {
-		return errs.Fail(errs.ExitUsage, "invalid --entrypoint %q (empty)", entrypointStr)
-	}
-	for _, d := range dnsList {
-		if net.ParseIP(d) == nil {
-			return errs.Fail(errs.ExitUsage, "invalid --dns %q (want an IP address)", d)
-		}
-	}
-	for _, e := range envs {
-		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
-			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
-		}
-	}
-	for _, p := range ports {
-		if _, err := network.ParsePort(p); err != nil {
-			return err
-		}
-	}
 
 	if writableOverlay != "" {
 		vol, verr := volume.Load(writableOverlay)
@@ -401,21 +406,9 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if err != nil {
 		return err
 	}
-	if entrypointStr != "" {
-		imgCopy := *img
-		imgCopy.Config.Entrypoint = strings.Fields(entrypointStr)
-		img = &imgCopy
-	}
-	if len(userCmd) > 0 && userCmd[0] == "--" {
-		userCmd = userCmd[1:]
-	}
-	command := image.MergeCommand(img, userCmd)
-	storedCmd := userCmd
-	if len(storedCmd) == 0 {
-		storedCmd = img.Config.Cmd
-	}
-	// No command required: guest boots image /sbin/init (or boot_args init=).
-	_ = command
+	// No command/entrypoint override: guest boots image /sbin/init
+	// (or boot_args init=); stored Cmd is image metadata only.
+	storedCmd := img.Config.Cmd
 	if name == "" {
 		base := img.Name
 		if i := strings.LastIndex(base, "/"); i >= 0 {
@@ -531,9 +524,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if profileName != "" && profileName != "ai-agent" {
 		return errs.Fail(errs.ExitUsage, "unknown --profile %q (ai-agent)", profileName)
 	}
-	if profileName == "ai-agent" && len(ports) > 0 {
-		return errs.Fail(errs.ExitUsage, "profile ai-agent forbids published ports (remove -p or drop the profile)")
-	}
 	ttlSeconds := 0
 	if ttlStr != "" {
 		d, derr := time.ParseDuration(ttlStr)
@@ -588,32 +578,6 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if _, err := network.ValidateAllowEntries(append(append([]string{}, egressAllow...), inboundAllow...)); err != nil {
 		return err
 	}
-	// Published ports only when the baked image permits them
-	// (allow_in entry for the guest port, or exposed: in firecracker.yml).
-	for _, ps := range ports {
-		pm, perr := network.ParsePort(ps)
-		if perr != nil {
-			return perr
-		}
-		guest := strconv.Itoa(pm.Guest)
-		permitted := false
-		for _, e := range append(append([]string{}, pol.Exposed...), img.Config.Exposed...) {
-			if strings.TrimSuffix(strings.TrimSuffix(e, "/tcp"), "/udp") == guest {
-				permitted = true
-			}
-		}
-		for _, e := range pol.AllowIn {
-			entry := strings.TrimSuffix(strings.TrimSuffix(e, "/tcp"), "/udp")
-			if i := strings.LastIndex(entry, ":"); i >= 0 && entry[i+1:] == guest {
-				permitted = true
-			}
-		}
-		if !permitted {
-			return errs.Fail(errs.ExitUsage,
-				"published port %s not permitted by image %s baked networking (mode %s); add allow_in/expose for guest port %s in firecracker.yml networking and rebuild image",
-				ps, img.Ref().String(), pol.Mode(), guest)
-		}
-	}
 	// Inherit baked networking exactly; host enforces it.
 	egressAllow = append([]string{}, pol.AllowOut...)
 	inboundAllow = append([]string{}, pol.AllowIn...)
@@ -631,15 +595,12 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	}
 	// Baked profile travels with the image: an ai-agent image run
 	// without --profile still gets profile rules (jailer mandatory
-	// fail-closed, no published ports, TTL, size defaults below).
+	// fail-closed, TTL, size defaults below).
 	if profileName == "" && img.Config.Policy != nil && img.Config.Policy.Profile != "" {
 		profileName = img.Config.Policy.Profile
 		if profileName == "ai-agent" {
 			if cliJailerOff {
 				return errs.Fail(errs.ExitUsage, "image %s baked profile ai-agent requires the jailer; --no-jailer contradicts it", img.Ref().String())
-			}
-			if len(ports) > 0 {
-				return errs.Fail(errs.ExitUsage, "image %s baked profile ai-agent forbids published ports (remove -p)", img.Ref().String())
 			}
 			if !jailerEnabled {
 				if _, _, jerr := resolveJailer(jailerOn, jailer.Probe()); jerr != nil {
@@ -731,37 +692,9 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		}
 		labelMap[k] = v
 	}
-	env := append([]string{}, envs...)
-	if envFile != "" {
-		fileEnv, err := readEnvFile(envFile)
-		if err != nil {
-			return err
-		}
-		env = append(fileEnv, env...)
-	}
-	for _, e := range env {
-		if k, _, ok := strings.Cut(e, "="); !ok || k == "" || strings.ContainsAny(k, " \t") {
-			return errs.Fail(errs.ExitUsage, "invalid --env %q (want K=V)", e)
-		}
-	}
+	env := []string{} // image-baked env only; --env/--env-file rejected above
 	if memMiB < 16 {
 		return errs.Fail(errs.ExitUsage, "invalid --memory %dMiB (minimum 16MiB)", memMiB)
-	}
-	var portMaps []network.PortMap
-	for _, p := range ports {
-		pm, err := network.ParsePort(p)
-		if err != nil {
-			return err
-		}
-		for _, prev := range portMaps {
-			if network.PortsConflict(prev, pm) {
-				return errs.Fail(errs.ExitUsage, "published ports %s and %s conflict on the host", prev.String(), pm.String())
-			}
-		}
-		if err := checkPortConflict(pm, "", -1, true); err != nil { // exited VM must not block run
-			return err
-		}
-		portMaps = append(portMaps, pm)
 	}
 	var mounts []VMMount
 	for _, m := range vols {
@@ -880,10 +813,11 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 		Entrypoint: img.Config.Entrypoint, User: user, WorkingDir: workdir,
 		StopSignal: stopSignal, StopTimeout: stopTimeout,
 		BootArgs: strings.Join(kernelArgs, " "),
-		Labels:   labelMap, Ports: portMaps, Mounts: mounts, Tmpfs: tmpfsMounts,
+		Labels:   labelMap, Mounts: mounts, Tmpfs: tmpfsMounts,
 		WritableOverlay: writableOverlay,
 		Balloon:         balloonCfg, MemoryHotplug: hotplugCfg, Entropy: entropyCfg, MMDS: mmdsCfg,
-		Jailer: jailSpec, SeccompMode: seccompMode, SeccompFilter: seccompFilter,
+		Jailer: jailSpec, JailerOptOut: jailSpec == nil && jailerChoiceForVM == jailerOff,
+		SeccompMode: seccompMode, SeccompFilter: seccompFilter,
 		Network: netName, DNS: dnsList,
 		Egress: egress, EgressAllow: egressAllow, EgressDeny: egressDeny,
 		InboundAllow: inboundAllow, IsolateLocalhost: isolateLocalhostPtr,
@@ -1078,17 +1012,7 @@ func RunCmd(rest []string, start bool, c Cmds) error {
 	if jailerWarning != "" {
 		util.Logf("%s", jailerWarning)
 	}
-	{
-		published := "none"
-		if len(v.Ports) > 0 {
-			parts := make([]string, 0, len(v.Ports))
-			for _, pm := range v.Ports {
-				parts = append(parts, pm.String())
-			}
-			published = strings.Join(parts, ",")
-		}
-		util.Logf("network: %s, published: %s", network.NetworkingSummary(network.ModeFor(v.Egress, v.EgressAllow, v.InboundAllow), v.EgressAllow, v.InboundAllow), published)
-	}
+	util.Logf("network: %s (no host ports published; guest IP subject to baked networking.firewall)", network.NetworkingSummary(network.ModeFor(v.Egress, v.EgressAllow, v.InboundAllow), v.EgressAllow, v.InboundAllow))
 	state.EmitEvent("vm", name, "create", img.Ref().String())
 	if !start {
 		util.Outf("%s", name)

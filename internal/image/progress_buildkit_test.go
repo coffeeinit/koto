@@ -117,20 +117,6 @@ func TestCopySourceInContextEscapes(t *testing.T) {
 	}
 }
 
-func TestBuilderBaseImageFrameworkProviders(t *testing.T) {
-	want := map[string]string{
-		"js": "node:22-alpine", "react": "node:22-alpine",
-		"php": "php:8.3-cli-alpine", "laravel": "php:8.3-cli-alpine",
-		"python": "python:3.12-alpine", "django": "python:3.12-alpine",
-		"flask": "python:3.12-alpine", "fastapi": "python:3.12-alpine",
-	}
-	for provider, base := range want {
-		if got := builderBaseImage(provider); got != base {
-			t.Fatalf("builderBaseImage(%q)=%q want %q", provider, got, base)
-		}
-	}
-}
-
 func TestBuildUnknownStepAndInvalidSizeError(t *testing.T) {
 	t.Setenv("KOTO_HOME", t.TempDir())
 	ctx := t.TempDir()

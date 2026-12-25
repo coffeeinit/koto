@@ -24,7 +24,7 @@ func Elevate() {
 		util.Logf("koto needs root for this command, and sudo was not found")
 		os.Exit(errs.ExitHost)
 	}
-	args := append([]string{"sudo", "--preserve-env=KOTO_HOME,KOTO_KERNEL,KOTO_JSON_ERRORS,KOTO_BUILDER_ROOTFS,KOTO_BUILDER_VM,KOTO_BUILDER_CPUS,KOTO_BUILDER_MEMORY_MIB,KOTO_BUILDER_TIMEOUT,KOTO_SNAPSHOT_EDITOR,KOTO_INIT_BIN,KOTO_GIT_BIN,KOTO_NO_ELEVATE", util.SelfPath()}, os.Args[1:]...)
+	args := append([]string{"sudo", "--preserve-env=KOTO_HOME,KOTO_KERNEL,KOTO_JSON_ERRORS,KOTO_SNAPSHOT_EDITOR,KOTO_INIT_BIN,KOTO_GIT_BIN,KOTO_NO_ELEVATE", util.SelfPath()}, os.Args[1:]...)
 	if err := syscall.Exec(sudoPath, args, os.Environ()); err != nil {
 		util.Logf("cannot run sudo: %v", err)
 		os.Exit(errs.ExitHost)

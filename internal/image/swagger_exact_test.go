@@ -30,7 +30,6 @@ network-interfaces:
     host_dev_name: tap-app0
     guest_mac: "06:00:AC:10:00:02"
     mtu: 9000
-    dmb_size_mib: 4
   - iface_id: eth1
     host_dev_name: tap-app1
     mtu: 1500
@@ -39,16 +38,10 @@ drives:
     path_on_host: /srv/data.img
     is_root_device: false
     is_read_only: true
-    dmb_size_mib: 2
 pmem:
   - id: pmem0
     path_on_host: /srv/pmem.img
     read_only: true
-device-passthrough:
-  - id: gpu0
-    sbdf: "0000:01:00.0"
-enclave:
-  numa_nodes: [{parent_numa: 0, vcpu_count: 2, mem_size_mib: 512}]
 logger: {level: off}`))
 	if err != nil {
 		t.Fatal(err)
@@ -66,15 +59,16 @@ logger: {level: off}`))
 		f.MMDS == nil || f.MMDS.Version != "V2" {
 		t.Errorf("hotplug/mmds-config: %+v %+v", f.MemoryHotplug, f.MMDS)
 	}
-	// drives/pmem/passthrough actually applied via service lists.
+	// drives/pmem actually applied via service lists.
+	// (device-passthrough/enclave conflict with pmem/hotplug, so
+	// they fold in their own compatible loads below.)
 	if len(s.Drives) != 1 || s.Drives[0].ID != "data" || !s.Drives[0].ReadOnly ||
-		len(s.Pmem) != 1 || s.Pmem[0].ID != "pmem0" ||
-		len(s.Passthrough) != 1 || s.Passthrough[0].PCIAddress != "0000:01:00.0" {
-		t.Errorf("device fold: drives=%+v pmem=%+v passthrough=%+v", s.Drives, s.Pmem, s.Passthrough)
+		len(s.Pmem) != 1 || s.Pmem[0].ID != "pmem0" {
+		t.Errorf("device fold: drives=%+v pmem=%+v", s.Drives, s.Pmem)
 	}
 	// eth0 applied (host_dev_name kept), extra kept for hydration.
 	if f.NetworkInterface == nil || f.NetworkInterface.HostDevName != "tap-app0" ||
-		f.NetworkInterface.MTU != 9000 || f.NetworkInterface.DmbSizeMiB != 4 {
+		f.NetworkInterface.MTU != 9000 {
 		t.Errorf("eth0 fold: %+v", f.NetworkInterface)
 	}
 	if len(f.NetworkInterfaces) != 2 || f.NetworkInterfaces[1].IfaceID != "eth1" ||
@@ -85,15 +79,51 @@ logger: {level: off}`))
 	if f.Logger == nil || f.Logger.Level != "Off" {
 		t.Errorf("logger level = %+v, want Off", f.Logger)
 	}
-	// Passthrough warning fires for the folded device too.
+	// Enclave + dmb_size_mib fold in a confidential-enclave shape
+	// (dmb is rejected without enclave / in direct mode).
+	ey, err := LoadKotoYML(writeYML(t, "firecracker.yml", `build: {name: app, from: scratch}
+machine-config: {vcpu_count: 2, mem_size_mib: 512}
+network-interfaces:
+  - iface_id: eth0
+    host_dev_name: tap-app0
+    dmb_size_mib: 4
+drives:
+  - drive_id: data
+    path_on_host: /srv/data.img
+    is_root_device: false
+    is_read_only: true
+    dmb_size_mib: 2
+enclave:
+  numa_nodes: [{parent_numa: 0, vcpu_count: 2, mem_size_mib: 512}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ef := ey.DefaultRun.Firecracker
+	if ef == nil || ef.Enclave == nil || ef.NetworkInterface == nil ||
+		ef.NetworkInterface.DmbSizeMiB != 4 || len(ey.DefaultRun.Drives) != 1 ||
+		ey.DefaultRun.Drives[0].DmbSizeMiB != 2 {
+		t.Errorf("enclave/dmb fold: %+v drives=%+v", ef, ey.DefaultRun.Drives)
+	}
+	// Passthrough folds (and warns) in its own compatible shape.
+	py, err := LoadKotoYML(writeYML(t, "firecracker.yml", `build: {name: app, from: scratch}
+machine-config: {vcpu_count: 2, mem_size_mib: 512}
+device-passthrough:
+  - id: gpu0
+    sbdf: "0000:01:00.0"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(py.DefaultRun.Passthrough) != 1 || py.DefaultRun.Passthrough[0].PCIAddress != "0000:01:00.0" {
+		t.Errorf("passthrough fold: %+v", py.DefaultRun.Passthrough)
+	}
 	found := false
-	for _, w := range y.Warnings {
+	for _, w := range py.Warnings {
 		if strings.Contains(w, "passthrough") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("missing passthrough warning: %v", y.Warnings)
+		t.Errorf("missing passthrough warning: %v", py.Warnings)
 	}
 }
 
@@ -142,7 +172,7 @@ func TestFirecrackerSwaggerStrictAndValidation(t *testing.T) {
 		"mtu unset":    "network-interfaces: [{iface_id: eth0, host_dev_name: tap0, mtu: 0}]\n",
 		"mtu min":      "network-interfaces: [{iface_id: eth0, host_dev_name: tap0, mtu: 68}]\n",
 		"mtu max":      "network-interfaces: [{iface_id: eth0, host_dev_name: tap0, mtu: 65535}]\n",
-		"dmb max":      "vsock: {guest_cid: 3, dmb_size_mib: 256}\n",
+		"dmb max":      "machine-config: {vcpu_count: 1, mem_size_mib: 256}\nenclave: {cpu_ids: [0]}\nvsock: {guest_cid: 3, dmb_size_mib: 256}\n",
 		"logger warn":  "logger: {level: warn}\n",
 		"logger trace": "logger: {level: TRACE}\n",
 	}

@@ -1,7 +1,7 @@
 # Vendored copy of the official Firecracker API swagger, for the
 # drift-guard test (internal/fc/swagger_drift_test.go) only.
 # Source: firecracker-microvm/firecracker,
-# src/firecracker/swagger/firecracker.yaml (info.version below).
+# src/firecracker/swagger/firecracker.yaml (info.version: 1.19.0, tag v1.19.0).
 # License: Apache-2.0 (see the license block in info: and
 # https://www.apache.org/licenses/LICENSE-2.0). Do not edit by
 # hand: replace with a fresh upstream copy and update the drift
@@ -13,7 +13,7 @@ info:
     The API is accessible through HTTP calls on specific URLs
     carrying JSON modeled data.
     The transport medium is a Unix Domain Socket.
-  version: 1.20.0-dev
+  version: 1.19.0
   termsOfService: ""
   contact:
     email: "firecracker-maintainers@amazon.com"

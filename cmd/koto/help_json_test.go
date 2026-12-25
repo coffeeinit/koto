@@ -55,8 +55,8 @@ func TestGroupHelpPrintsUsage(t *testing.T) {
 		"image":       {"ls-files", "export-rootfs", "cache clear", "instances"},
 		"network":     {"ls", "prune"},
 		"volume":      {"create", "ls", "inspect", "rm", "prune"},
-		"kernel":      {"install", "verify", "use", "remove"},
-		"metrics":     {"prometheus", "firecracker"},
+		"kernel":      {"ls", "inspect", "verify"},
+		"metrics":     {"host", "firecracker"},
 		"build":       {"cache ls", "cache prune"},
 		"firecracker": {"seccomp inspect", "describe-snapshot"},
 		"system":      {"df", "prune"},
@@ -67,7 +67,7 @@ func TestGroupHelpPrintsUsage(t *testing.T) {
 			}
 		}
 	}
-	for _, w := range []string{"info", "status", "events", "os", "profile", "preset"} {
+	for _, w := range []string{"build", "run", "snapshot", "system df", "doctor", "Removed"} {
 		if !strings.Contains(cli.RootHelp, w) {
 			t.Errorf("root help missing %q", w)
 		}

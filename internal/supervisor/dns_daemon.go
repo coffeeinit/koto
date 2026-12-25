@@ -14,6 +14,10 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 )
 
+// ensureDNSFilterDaemon spawns the host-side DNS filter. This is a
+// host process only (not a guest/node agent, no guest edit): it
+// answers guest DNS at the gateway for baked networking.firewall
+// domain allowlists and fails closed when absent.
 // ensureDNSFilterDaemon spawns the host-side DNS filter (`koto
 // __firewall-dns`) detached if a running VM needs it and it is not
 // already running. Needed only for networking.firewall domain

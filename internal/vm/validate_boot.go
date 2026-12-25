@@ -1,11 +1,14 @@
 package vm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/coffeeinit/koto/internal/errs"
@@ -73,18 +76,26 @@ func ValidateRecordForBoot(v *KotoVM) error {
 	if v.SMT && cpus != 1 && cpus%2 != 0 {
 		return fail("smt requires vcpu_count 1 or even, got %d", cpus)
 	}
-	if v.MemoryMiB < 0 || (v.MemoryMiB > 0 && v.MemoryMiB < 16) || v.MemoryMiB > util.MaxMemoryMiB {
-		return fail("mem_size_mib %d must be 16..%d", v.MemoryMiB, util.MaxMemoryMiB)
+	// Arch memory cap: aarch64 Firecracker tops out at 1022GiB
+	// (DRAM_MEM_MAX_SIZE); x86_64 upstream is effectively unbounded,
+	// so koto's sane 1TiB cap applies. The record carries no arch,
+	// so the host GOARCH is the arch Firecracker will run as.
+	memCap := util.MaxMemoryMiBForArch(runtime.GOARCH)
+	if v.MemoryMiB < 0 || (v.MemoryMiB > 0 && v.MemoryMiB < 16) || v.MemoryMiB > memCap {
+		return fail("mem_size_mib %d must be 16..%d on %s", v.MemoryMiB, memCap, runtime.GOARCH)
 	}
 	mem := EffectiveMemoryMiB(v)
 	if v.HugePages != "" && !fc.IsValidHugePages(v.HugePages) {
 		return fail("huge_pages %q must be None|Transparent|2M", v.HugePages)
 	}
-	if v.HugePages == "2M" && mem%2 != 0 {
-		return fail("huge_pages 2M requires even mem_size_mib, got %d", mem)
+	if (v.HugePages == "2M" || v.HugePages == "Transparent") && mem%2 != 0 {
+		return fail("huge_pages %s requires even mem_size_mib, got %d", v.HugePages, mem)
 	}
 	if v.CPUTemplate != "" && !fc.IsValidCPUTemplate(v.CPUTemplate) {
-		return fail("cpu_template %q is not a Firecracker template (None|C3|T2|T2S|T2CL|T2A|V1N1)", v.CPUTemplate)
+		return fail("cpu_template %q is not a Firecracker template (x86_64: None|C3|T2|T2S|T2CL|T2A, aarch64: None|V1N1)", v.CPUTemplate)
+	}
+	if v.CPUTemplate != "" && v.CPUTemplate != "None" && v.CustomCPUConfig != nil {
+		return fail("cpu_template %q and cpu-config (custom CPU template) are both set; Firecracker applies one — remove cpu_template or the cpu-config", v.CPUTemplate)
 	}
 	if v.PCIeHotplugPorts < 0 || v.PCIeHotplugPorts > 31 {
 		return fail("pcie_hotplug_ports %d must be 0..31", v.PCIeHotplugPorts)
@@ -120,6 +131,9 @@ func ValidateRecordForBoot(v *KotoVM) error {
 		if err := fc.ValidateRateLimiter(rl.where, rl.rl); err != nil {
 			return fail("%v", err)
 		}
+	}
+	if v.Entropy != nil && !v.Entropy.Enabled && v.Entropy.RateLimiter != nil {
+		return fail("entropy is disabled (enabled: false) but entropy.rate_limiter is set; the limiter would never apply — remove it or enable entropy")
 	}
 	if v.Entropy != nil && v.Entropy.Enabled {
 		if err := fc.ValidateRateLimiter("entropy rate_limiter", v.Entropy.RateLimiter); err != nil {
@@ -174,6 +188,29 @@ func ValidateRecordForBoot(v *KotoVM) error {
 		}
 		if m.Socket != "" && !filepath.IsAbs(m.Socket) {
 			return fail("%s: vhost-user socket %q must be an absolute path", where, m.Socket)
+		}
+		if m.Socket != "" {
+			// Upstream VhostUserBlockConfig accepts only drive_id,
+			// partuuid, is_root_device, cache_type and socket; every
+			// virtio-block field below makes Firecracker reject the
+			// drive (or would be silently dropped), so name it here.
+			for _, bad := range []struct {
+				field string
+				set   bool
+			}{
+				{"io_engine", m.IOEngine != ""},
+				{"num_queues", m.NumQueues != 0},
+				{"blk_size", m.BlkSize != 0},
+				{"image_format", m.ImageFormat != ""},
+				{"rate_limiter", m.RateLimiter != nil},
+				{"dmb_size_mib", m.DmbSizeMiB != 0},
+				{"is_read_only", m.RO},
+				{"topology", m.Topology != nil},
+			} {
+				if bad.set {
+					return fail("%s: %s is not supported on a vhost-user (socket) drive (allowed: drive_id, partuuid, is_root_device, cache_type, socket); remove %s", where, bad.field, bad.field)
+				}
+			}
 		}
 		if m.NumQueues < 0 || m.NumQueues > cpus {
 			return fail("%s: num_queues %d must be 1..vcpu_count (%d), or 0 for the default single queue", where, m.NumQueues, cpus)
@@ -254,8 +291,22 @@ func ValidateRecordForBoot(v *KotoVM) error {
 		if !sbdfRe.MatchString(d.PCIAddress) {
 			return fail("%s: sbdf %q must be a PCI address like 0000:01:00.0 (or short 01:00.0)", where, d.PCIAddress)
 		}
-		if d.MSIVectors < 0 || d.BarSizeMiB < 0 {
-			return fail("%s: msi_vectors/bar_size_mib must be >= 0", where)
+		// Swagger DevicePassthrough is id+sbdf only; these koto alias
+		// fields have no Firecracker equivalent and would be silently
+		// dropped at boot, so they are an error, never a no-op.
+		for _, bad := range []struct {
+			field string
+			set   bool
+		}{
+			{"type", d.Type != ""},
+			{"host_device", d.HostDevice != ""},
+			{"iommu_group", d.IOMMUGroup != ""},
+			{"msi_vectors", d.MSIVectors != 0},
+			{"bar_size_mib", d.BarSizeMiB != 0},
+		} {
+			if bad.set {
+				return fail("%s: %s is not a Firecracker device-passthrough field (swagger is id+sbdf only); remove %s", where, bad.field, bad.field)
+			}
 		}
 	}
 
@@ -359,6 +410,199 @@ func ValidateRecordForBoot(v *KotoVM) error {
 			if _, err := json.Marshal(m.Data); err != nil {
 				return fail("mmds data is not a JSON object: %v", err)
 			}
+		}
+	}
+
+	// Incompatibility matrix (Firecracker v1.19.0 upstream:
+	// resources.rs compatible_with_passthrough_device/enclave and
+	// nitro_enclave/enclave_builder.rs validate_supported_*).
+	// Catching these here names both fields instead of an opaque
+	// InstanceStart fault.
+	enc, encErr := parseEnclaveRecord(v)
+	if encErr != nil {
+		return fail("%v", encErr)
+	}
+	hasBalloon := v.Balloon != nil
+	hasHotplug := v.MemoryHotplug != nil
+	hasPmem := len(v.Pmem) > 0
+	hasPassthrough := len(v.Passthrough) > 0
+	if hasPassthrough {
+		switch {
+		case strings.Contains(v.BootArgs, "pci=off"):
+			return fail("device-passthrough requires PCI, but boot_args contains pci=off (Firecracker: passthrough devices attached, but PCI disabled); remove pci=off or device-passthrough")
+		case hasBalloon:
+			return fail("device-passthrough is not compatible with balloon (Firecracker: passthrough devices are not compatible with memory balloon device); remove one")
+		case hasPmem:
+			return fail("device-passthrough is not compatible with pmem (Firecracker: passthrough devices are not compatible with pmem device); remove one")
+		case hasHotplug:
+			return fail("device-passthrough is not compatible with memory-hotplug (virtio-mem) (Firecracker: passthrough devices are not compatible with memory hot-plugging device); remove one")
+		}
+	}
+	if enc.enabled {
+		switch {
+		case hasBalloon:
+			return fail("enclave is not compatible with balloon (no Nitro Enclave transport for balloon); remove balloon or enclave")
+		case hasPmem:
+			return fail("enclave is not compatible with pmem (no Nitro Enclave transport for pmem); remove pmem or enclave")
+		case hasHotplug:
+			return fail("enclave is not compatible with memory-hotplug (virtio-mem) (no Nitro Enclave transport for memory hotplug); remove memory-hotplug or enclave")
+		case hasPassthrough:
+			return fail("enclave is not compatible with device-passthrough (Firecracker: passthrough devices are not compatible with Enclave mode); remove device-passthrough or enclave")
+		case v.HugePages != "" && v.HugePages != "None":
+			return fail("enclave is not compatible with huge_pages %q (A Nitro Enclave does not support huge_pages); set huge_pages: None or remove enclave", v.HugePages)
+		case v.TrackDirtyPages:
+			return fail("enclave is not compatible with track_dirty_pages (A Nitro Enclave does not support track_dirty_pages); remove track_dirty_pages or enclave")
+		case v.CPUTemplate != "" && v.CPUTemplate != "None":
+			return fail("enclave is not compatible with cpu_template %q (A Nitro Enclave does not support cpu_template); remove cpu_template or enclave", v.CPUTemplate)
+		case v.CustomCPUConfig != nil:
+			return fail("enclave is not compatible with cpu-config (custom CPU template; A Nitro Enclave does not support cpu_template via PUT /cpu-config); remove cpu-config or enclave")
+		case v.SMT:
+			return fail("enclave is not compatible with smt (A Nitro Enclave does not support smt); remove smt or enclave")
+		case v.PCIeHotplugPorts != 0:
+			return fail("enclave is not compatible with pcie_hotplug_ports %d (A Nitro Enclave does not support pcie_hotplug_ports); set pcie_hotplug_ports: 0 or remove enclave", v.PCIeHotplugPorts)
+		case v.MemBackendType != "":
+			return fail("enclave is not compatible with mem_backend %q (A Nitro Enclave does not support mem_backend); remove mem_backend or enclave", v.MemBackendType)
+		case mem%2 != 0:
+			return fail("enclave requires even mem_size_mib (enclave RAM is donated in 2MiB regions), got %d", mem)
+		}
+		for _, m := range v.Mounts {
+			if m.Socket != "" {
+				return fail("enclave is not compatible with vhost-user (socket) drive %q (no Nitro Enclave transport for vhost-user block); remove the socket drive or enclave", m.DriveID)
+			}
+		}
+		if !enc.direct && v.Entropy != nil && v.Entropy.Enabled {
+			return fail("enclave confidential mode is not compatible with entropy (virtio-rng is disallowed in a confidential sandbox); remove entropy or use enclave direct_mode: true")
+		}
+		if err := validateEnclavePlacement(enc.cfg, cpus, mem); err != nil {
+			return fail("%v", err)
+		}
+	}
+
+	// dmb_size_mib only sizes a Device Memory Buffer for a
+	// confidential enclave. On KVM (no enclave) and in direct mode
+	// upstream rejects explicit sizes at attachment, so reject here.
+	if !(enc.enabled && !enc.direct) {
+		mode := "without enclave (KVM)"
+		if enc.enabled {
+			mode = "in enclave direct_mode (no DMB is used)"
+		}
+		type dmbField struct {
+			where string
+			n     int
+		}
+		fields := []dmbField{{"eth0", v.Eth0DmbSizeMiB}}
+		if !v.VsockDisabled {
+			fields = append(fields, dmbField{"vsock", v.VsockDmbMiB})
+		}
+		for _, m := range v.Mounts {
+			fields = append(fields, dmbField{"drive " + m.DriveID, m.DmbSizeMiB})
+		}
+		for _, e := range v.ExtraInterfaces {
+			fields = append(fields, dmbField{"network-interface " + e.ID, e.DmbSizeMiB})
+		}
+		for _, f := range fields {
+			if f.n != 0 {
+				return fail("%s dmb_size_mib %d cannot be set %s; dmb_size_mib is only for confidential enclaves (remove it, or enable enclave without direct_mode)", f.where, f.n, mode)
+			}
+		}
+	}
+	return nil
+}
+
+// enclaveRecord is the parsed enclave config of a record.
+type enclaveRecord struct {
+	enabled bool
+	direct  bool
+	cfg     fc.EnclaveConfig
+}
+
+// parseEnclaveRecord strict-decodes Enclave.Config into the swagger
+// EnclaveConfig shape: an unknown key (typo) or wrong type is an
+// error naming the field, never silently dropped on PUT /enclave.
+func parseEnclaveRecord(v *KotoVM) (enclaveRecord, error) {
+	var out enclaveRecord
+	if v.Enclave == nil || !v.Enclave.Enabled {
+		// A disabled enclave with a config is inert by the user's
+		// explicit toggle; unknown keys still must not vanish if
+		// it is later enabled, so validate the shape either way.
+		if v.Enclave == nil || len(v.Enclave.Config) == 0 {
+			return out, nil
+		}
+	}
+	out.enabled = v.Enclave.Enabled
+	if len(v.Enclave.Config) == 0 {
+		return out, nil
+	}
+	raw, err := json.Marshal(v.Enclave.Config)
+	if err != nil {
+		return out, fmt.Errorf("enclave.config is not a JSON object: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out.cfg); err != nil {
+		return out, fmt.Errorf("enclave.config: %v (swagger EnclaveConfig fields: cpu_ids, debug_mode, direct_mode, cpu_overcommit, cpu_accounting, hotplug_mode, numa_nodes)", err)
+	}
+	out.direct = out.cfg.DirectMode
+	return out, nil
+}
+
+// validateEnclavePlacement checks cpu_ids / numa_nodes against the
+// machine config (swagger: cpu_ids count must equal vcpu_count;
+// numa vCPU and memory totals must equal the machine config, parent
+// NUMA ids unique, every node except the last — sorted by
+// parent_numa — a multiple of 128MiB).
+func validateEnclavePlacement(cfg fc.EnclaveConfig, cpus, mem int) error {
+	if len(cfg.CPUIDs) > 0 {
+		if len(cfg.CPUIDs) > 1024 {
+			return fmt.Errorf("enclave cpu_ids has %d entries, must be 1..1024", len(cfg.CPUIDs))
+		}
+		if len(cfg.CPUIDs) != cpus {
+			return fmt.Errorf("enclave cpu_ids count %d must equal vcpu_count %d", len(cfg.CPUIDs), cpus)
+		}
+		seen := map[int]bool{}
+		for _, id := range cfg.CPUIDs {
+			if id < 0 {
+				return fmt.Errorf("enclave cpu_ids entry %d must be >= 0", id)
+			}
+			if seen[id] {
+				return fmt.Errorf("enclave cpu_ids lists %d twice", id)
+			}
+			seen[id] = true
+		}
+	}
+	if len(cfg.NumaNodes) > 0 {
+		if len(cfg.NumaNodes) > 1024 {
+			return fmt.Errorf("enclave numa_nodes has %d entries, must be 1..1024", len(cfg.NumaNodes))
+		}
+		nodes := append([]fc.EnclaveNumaNode(nil), cfg.NumaNodes...)
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].ParentNuma < nodes[j].ParentNuma })
+		seen := map[int]bool{}
+		vcpuSum, memSum := 0, 0
+		for i, n := range nodes {
+			if n.ParentNuma < 0 || n.ParentNuma > 4096 {
+				return fmt.Errorf("enclave numa_nodes[%d] parent_numa %d must be 0..4096", i, n.ParentNuma)
+			}
+			if seen[n.ParentNuma] {
+				return fmt.Errorf("enclave numa_nodes parent_numa %d is duplicated", n.ParentNuma)
+			}
+			seen[n.ParentNuma] = true
+			if n.VcpuCount < 1 || n.VcpuCount > 1024 {
+				return fmt.Errorf("enclave numa_nodes[%d] vcpu_count %d must be 1..1024", i, n.VcpuCount)
+			}
+			if n.MemSizeMiB < 1 {
+				return fmt.Errorf("enclave numa_nodes[%d] mem_size_mib %d must be >= 1", i, n.MemSizeMiB)
+			}
+			if i < len(nodes)-1 && n.MemSizeMiB%128 != 0 {
+				return fmt.Errorf("enclave numa_nodes[%d] mem_size_mib %d must be a multiple of 128 (every node except the last, sorted by parent_numa)", i, n.MemSizeMiB)
+			}
+			vcpuSum += n.VcpuCount
+			memSum += n.MemSizeMiB
+		}
+		if vcpuSum != cpus {
+			return fmt.Errorf("enclave numa_nodes vcpu_count total %d must equal vcpu_count %d", vcpuSum, cpus)
+		}
+		if memSum != mem {
+			return fmt.Errorf("enclave numa_nodes mem_size_mib total %d must equal mem_size_mib %d", memSum, mem)
 		}
 	}
 	return nil

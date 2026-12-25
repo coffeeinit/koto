@@ -7,6 +7,7 @@ import (
 
 	"github.com/coffeeinit/koto/internal/cli"
 	"github.com/coffeeinit/koto/internal/errs"
+	"github.com/coffeeinit/koto/internal/fc"
 	"github.com/coffeeinit/koto/internal/image"
 	"github.com/coffeeinit/koto/internal/kernel"
 	"github.com/coffeeinit/koto/internal/network"
@@ -15,6 +16,19 @@ import (
 	"github.com/coffeeinit/koto/internal/util"
 	"github.com/coffeeinit/koto/internal/volume"
 )
+
+// liveDisplay reconciles a recorded running/paused VM against
+// Firecracker (GET / + GET /vm/config via ReconcileLiveState).
+// Display only: ps/inspect never rewrite the record (the supervisor
+// owns state); recorded vs live are both shown so a stale record
+// never silently outranks Firecracker, and an unreachable API is
+// labelled instead of presenting the record as live truth.
+func liveDisplay(v *KotoVM) (live string, cfg *fc.FullVmConfiguration, err error) {
+	if v.State != "running" && v.State != "paused" {
+		return "", nil, nil
+	}
+	return ReconcileLiveState(v)
+}
 
 // psState shows exited reason inline so ps explains vanished VMs.
 func psState(v *KotoVM) string {
@@ -56,17 +70,27 @@ func PSCmd(rest []string) error {
 		if !all && v.State != "starting" && v.State != "running" && v.State != "paused" && v.State != "hibernated" && v.State != "exited" {
 			continue
 		}
+		state := psState(v)
+		live, _, liveErr := liveDisplay(v)
+		liveErrStr := ""
+		if live != "" {
+			state = live // Firecracker GET / wins over the record
+		} else if liveErr != nil {
+			liveErrStr = liveErr.Error()
+			state = v.State + " (api unreachable)"
+		}
 		rows = append(rows, map[string]any{
 			"ID": util.ShortID(v.ID), "FullID": v.ID,
-			"Name": v.Name, "Image": v.Image, "State": psState(v), "ExitReason": v.ExitReason, "ExitCode": v.ExitCode,
+			"Name": v.Name, "Image": v.Image, "State": state, "ExitReason": v.ExitReason, "ExitCode": v.ExitCode,
+			"RecordedState": v.State, "LiveState": live, "LiveError": liveErrStr,
 			"CPUs": v.CPUs, "Memory": fmt.Sprintf("%dMiB", v.MemoryMiB),
-			"Ports": v.PortsString(), "IP": v.IP, "Labels": v.Labels,
+			"IP": v.IP, "Labels": v.Labels,
 			"CreatedAt": v.CreatedAt, "networking": v.NetworkingViewOf(),
 		})
 	}
 	cols := []cli.Column{
 		{Key: "ID", Header: "ID"}, {Key: "Name", Header: "NAME"}, {Key: "Image", Header: "IMAGE"}, {Key: "State", Header: "STATE"},
-		{Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "Ports", Header: "PORTS"}, {Key: "IP", Header: "IP"},
+		{Key: "CPUs", Header: "CPUS"}, {Key: "Memory", Header: "MEMORY"}, {Key: "IP", Header: "IP"},
 	}
 	return cli.RenderRows(rows, cols, lf, "FullID")
 }
@@ -279,12 +303,21 @@ func InspectCmd(rest []string) error {
 			if !showSecrets {
 				v = v.RedactedCopy()
 			}
+			live, effCfg, liveErr := liveDisplay(v)
+			liveErrStr := ""
+			if liveErr != nil {
+				liveErrStr = liveErr.Error()
+			}
 			objs = append(objs, struct {
 				Kind string `json:"Kind"`
 				*KotoVM
-				GuestIP    string         `json:"GuestIP"`
-				Networking NetworkingView `json:"networking"`
-			}{"vm", v, v.IP, v.NetworkingViewOf()})
+				GuestIP         string                  `json:"GuestIP"`
+				Networking      NetworkingView          `json:"networking"`
+				RecordedState   string                  `json:"recorded_state"`
+				LiveState       string                  `json:"live_state,omitempty"`
+				LiveError       string                  `json:"live_error,omitempty"`
+				EffectiveConfig *fc.FullVmConfiguration `json:"effective_config,omitempty"`
+			}{"vm", v, v.IP, v.NetworkingViewOf(), v.State, live, liveErrStr, effCfg})
 			continue
 		} else if errs.IsAmbiguous(err) {
 			return err

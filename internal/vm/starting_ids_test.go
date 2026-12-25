@@ -17,12 +17,14 @@ func TestHyphenDeviceIDsSanitizedNotRejected(t *testing.T) {
 	v.Mounts[0].DriveID = "api-data"
 	v.Mounts[1].Volume = "other-data" // effective api_data would dup
 	v.Pmem[0].ID = "pmem-0"
-	v.Passthrough[0].ID = "gpu-0"
 	v.ExtraInterfaces[0].ID = "eth-1"
 	v.MMDS.Interfaces = []string{"eth0", "eth-1"}
 	if err := ValidateRecordForBoot(v); err != nil {
 		t.Fatalf("hyphen ids rejected: %v", err)
 	}
+	// Passthrough is incompatible with the fixture's balloon/pmem/
+	// hotplug, so it is added only for the canonicalize check.
+	v.Passthrough = []VMPassthroughConfig{{ID: "gpu-0", PCIAddress: "0000:01:00.0"}}
 	v.CanonicalizeIDs()
 	if v.VsockID != "api_vsock" || VsockIDOf(v) != "api_vsock" ||
 		v.Mounts[0].DriveID != "api_data" || v.Pmem[0].ID != "pmem_0" ||

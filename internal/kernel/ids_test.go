@@ -29,39 +29,12 @@ func captureStdout(t *testing.T, fn func() error) (string, error) {
 	return buf.String(), fnErr
 }
 
-func TestKernelReinstallKeepsIDAmbiguousAndListIDs(t *testing.T) {
+func TestKernelAmbiguousPrefixAndListIDs(t *testing.T) {
 	t.Setenv("KOTO_HOME", filepath.Join(t.TempDir(), "koto"))
 	if err := state.EnsureHome(); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(t.TempDir(), "vmlinux")
-	if err := os.WriteFile(src, []byte("\x7fELFkernel-v1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := install("fc-main", src, "6.1"); err != nil {
-		t.Fatal(err)
-	}
-	first, err := Load("fc-main")
-	if err != nil || first.ID == "" {
-		t.Fatalf("first load: %+v %v", first, err)
-	}
-	// Reinstall (upgrade) under the same name keeps the ID.
-	if err := os.WriteFile(src, []byte("\x7fELFkernel-v2-longer"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := install("fc-main", src, "6.2"); err != nil {
-		t.Fatal(err)
-	}
-	second, err := Load("fc-main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.ID != first.ID {
-		t.Fatalf("reinstall changed ID: %q -> %q", first.ID, second.ID)
-	}
-	if second.Version != "6.2" || second.Created != first.Created {
-		t.Fatalf("reinstall metadata: %+v", second)
-	}
+	second := writeKernelRecord(t, "fc-main", "6.2")
 	// Ambiguous prefix across two kernels.
 	other := &Kernel{ID: second.ID[:4] + "ffffffffffffffffffffffffffff", Name: "fc-other",
 		Path: second.Path, Digest: second.Digest, Created: second.Created}

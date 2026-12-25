@@ -1,11 +1,13 @@
 package image
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -213,7 +215,8 @@ type YMLRunProfile struct {
 type YMLFirecracker struct {
 	Machine           *YMLFCMachine
 	Boot              *YMLFCBoot
-	CPUConfig         *fc.CpuConfig // inline cpu_config: map (PUT /cpu-config)
+	CPUConfig         *fc.CpuConfig // inline cpu-config: map, or cpu-config: "path.json" resolved at load (PUT /cpu-config)
+	CPUConfigPath     string        // cpu-config: "path.json" as written; resolved into CPUConfig by LoadKotoYML
 	Balloon           *YMLFCBalloon
 	MemoryHotplug     *YMLFCHotplug
 	Entropy           *YMLFCEntropy
@@ -724,6 +727,14 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 			util.Logf("warn  %s: %s", path, w)
 		}
 	}
+	// cpu-config as a string is a path to a JSON fc.CpuConfig file
+	// (top-level cpu-config: "x.json", or the legacy cpu_config:
+	// string when it is not a cpu_templates: name). Resolve it now:
+	// an unreadable or invalid file is a load error naming the path,
+	// never a silently dropped custom template at boot.
+	if err := resolveCPUConfigPaths(y, filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	errsList := append(validateUnknownKeys(m), ValidateKotoYML(y)...)
 	errsList = append(errsList, validateFileSplit(path, m)...)
 	sort.Strings(errsList)
@@ -731,6 +742,78 @@ func LoadKotoYML(path string) (*KotoYML, error) {
 		return nil, errs.Fail(errs.ExitUsage, "invalid %s: %s", path, strings.Join(errsList, "; "))
 	}
 	return y, nil
+}
+
+// readCPUConfigFile reads one cpu-config JSON file into fc.CpuConfig,
+// strict about unknown fields (a typo must not vanish). A relative
+// path is tried as written (cwd) first, then relative to the yml
+// file's directory — the same rule --cpu-config uses.
+func readCPUConfigFile(path, ymlDir string) (*fc.CpuConfig, error) {
+	candidates := []string{path}
+	if !filepath.IsAbs(path) && ymlDir != "" && ymlDir != "." {
+		candidates = append(candidates, filepath.Join(ymlDir, path))
+	}
+	var data []byte
+	var err error
+	for _, cand := range candidates {
+		data, err = os.ReadFile(cand)
+		if err == nil {
+			path = cand
+			break
+		}
+	}
+	if err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "cpu-config: cannot read %s: %v", path, err)
+	}
+	var cfg fc.CpuConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, errs.Fail(errs.ExitUsage, "cpu-config: invalid JSON in %s: %v (want one CpuConfig object: kvm_capabilities, cpuid_modifiers, msr_modifiers, reg_modifiers, vcpu_features)", path, err)
+	}
+	if dec.More() {
+		return nil, errs.Fail(errs.ExitUsage, "cpu-config: %s has trailing data after the CpuConfig object", path)
+	}
+	return &cfg, nil
+}
+
+// resolveCPUConfigPaths folds every cpu-config string path in the
+// document into the profile's Firecracker.CPUConfig.
+func resolveCPUConfigPaths(y *KotoYML, ymlDir string) error {
+	profiles := make([]*YMLRunProfile, 0, len(y.Profiles)+1)
+	profiles = append(profiles, &y.DefaultRun)
+	for i := range y.Profiles {
+		profiles = append(profiles, &y.Profiles[i])
+	}
+	for _, s := range profiles {
+		var paths []string
+		if s.Firecracker != nil && s.Firecracker.CPUConfigPath != "" {
+			paths = append(paths, s.Firecracker.CPUConfigPath)
+		}
+		if s.CPUConfig != "" {
+			if _, isTemplate := y.CustomCPUTemplates[s.CPUConfig]; !isTemplate {
+				paths = append(paths, s.CPUConfig)
+			}
+		}
+		for _, p := range paths {
+			if s.Firecracker != nil && s.Firecracker.CPUConfig != nil &&
+				s.Firecracker.CPUConfigPath == p {
+				continue // already resolved (shared defaults pointer)
+			}
+			cfg, err := readCPUConfigFile(p, ymlDir)
+			if err != nil {
+				return err
+			}
+			if s.Firecracker == nil {
+				s.Firecracker = &YMLFirecracker{}
+			}
+			if s.Firecracker.CPUConfig != nil {
+				return errs.Fail(errs.ExitUsage, "cpu-config is set twice (inline map and %q); use one", p)
+			}
+			s.Firecracker.CPUConfig = cfg
+		}
+	}
+	return nil
 }
 
 // Firewall returns the service's firewall allowlist as declared in
@@ -850,14 +933,14 @@ func parseServiceMap(name string, sm, defaults map[string]any) YMLRunProfile {
 	// Firecracker hardware blocks (service `vm:` > flat keys > `defaults:`)
 	vm := yamlx.Map(sm["vm"])
 	defVM := yamlx.Map(defaults["vm"])
-	s.CPUs = firstPositive(yamlx.Int(vm["cpus"]), yamlx.Int(sm["cpus"]), yamlx.Int(defVM["cpus"]), yamlx.Int(defaults["cpus"]))
+	s.CPUs = firstSetInt(vm["cpus"], sm["cpus"], defVM["cpus"], defaults["cpus"])
 	s.Memory = firstNonEmpty(yamlx.Str(vm["memory"]), yamlx.Str(sm["memory"]), yamlx.Str(defVM["memory"]), yamlx.Str(defaults["memory"]))
 	s.SMT = yamlx.Bool(vm["smt"]) || yamlx.Bool(sm["smt"]) || yamlx.Bool(defVM["smt"]) || yamlx.Bool(defaults["smt"])
 	s.CPUTemplate = firstNonEmpty(yamlx.Str(vm["cpu_template"]), yamlx.Str(sm["cpu_template"]), yamlx.Str(defVM["cpu_template"]), yamlx.Str(defaults["cpu_template"]))
 	s.CPUConfig = firstNonEmpty(yamlx.Str(vm["cpu_config"]), yamlx.Str(sm["cpu_config"]), yamlx.Str(defVM["cpu_config"]), yamlx.Str(defaults["cpu_config"]))
 	s.HugePages = firstNonEmpty(yamlx.Str(vm["huge_pages"]), yamlx.Str(sm["huge_pages"]), yamlx.Str(defVM["huge_pages"]), yamlx.Str(defaults["huge_pages"]))
 	s.TrackDirtyPages = yamlx.Bool(vm["track_dirty_pages"]) || yamlx.Bool(sm["track_dirty_pages"]) || yamlx.Bool(defVM["track_dirty_pages"]) || yamlx.Bool(defaults["track_dirty_pages"])
-	s.PCIeHotplugPorts = firstPositive(yamlx.Int(vm["pcie_hotplug_ports"]), yamlx.Int(sm["pcie_hotplug_ports"]), yamlx.Int(defVM["pcie_hotplug_ports"]), yamlx.Int(defaults["pcie_hotplug_ports"]))
+	s.PCIeHotplugPorts = firstSetInt(vm["pcie_hotplug_ports"], sm["pcie_hotplug_ports"], defVM["pcie_hotplug_ports"], defaults["pcie_hotplug_ports"])
 
 	// Security block (jailer + seccomp)
 	secMap := yamlx.Map(sm["security"])
@@ -1502,10 +1585,13 @@ func parseEnclaveMap(enc map[string]any) *YMLFCEnclave {
 		for k, v := range swagger {
 			out.Config[k] = v
 		}
-		if out.Enabled == nil {
-			t := true
-			out.Enabled = &t
-		}
+	}
+	// A config (either spelling) implies enabled unless enabled:
+	// false says otherwise — otherwise enclave: {config: {...}}
+	// would parse and then silently never enable at hydration.
+	if len(out.Config) > 0 && out.Enabled == nil {
+		t := true
+		out.Enabled = &t
 	}
 	return out
 }
@@ -1610,7 +1696,13 @@ func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 			InitrdPath:      yamlx.Str(bs["initrd_path"]),
 		}
 	}
-	if cc := yamlx.Map(fm["cpu_config"]); len(cc) > 0 {
+	if path := yamlx.Str(fm["cpu_config"]); path != "" {
+		// cpu-config: "path/to/cpu-config.json" — a JSON file holding
+		// one fc.CpuConfig, resolved relative to the yml file by
+		// LoadKotoYML (unreadable/invalid is a load error, never a
+		// silently dropped custom template).
+		out.CPUConfigPath = path
+	} else if cc := yamlx.Map(fm["cpu_config"]); len(cc) > 0 {
 		// Inline CpuConfig via JSON round-trip (same as cpu_templates:).
 		if b, err := json.Marshal(cpuConfigValue(cc)); err == nil {
 			var c fc.CpuConfig
@@ -1737,7 +1829,7 @@ func parseFirecrackerBlock(fm map[string]any) *YMLFirecracker {
 }
 
 func firecrackerEmpty(f *YMLFirecracker) bool {
-	return f == nil || (f.Machine == nil && f.Boot == nil && f.CPUConfig == nil &&
+	return f == nil || (f.Machine == nil && f.Boot == nil && f.CPUConfig == nil && f.CPUConfigPath == "" &&
 		f.Balloon == nil && f.MemoryHotplug == nil && f.Entropy == nil &&
 		f.Serial == nil && f.Logger == nil && f.Metrics == nil && f.MMDS == nil &&
 		f.Vsock == nil && f.Enclave == nil && f.NetworkInterface == nil &&
@@ -1800,6 +1892,9 @@ func overlayFirecracker(dst, src *YMLFirecracker) {
 	}
 	if src.CPUConfig != nil {
 		dst.CPUConfig = src.CPUConfig
+	}
+	if src.CPUConfigPath != "" {
+		dst.CPUConfigPath = src.CPUConfigPath
 	}
 	if src.Balloon != nil {
 		if dst.Balloon == nil {
@@ -2213,10 +2308,13 @@ var (
 	driveKeys      = []string{"drive_id", "id", "volume", "path", "path_on_host", "mount", "io_engine",
 		"cache_type", "image_format", "partuuid", "socket", "is_read_only", "read_only", "discard",
 		"is_root_device", "num_queues", "blk_size", "dmb_size_mib", "rate_limiter", "topology"}
-	pmemKeys        = []string{"id", "path", "path_on_host", "volume", "read_only", "root_device", "rate_limiter"}
-	passthroughKeys = []string{"id", "type", "host_device", "pci_address", "sbdf",
-		"iommu_group", "msi_vectors", "bar_size_mib"}
-	cpuConfigKeys = []string{"kvm_capabilities", "cpuid_modifiers", "msr_modifiers",
+	pmemKeys = []string{"id", "path", "path_on_host", "volume", "read_only", "root_device", "rate_limiter"}
+	// Swagger DevicePassthrough is id+sbdf only (pci_address is a
+	// working koto alias for sbdf). type/host_device/iommu_group/
+	// msi_vectors/bar_size_mib have no Firecracker equivalent and
+	// are rejected by name in checkPassthroughList.
+	passthroughKeys = []string{"id", "pci_address", "sbdf"}
+	cpuConfigKeys   = []string{"kvm_capabilities", "cpuid_modifiers", "msr_modifiers",
 		"reg_modifiers", "vcpu_features"}
 	netIfaceKeys = []string{"iface_id", "host_dev_name", "guest_mac", "mtu",
 		"dmb_size_mib", "rx_rate_limiter", "tx_rate_limiter"}
@@ -2389,6 +2487,21 @@ func checkDriveList(section string, items []any) []string {
 		issues = append(issues, checkRateLimiter(sec+".rate_limiter", yamlx.Map(dm["rate_limiter"]))...)
 		issues = append(issues, checkKeys(sec+".topology", yamlx.Map(dm["topology"]),
 			"physical_block_exp", "alignment_offset", "min_io_size", "opt_io_size")...)
+		if yamlx.Str(dm["socket"]) != "" {
+			// vhost-user block: upstream accepts only drive_id,
+			// partuuid, is_root_device, cache_type, socket. Presence
+			// of any virtio-block field (even a default value like
+			// io_engine: Sync) is rejected by Firecracker, so reject
+			// it here naming the field.
+			for _, bad := range []string{"io_engine", "num_queues", "blk_size",
+				"image_format", "rate_limiter", "dmb_size_mib", "discard",
+				"topology", "is_read_only", "read_only", "path_on_host",
+				"path", "volume", "mount"} {
+				if _, ok := dm[bad]; ok {
+					issues = append(issues, fmt.Sprintf("%s.%s is not supported on a vhost-user (socket) drive (allowed: drive_id, partuuid, is_root_device, cache_type, socket); remove %s", sec, bad, bad))
+				}
+			}
+		}
 	}
 	return issues
 }
@@ -2407,9 +2520,91 @@ func checkPmemList(section string, items []any) []string {
 func checkPassthroughList(section string, items []any) []string {
 	var issues []string
 	for i, item := range items {
-		issues = append(issues, checkKeys(
-			fmt.Sprintf("%s[%d]", section, i), yamlx.Map(item), passthroughKeys...)...)
+		pm := yamlx.Map(item)
+		sec := fmt.Sprintf("%s[%d]", section, i)
+		for _, bad := range []string{"type", "host_device", "iommu_group", "msi_vectors", "bar_size_mib"} {
+			if _, ok := pm[bad]; ok {
+				issues = append(issues, fmt.Sprintf("%s.%s is not a Firecracker device-passthrough field (swagger DevicePassthrough is id+sbdf only); remove %s — it would be silently dropped", sec, bad, bad))
+			}
+		}
+		if _, hasSBDF := pm["sbdf"]; hasSBDF {
+			if _, hasPCI := pm["pci_address"]; hasPCI {
+				issues = append(issues, fmt.Sprintf("%s: both sbdf and pci_address are set; use sbdf only", sec))
+			}
+		}
+		issues = append(issues, checkKeys(sec, pm, append(append([]string{}, passthroughKeys...),
+			"type", "host_device", "iommu_group", "msi_vectors", "bar_size_mib")...)...)
 	}
+	return issues
+}
+
+// checkBalloonRaw: balloon present requires amount_mib (swagger
+// Balloon.amount_mib is required; without it koto would boot a
+// 0MiB balloon the user never asked for).
+func checkBalloonRaw(section string, parent map[string]any) []string {
+	raw, ok := parent["balloon"]
+	if !ok {
+		return nil
+	}
+	bal := yamlx.Map(raw)
+	var issues []string
+	issues = append(issues, checkKeys(section, bal, balloonKeys...)...)
+	if _, ok := bal["amount_mib"]; !ok {
+		issues = append(issues, fmt.Sprintf("%s.amount_mib is required when balloon is present (swagger Balloon.amount_mib); give amount_mib or remove balloon", section))
+	}
+	return issues
+}
+
+// checkEntropyRaw: entropy enabled: false with a rate_limiter is a
+// limiter that would never apply — clear error, not a silent no-op.
+func checkEntropyRaw(section string, parent map[string]any) []string {
+	ent := yamlx.Map(parent["entropy"])
+	if len(ent) == 0 {
+		return nil
+	}
+	var issues []string
+	issues = append(issues, checkKeys(section, ent, entropyKeys...)...)
+	issues = append(issues, checkRateLimiter(section+".rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
+	if enabled, ok := yamlx.BoolOk(ent["enabled"]); ok && !enabled {
+		if _, hasRL := ent["rate_limiter"]; hasRL {
+			issues = append(issues, fmt.Sprintf("%s.rate_limiter is set but %s.enabled is false; the limiter would never apply — remove rate_limiter or enable entropy", section, section))
+		}
+	}
+	return issues
+}
+
+// enclaveSwaggerKeys are the swagger EnclaveConfig properties.
+var enclaveSwaggerKeys = []string{"cpu_ids", "debug_mode", "direct_mode",
+	"cpu_overcommit", "cpu_accounting", "hotplug_mode", "numa_nodes"}
+
+// checkEnclaveRaw validates enclave: including the nested config:
+// map — unknown config keys are typos that would vanish on
+// PUT /enclave, so they are errors naming the key.
+func checkEnclaveRaw(section string, enc map[string]any) []string {
+	if len(enc) == 0 {
+		return nil
+	}
+	var issues []string
+	issues = append(issues, checkKeys(section, enc, enclaveKeys...)...)
+	if cfg, ok := enc["config"]; ok {
+		cfgMap, isMap := cfg.(map[string]any)
+		if !isMap {
+			issues = append(issues, fmt.Sprintf("%s.config must be a mapping (swagger EnclaveConfig), got %q", section, yamlx.Str(cfg)))
+		} else {
+			for k := range cfgMap {
+				found := false
+				for _, allowed := range enclaveSwaggerKeys {
+					if k == allowed {
+						found = true
+					}
+				}
+				if !found {
+					issues = append(issues, fmt.Sprintf("unknown key %q in %s.config (swagger EnclaveConfig fields: %s)", k, section, strings.Join(enclaveSwaggerKeys, ", ")))
+				}
+			}
+		}
+	}
+	issues = append(issues, checkEnclaveNuma(section, enc)...)
 	return issues
 }
 
@@ -2427,14 +2622,10 @@ func checkServiceNested(section string, sm map[string]any) []string {
 	var issues []string
 	issues = append(issues, checkKeys(section+".vm", yamlx.Map(sm["vm"]), vmKeys...)...)
 	issues = append(issues, checkKeys(section+".boot", yamlx.Map(sm["boot"]), bootKeys...)...)
-	issues = append(issues, checkKeys(section+".balloon", yamlx.Map(sm["balloon"]), balloonKeys...)...)
+	issues = append(issues, checkBalloonRaw(section+".balloon", sm)...)
 	issues = append(issues, checkKeys(section+".memory_hotplug", yamlx.Map(sm["memory_hotplug"]), hotplugKeys...)...)
-	issues = append(issues, checkKeys(section+".entropy", yamlx.Map(sm["entropy"]), entropyKeys...)...)
-	if ent := yamlx.Map(sm["entropy"]); len(ent) > 0 {
-		issues = append(issues, checkRateLimiter(section+".entropy.rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
-	}
-	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(sm["enclave"]), enclaveKeys...)...)
-	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(sm["enclave"]))...)
+	issues = append(issues, checkEntropyRaw(section+".entropy", sm)...)
+	issues = append(issues, checkEnclaveRaw(section+".enclave", yamlx.Map(sm["enclave"]))...)
 	issues = append(issues, checkKeys(section+".metadata", yamlx.Map(sm["metadata"]), "mmds")...)
 	if md := yamlx.Map(sm["metadata"]); len(md) > 0 {
 		issues = append(issues, checkKeys(section+".metadata.mmds", yamlx.Map(md["mmds"]), mmdsKeys...)...)
@@ -2522,20 +2713,34 @@ func checkFirecracker(section string, fm map[string]any) []string {
 	}
 	fm = normalizeFirecrackerBlock(fm)
 	mc := yamlx.Map(fm["machine_config"])
+	if _, ok := mc["gdb_socket_path"]; ok {
+		// Commented out in the v1.19.0 swagger: it exists only in a
+		// custom Firecracker build with --features gdb. Koto's
+		// Firecracker has no gdb feature, so this can never work —
+		// clear error instead of an unknown-key shrug or silent drop.
+		issues = append(issues, fmt.Sprintf("%s.gdb_socket_path is not supported: it requires a custom Firecracker build with --features gdb, which koto's Firecracker does not have; remove gdb_socket_path", label("machine_config")))
+	}
 	issues = append(issues, checkKeys(label("machine_config"), mc,
 		"vcpu_count", "mem_size_mib", "smt", "cpu_template", "huge_pages",
-		"track_dirty_pages", "pcie_hotplug_ports", "mem_backend")...)
+		"track_dirty_pages", "pcie_hotplug_ports", "mem_backend", "gdb_socket_path")...)
 	issues = append(issues, checkKeys(label("machine_config")+".mem_backend",
 		yamlx.Map(mc["mem_backend"]), "backend_type", "backend_path")...)
 	issues = append(issues, checkKeys(label("boot_source"), yamlx.Map(fm["boot_source"]),
 		"kernel_image_path", "boot_args", "initrd_path")...)
-	issues = append(issues, checkCpuConfig(label("cpu_config"), yamlx.Map(fm["cpu_config"]))...)
-	issues = append(issues, checkKeys(section+".balloon", yamlx.Map(fm["balloon"]), balloonKeys...)...)
+	if raw, ok := fm["cpu_config"]; ok {
+		switch raw.(type) {
+		case string:
+			// cpu-config: "path.json" — resolved at load.
+		case map[string]any:
+			issues = append(issues, checkCpuConfig(label("cpu_config"), yamlx.Map(raw))...)
+		default:
+			issues = append(issues, fmt.Sprintf("%s must be a mapping (inline CpuConfig) or a string path to a cpu-config JSON file", label("cpu_config")))
+		}
+	}
+	issues = append(issues, checkBalloonRaw(section+".balloon", fm)...)
 	issues = append(issues, checkKeys(label("memory_hotplug"), yamlx.Map(fm["memory_hotplug"]),
 		"total_size_mib", "slot_size_mib", "block_size_mib", "requested_size_mib")...)
-	ent := yamlx.Map(fm["entropy"])
-	issues = append(issues, checkKeys(section+".entropy", ent, entropyKeys...)...)
-	issues = append(issues, checkRateLimiter(section+".entropy.rate_limiter", yamlx.Map(ent["rate_limiter"]))...)
+	issues = append(issues, checkEntropyRaw(section+".entropy", fm)...)
 	ser := yamlx.Map(fm["serial"])
 	issues = append(issues, checkKeys(section+".serial", ser, "serial_out_path", "rate_limiter")...)
 	if srl := yamlx.Map(ser["rate_limiter"]); hasAnyKey(srl, "size", "refill_time", "one_time_burst") {
@@ -2552,12 +2757,30 @@ func checkFirecracker(section string, fm map[string]any) []string {
 		"log_path", "level", "show_level", "show_log_origin", "module")...)
 	issues = append(issues, checkKeys(section+".metrics", yamlx.Map(fm["metrics"]),
 		"metrics_path", "emit_id", "properties")...)
+	if propsRaw, ok := yamlx.Map(fm["metrics"])["properties"]; ok {
+		// Swagger Metrics.properties is map[string]string; a nested
+		// map/list value would be silently stringified/dropped.
+		props, isMap := propsRaw.(map[string]any)
+		if !isMap {
+			issues = append(issues, fmt.Sprintf("%s.metrics.properties must be a mapping of string values, got %q", section, yamlx.Str(propsRaw)))
+		} else {
+			var keys []string
+			for k := range props {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if _, isStr := props[k].(string); !isStr {
+					issues = append(issues, fmt.Sprintf("%s.metrics.properties.%s must be a string (swagger Metrics.properties is map[string]string)", section, k))
+				}
+			}
+		}
+	}
 	issues = append(issues, checkKeys(label("mmds"), yamlx.Map(fm["mmds"]), mmdsKeys...)...)
 	issues = append(issues, checkMMDSData(label("mmds"), yamlx.Map(fm["mmds"]))...)
 	issues = append(issues, checkKeys(section+".vsock", yamlx.Map(fm["vsock"]),
 		"guest_cid", "uds_path", "vsock_id", "dmb_size_mib", "disabled")...)
-	issues = append(issues, checkKeys(section+".enclave", yamlx.Map(fm["enclave"]), enclaveKeys...)...)
-	issues = append(issues, checkEnclaveNuma(section+".enclave", yamlx.Map(fm["enclave"]))...)
+	issues = append(issues, checkEnclaveRaw(section+".enclave", yamlx.Map(fm["enclave"]))...)
 	issues = append(issues, checkNetIface(section+".network_interface", yamlx.Map(fm["network_interface"]))...)
 	for i, item := range yamlx.List(fm["network_interfaces"]) {
 		issues = append(issues, checkNetIface(
@@ -2806,6 +3029,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 		}
 		issues = append(issues, validateJailer("service "+s.Name, s.Jailer)...)
 		issues = append(issues, validateYMLDevices("service "+s.Name, s)...)
+		issues = append(issues, validateCompat("service "+s.Name, s)...)
 	}
 	if y.DefaultRun.NetworkingErr != "" && len(y.Profiles) == 0 && len(y.Images) == 0 {
 		issues = append(issues, y.DefaultRun.NetworkingErr)
@@ -2830,6 +3054,7 @@ func ValidateKotoYML(y *KotoYML) []string {
 	}
 	issues = append(issues, validateJailer("top-level", y.DefaultRun.Jailer)...)
 	issues = append(issues, validateYMLDevices("top-level", y.DefaultRun)...)
+	issues = append(issues, validateCompat("top-level", y.DefaultRun)...)
 	return issues
 }
 
@@ -2870,6 +3095,27 @@ func validateYMLDevices(where string, s YMLRunProfile) []string {
 		}
 		if sources != 1 {
 			issues = append(issues, fmt.Sprintf("%s: exactly one drive source is required (volume, path_on_host or socket), got %d", sec, sources))
+		}
+		if d.Socket != "" {
+			// vhost-user allowed subset (upstream VhostUserBlockConfig:
+			// drive_id, partuuid, is_root_device, cache_type, socket).
+			for _, bad := range []struct {
+				field string
+				set   bool
+			}{
+				{"io_engine", d.IOEngine != ""},
+				{"num_queues", d.NumQueues != 0},
+				{"blk_size", d.BlkSize != 0},
+				{"image_format", d.ImageFormat != ""},
+				{"rate_limiter", d.RateLimiter != nil},
+				{"dmb_size_mib", d.DmbSizeMiB != 0},
+				{"is_read_only", d.ReadOnly},
+				{"topology", d.Topology != nil},
+			} {
+				if bad.set {
+					issues = append(issues, fmt.Sprintf("%s: %s is not supported on a vhost-user (socket) drive (allowed: drive_id, partuuid, is_root_device, cache_type, socket); remove %s", sec, bad.field, bad.field))
+				}
+			}
 		}
 		if d.NumQueues < 0 {
 			issues = append(issues, fmt.Sprintf("%s: num_queues %d must be >= 1", sec, d.NumQueues))
@@ -2945,8 +3191,228 @@ func validateYMLDevices(where string, s YMLRunProfile) []string {
 		if pt.PCIAddress == "" {
 			issues = append(issues, fmt.Sprintf("%s: sbdf is required (PCI address like 0000:01:00.0)", sec))
 		}
-		if pt.MSIVectors < 0 || pt.BarSizeMiB < 0 {
-			issues = append(issues, fmt.Sprintf("%s: msi_vectors/bar_size_mib must be >= 0", sec))
+		for _, bad := range []struct {
+			field string
+			set   bool
+		}{
+			{"type", pt.Type != ""},
+			{"host_device", pt.HostDevice != ""},
+			{"iommu_group", pt.IOMMUGroup != ""},
+			{"msi_vectors", pt.MSIVectors != 0},
+			{"bar_size_mib", pt.BarSizeMiB != 0},
+		} {
+			if bad.set {
+				issues = append(issues, fmt.Sprintf("%s: %s is not a Firecracker device-passthrough field (swagger is id+sbdf only); remove %s", sec, bad.field, bad.field))
+			}
+		}
+	}
+	return issues
+}
+
+// validateCompat is the YAML-side incompatibility matrix, mirroring
+// vm.ValidateRecordForBoot (Firecracker v1.19.0 upstream resources.rs
+// + nitro_enclave/enclave_builder.rs): enclave vs balloon/pmem/
+// memory-hotplug/device-passthrough/huge_pages/track_dirty_pages/
+// cpu_template/cpu-config/smt/pcie_hotplug_ports/mem_backend/
+// vhost-user socket drive, confidential enclave vs entropy,
+// passthrough vs balloon/pmem/virtio-mem, dmb_size_mib only for a
+// confidential enclave, cpu_template + cpu-config both set, and
+// enclave cpu_ids/numa placement against vcpu_count/mem_size_mib.
+func validateCompat(where string, s YMLRunProfile) []string {
+	var issues []string
+	f := s.Firecracker
+	enclaveOn := f != nil && f.Enclave != nil && f.Enclave.Enabled != nil && *f.Enclave.Enabled
+	var encCfg fc.EnclaveConfig
+	if f != nil && f.Enclave != nil && len(f.Enclave.Config) > 0 {
+		raw, err := json.Marshal(f.Enclave.Config)
+		if err == nil {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&encCfg); err != nil {
+				issues = append(issues, fmt.Sprintf("%s: enclave.config: %v (swagger EnclaveConfig fields: %s)",
+					where, err, strings.Join(enclaveSwaggerKeys, ", ")))
+			}
+		}
+	}
+	direct := encCfg.DirectMode
+	hasBalloon := f != nil && f.Balloon != nil
+	hasHotplug := f != nil && f.MemoryHotplug != nil &&
+		(f.MemoryHotplug.TotalSizeMiB != 0 || f.MemoryHotplug.SlotSizeMiB != 0 ||
+			f.MemoryHotplug.BlockSizeMiB != 0 || f.MemoryHotplug.RequestedSizeMiB != 0 ||
+			(f.MemoryHotplug.Enabled != nil && *f.MemoryHotplug.Enabled))
+	hasPmem := len(s.Pmem) > 0
+	hasPassthrough := len(s.Passthrough) > 0
+	cpuConfigSet := s.CPUConfig != "" || (f != nil && (f.CPUConfig != nil || f.CPUConfigPath != ""))
+	template := s.CPUTemplate
+	if template != "" && template != "None" && cpuConfigSet {
+		issues = append(issues, fmt.Sprintf("%s: cpu_template %q and cpu-config (custom CPU template) are both set; Firecracker applies one — remove cpu_template or cpu-config", where, template))
+	}
+	if hasPassthrough {
+		switch {
+		case strings.Contains(s.BootArgs, "pci=off"):
+			issues = append(issues, fmt.Sprintf("%s: device-passthrough requires PCI, but boot_args contains pci=off (Firecracker: passthrough devices attached, but PCI disabled); remove pci=off or device-passthrough", where))
+		case hasBalloon:
+			issues = append(issues, fmt.Sprintf("%s: device-passthrough is not compatible with balloon (Firecracker: passthrough devices are not compatible with memory balloon device); remove one", where))
+		case hasPmem:
+			issues = append(issues, fmt.Sprintf("%s: device-passthrough is not compatible with pmem (Firecracker: passthrough devices are not compatible with pmem device); remove one", where))
+		case hasHotplug:
+			issues = append(issues, fmt.Sprintf("%s: device-passthrough is not compatible with memory-hotplug (virtio-mem) (Firecracker: passthrough devices are not compatible with memory hot-plugging device); remove one", where))
+		}
+	}
+	cpus := s.CPUs
+	if cpus == 0 {
+		cpus = 1
+	}
+	memMiB := 0
+	if s.Memory != "" {
+		if n, err := util.ParseMemory(s.Memory); err == nil {
+			memMiB = n
+		} else if n, aerr := strconv.Atoi(strings.TrimSpace(s.Memory)); aerr == nil {
+			memMiB = n // plain number means MiB
+		} else if raw, perr := util.ParseSize(s.Memory); perr == nil {
+			memMiB = int(raw >> 20)
+		}
+		// Legacy memory: spelling gets the same arch cap + huge-pages
+		// parity as machine-config (which validateFirecracker checks
+		// when the official block set the size).
+		if f == nil || f.Machine == nil || f.Machine.MemSizeMiB == 0 {
+			if cap := util.MaxMemoryMiBForArch(runtime.GOARCH); memMiB > cap {
+				issues = append(issues, fmt.Sprintf("%s: mem_size_mib %d must be 16..%d on %s", where, memMiB, cap, runtime.GOARCH))
+			}
+			if (s.HugePages == "2M" || s.HugePages == "Transparent") && memMiB > 0 && memMiB%2 != 0 {
+				issues = append(issues, fmt.Sprintf("%s: huge_pages %s requires even mem_size_mib, got %d", where, s.HugePages, memMiB))
+			}
+		}
+	}
+	if enclaveOn {
+		switch {
+		case hasBalloon:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with balloon (no Nitro Enclave transport for balloon); remove balloon or enclave", where))
+		case hasPmem:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with pmem (no Nitro Enclave transport for pmem); remove pmem or enclave", where))
+		case hasHotplug:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with memory-hotplug (virtio-mem) (no Nitro Enclave transport for memory hotplug); remove memory-hotplug or enclave", where))
+		case hasPassthrough:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with device-passthrough (Firecracker: passthrough devices are not compatible with Enclave mode); remove device-passthrough or enclave", where))
+		case s.HugePages != "" && s.HugePages != "None":
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with huge_pages %q (A Nitro Enclave does not support huge_pages); set huge_pages: None or remove enclave", where, s.HugePages))
+		case s.TrackDirtyPages:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with track_dirty_pages (A Nitro Enclave does not support track_dirty_pages); remove track_dirty_pages or enclave", where))
+		case template != "" && template != "None":
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with cpu_template %q (A Nitro Enclave does not support cpu_template); remove cpu_template or enclave", where, template))
+		case cpuConfigSet:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with cpu-config (custom CPU template; A Nitro Enclave does not support cpu_template via PUT /cpu-config); remove cpu-config or enclave", where))
+		case s.SMT:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with smt (A Nitro Enclave does not support smt); remove smt or enclave", where))
+		case s.PCIeHotplugPorts != 0:
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with pcie_hotplug_ports %d (A Nitro Enclave does not support pcie_hotplug_ports); set pcie_hotplug_ports: 0 or remove enclave", where, s.PCIeHotplugPorts))
+		case f.Machine != nil && f.Machine.MemBackendType != "":
+			issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with mem_backend %q (A Nitro Enclave does not support mem_backend); remove mem_backend or enclave", where, f.Machine.MemBackendType))
+		case memMiB > 0 && memMiB%2 != 0:
+			issues = append(issues, fmt.Sprintf("%s: enclave requires even mem_size_mib (enclave RAM is donated in 2MiB regions), got %d", where, memMiB))
+		}
+		for _, d := range s.Drives {
+			if d.Socket != "" {
+				issues = append(issues, fmt.Sprintf("%s: enclave is not compatible with vhost-user (socket) drive %q (no Nitro Enclave transport for vhost-user block); remove the socket drive or enclave", where, d.ID))
+			}
+		}
+		entropyOn := f.Entropy != nil && (f.Entropy.Enabled == nil || *f.Entropy.Enabled)
+		if !direct && entropyOn {
+			issues = append(issues, fmt.Sprintf("%s: enclave confidential mode is not compatible with entropy (virtio-rng is disallowed in a confidential sandbox); remove entropy or use enclave direct_mode: true", where))
+		}
+		issues = append(issues, validateEnclavePlacementYAML(where, encCfg, cpus, memMiB)...)
+	}
+	// dmb_size_mib only for a confidential enclave (not KVM, not direct).
+	if !(enclaveOn && !direct) {
+		mode := "without enclave (KVM)"
+		if enclaveOn {
+			mode = "in enclave direct_mode (no DMB is used)"
+		}
+		type dmbField struct {
+			what string
+			n    int
+		}
+		var fields []dmbField
+		for _, d := range s.Drives {
+			fields = append(fields, dmbField{"drive " + d.ID, d.DmbSizeMiB})
+		}
+		if f != nil {
+			if f.NetworkInterface != nil {
+				fields = append(fields, dmbField{"network-interface eth0", f.NetworkInterface.DmbSizeMiB})
+			}
+			for _, ni := range f.NetworkInterfaces {
+				fields = append(fields, dmbField{"network-interface " + ni.IfaceID, ni.DmbSizeMiB})
+			}
+			if f.Vsock != nil && (f.Vsock.Disabled == nil || !*f.Vsock.Disabled) {
+				fields = append(fields, dmbField{"vsock", f.Vsock.DmbSizeMiB})
+			}
+		}
+		seen := map[string]bool{}
+		for _, fld := range fields {
+			if fld.n != 0 && !seen[fld.what] {
+				seen[fld.what] = true
+				issues = append(issues, fmt.Sprintf("%s: %s dmb_size_mib %d cannot be set %s; dmb_size_mib is only for confidential enclaves (remove it, or enable enclave without direct_mode)", where, fld.what, fld.n, mode))
+			}
+		}
+	}
+	return issues
+}
+
+// validateEnclavePlacementYAML mirrors vm.validateEnclavePlacement
+// for the YAML validator (cpu_ids count, numa sums/uniqueness).
+func validateEnclavePlacementYAML(where string, cfg fc.EnclaveConfig, cpus, memMiB int) []string {
+	var issues []string
+	if len(cfg.CPUIDs) > 0 {
+		if len(cfg.CPUIDs) > 1024 {
+			issues = append(issues, fmt.Sprintf("%s: enclave cpu_ids has %d entries, must be 1..1024", where, len(cfg.CPUIDs)))
+		}
+		if len(cfg.CPUIDs) != cpus {
+			issues = append(issues, fmt.Sprintf("%s: enclave cpu_ids count %d must equal vcpu_count %d", where, len(cfg.CPUIDs), cpus))
+		}
+		seen := map[int]bool{}
+		for _, id := range cfg.CPUIDs {
+			if id < 0 {
+				issues = append(issues, fmt.Sprintf("%s: enclave cpu_ids entry %d must be >= 0", where, id))
+			}
+			if seen[id] {
+				issues = append(issues, fmt.Sprintf("%s: enclave cpu_ids lists %d twice", where, id))
+			}
+			seen[id] = true
+		}
+	}
+	if len(cfg.NumaNodes) > 0 {
+		if len(cfg.NumaNodes) > 1024 {
+			issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes has %d entries, must be 1..1024", where, len(cfg.NumaNodes)))
+		}
+		nodes := append([]fc.EnclaveNumaNode(nil), cfg.NumaNodes...)
+		sort.Slice(nodes, func(i, j int) bool { return nodes[i].ParentNuma < nodes[j].ParentNuma })
+		seen := map[int]bool{}
+		vcpuSum, memSum := 0, 0
+		for i, n := range nodes {
+			if n.ParentNuma < 0 || n.ParentNuma > 4096 {
+				issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes[%d] parent_numa %d must be 0..4096", where, i, n.ParentNuma))
+			}
+			if seen[n.ParentNuma] {
+				issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes parent_numa %d is duplicated", where, n.ParentNuma))
+			}
+			seen[n.ParentNuma] = true
+			if n.VcpuCount < 1 || n.VcpuCount > 1024 {
+				issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes[%d] vcpu_count %d must be 1..1024", where, i, n.VcpuCount))
+			}
+			if n.MemSizeMiB < 1 {
+				issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes[%d] mem_size_mib %d must be >= 1", where, i, n.MemSizeMiB))
+			}
+			if i < len(nodes)-1 && n.MemSizeMiB%128 != 0 {
+				issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes[%d] mem_size_mib %d must be a multiple of 128 (every node except the last, sorted by parent_numa)", where, i, n.MemSizeMiB))
+			}
+			vcpuSum += n.VcpuCount
+			memSum += n.MemSizeMiB
+		}
+		if vcpuSum != cpus {
+			issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes vcpu_count total %d must equal vcpu_count %d", where, vcpuSum, cpus))
+		}
+		if memMiB > 0 && memSum != memMiB {
+			issues = append(issues, fmt.Sprintf("%s: enclave numa_nodes mem_size_mib total %d must equal mem_size_mib %d", where, memSum, memMiB))
 		}
 	}
 	return issues
@@ -3002,14 +3468,21 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		if f.Machine.VcpuCount < 0 || f.Machine.VcpuCount > 64 {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.vcpu_count %d must be 1..64", where, f.Machine.VcpuCount))
 		}
-		if f.Machine.MemSizeMiB != 0 && (f.Machine.MemSizeMiB < 16 || f.Machine.MemSizeMiB > util.MaxMemoryMiB) {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_size_mib %d must be 16..%d", where, f.Machine.MemSizeMiB, util.MaxMemoryMiB))
+		if memCap := util.MaxMemoryMiBForArch(runtime.GOARCH); f.Machine.MemSizeMiB != 0 &&
+			(f.Machine.MemSizeMiB < 16 || f.Machine.MemSizeMiB > memCap) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.mem_size_mib %d must be 16..%d on %s", where, f.Machine.MemSizeMiB, memCap, runtime.GOARCH))
 		}
 		if f.Machine.SMT != nil && *f.Machine.SMT && f.Machine.VcpuCount > 1 && f.Machine.VcpuCount%2 != 0 {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.smt requires vcpu_count 1 or even, got %d", where, f.Machine.VcpuCount))
 		}
-		if f.Machine.HugePages == "2M" && memMiB > 0 && memMiB%2 != 0 {
-			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages 2M requires even mem_size_mib, got %d", where, memMiB))
+		if (f.Machine.HugePages == "2M" || f.Machine.HugePages == "Transparent") && memMiB > 0 && memMiB%2 != 0 {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages %s requires even mem_size_mib, got %d", where, f.Machine.HugePages, memMiB))
+		}
+		if f.Machine.CPUTemplate != "" && !fc.IsValidCPUTemplate(f.Machine.CPUTemplate) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.cpu_template %q must be None|C3|T2|T2S|T2CL|T2A (x86_64) or None|V1N1 (aarch64)", where, f.Machine.CPUTemplate))
+		}
+		if f.Machine.PCIeHotplugPorts != nil && (*f.Machine.PCIeHotplugPorts < 0 || *f.Machine.PCIeHotplugPorts > 31) {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.pcie_hotplug_ports %d must be 0..31", where, *f.Machine.PCIeHotplugPorts))
 		}
 		if f.Machine.HugePages != "" && !fc.IsValidHugePages(f.Machine.HugePages) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.machine_config.huge_pages %q must be None|Transparent|2M", where, f.Machine.HugePages))
@@ -3019,6 +3492,9 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 		}
 	}
 	if f.Balloon != nil {
+		if f.Balloon.AmountMiB == nil {
+			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib is required when balloon is present (swagger Balloon.amount_mib); give amount_mib or remove balloon", where))
+		}
 		if f.Balloon.AmountMiB != nil && *f.Balloon.AmountMiB < 0 {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.amount_mib %d must be >= 0", where, *f.Balloon.AmountMiB))
 		}
@@ -3029,6 +3505,9 @@ func validateFirecracker(where string, f *YMLFirecracker) []string {
 			(*f.Balloon.StatsPollingIntervalS < 0 || *f.Balloon.StatsPollingIntervalS > 65535) {
 			issues = append(issues, fmt.Sprintf("%s: firecracker.balloon.stats_polling_interval_s %d must be 0..65535", where, *f.Balloon.StatsPollingIntervalS))
 		}
+	}
+	if f.Entropy != nil && f.Entropy.Enabled != nil && !*f.Entropy.Enabled && f.Entropy.RateLimiter != nil {
+		issues = append(issues, fmt.Sprintf("%s: firecracker.entropy.rate_limiter is set but entropy.enabled is false; the limiter would never apply — remove rate_limiter or enable entropy", where))
 	}
 	if h := f.MemoryHotplug; h != nil && (h.TotalSizeMiB != 0 || h.SlotSizeMiB != 0 || h.BlockSizeMiB != 0 || h.RequestedSizeMiB != 0 || (h.Enabled != nil && *h.Enabled)) {
 		// Same bounds as vm.ValidateRecordForBoot; zero slot/block
@@ -3284,6 +3763,18 @@ func firstNonEmptySlice(vals ...[]string) []string {
 		}
 	}
 	return nil
+}
+
+// firstSetInt returns the first explicitly-set integer, preserving
+// negative and zero values so validation can reject them instead of
+// the parser silently dropping e.g. pcie_hotplug_ports: -1.
+func firstSetInt(vals ...any) int {
+	for _, v := range vals {
+		if n, ok := yamlx.IntOk(v); ok {
+			return n
+		}
+	}
+	return 0
 }
 
 func firstPositive(vals ...int) int {

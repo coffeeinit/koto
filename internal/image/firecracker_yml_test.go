@@ -32,7 +32,7 @@ func TestFirecrackerProcessFlags(t *testing.T) {
 
 func TestSwaggerFieldNames(t *testing.T) {
 	y, err := LoadKotoYML(writeYML(t, "firecracker.yml", `build: {name: app, from: scratch, format: squashfs}
-machine-config: {vcpu_count: 2, mem_size_mib: 512, huge_pages: Transparent}
+machine-config: {vcpu_count: 2, mem_size_mib: 512}
 boot-source: {kernel_image_path: /var/koto/vmlinux, boot_args: "console=ttyS0 root=/dev/vda ro"}
 drives:
   - drive_id: data
@@ -40,15 +40,9 @@ drives:
     is_root_device: false
     is_read_only: true
     num_queues: 2
-pmem:
-  - id: pmem0
-    path_on_host: /srv/pmem.img
-    read_only: true
-    root_device: false
 device-passthrough:
   - id: gpu0
     sbdf: "0000:01:00.0"
-enclave: {cpu_ids: [0, 1], debug_mode: true, hotplug_mode: false}
 networking: {firewall: {mode: deny}}
 `))
 	if err != nil {
@@ -60,6 +54,26 @@ networking: {firewall: {mode: deny}}
 	}
 	if s.Kernel != "/var/koto/vmlinux" || s.CPUs != 2 {
 		t.Fatalf("official boot/machine: %+v", s)
+	}
+	// pmem/enclave swagger names fold in compatible shapes
+	// (both conflict with device-passthrough above).
+	py, err := LoadKotoYML(writeYML(t, "firecracker.yml", `build: {name: app, from: scratch}
+machine-config: {vcpu_count: 2, mem_size_mib: 512, huge_pages: Transparent}
+pmem:
+  - id: pmem0
+    path_on_host: /srv/pmem.img
+    read_only: true
+    root_device: false
+`))
+	if err != nil || len(py.DefaultRun.Pmem) != 1 || py.DefaultRun.Pmem[0].ID != "pmem0" {
+		t.Fatalf("pmem swagger names: %+v err=%v", py, err)
+	}
+	ey, err := LoadKotoYML(writeYML(t, "firecracker.yml", `build: {name: app, from: scratch}
+machine-config: {vcpu_count: 2, mem_size_mib: 512}
+enclave: {cpu_ids: [0, 1], debug_mode: true, hotplug_mode: false}
+`))
+	if err != nil || ey.DefaultRun.Firecracker == nil || ey.DefaultRun.Firecracker.Enclave == nil {
+		t.Fatalf("enclave swagger names: %+v err=%v", ey, err)
 	}
 }
 

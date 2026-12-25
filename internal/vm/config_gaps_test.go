@@ -208,9 +208,12 @@ func TestDriveSocketAndUpdatePersist(t *testing.T) {
 }
 
 func TestNetEth0AndExtraLimiters(t *testing.T) {
-	rollbackFixture(t)
-	if err := NetworkInterfaceCmd([]string{"set", "web", "eth0", "--mtu", "9000", "--dmb-size-mib", "4"}); err != nil {
+	rollbackFixture(t) // balloon: dmb needs enclave, enclave+balloon invalid; dmb split below
+	if err := NetworkInterfaceCmd([]string{"set", "web", "eth0", "--mtu", "9000"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := NetworkInterfaceCmd([]string{"set", "web", "eth0", "--dmb-size-mib", "4"}); err == nil {
+		t.Fatal("eth0 dmb without enclave accepted")
 	}
 	if err := NetworkInterfaceCmd([]string{"add", "web", "--id", "eth1", "--host-dev", "tap1",
 		"--mtu", "1400", "--rx-bw", "1M", "--tx-bw", "2M"}); err != nil {
@@ -220,8 +223,8 @@ func TestNetEth0AndExtraLimiters(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := readRecord(t, "web")
-	if v.Eth0MTU != 9000 || v.Eth0DmbSizeMiB != 4 {
-		t.Fatalf("eth0 mtu/dmb not persisted: %d %d", v.Eth0MTU, v.Eth0DmbSizeMiB)
+	if v.Eth0MTU != 9000 || v.Eth0DmbSizeMiB != 0 {
+		t.Fatalf("eth0 mtu not persisted / rejected dmb leaked: %d %d", v.Eth0MTU, v.Eth0DmbSizeMiB)
 	}
 	if len(v.ExtraInterfaces) != 1 {
 		t.Fatalf("extra interfaces = %+v", v.ExtraInterfaces)
@@ -232,9 +235,25 @@ func TestNetEth0AndExtraLimiters(t *testing.T) {
 		t.Fatalf("extra limiters not persisted: rx=%+v tx=%+v", e.RxRateLimiter, e.TxRateLimiter)
 	}
 	out, err := captureStdout(t, func() error { return NetworkInterfaceCmd([]string{"ls", "web"}) })
-	if err != nil || !strings.Contains(out, "mtu=9000") || !strings.Contains(out, "dmb_size_mib=4") ||
+	if err != nil || !strings.Contains(out, "mtu=9000") ||
 		!strings.Contains(out, "rx_rate_limiter=") || !strings.Contains(out, "mtu=1400") {
 		t.Fatalf("net ls not full: err=%v out=%s", err, out)
+	}
+	// Confidential-enclave VM (no balloon): eth0 dmb persists + lists.
+	enc := &KotoVM{Name: "enc", Image: "alpine:3.20", State: "created", CPUs: 2, MemoryMiB: 512,
+		Network: "default", Restart: "no", Enclave: &EnclaveConfig{Enabled: true}}
+	if err := Save(enc); err != nil {
+		t.Fatal(err)
+	}
+	if err := NetworkInterfaceCmd([]string{"set", "enc", "eth0", "--mtu", "9000", "--dmb-size-mib", "4"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRecord(t, "enc"); got.Eth0MTU != 9000 || got.Eth0DmbSizeMiB != 4 {
+		t.Fatalf("enclave eth0 mtu/dmb not persisted: %d %d", got.Eth0MTU, got.Eth0DmbSizeMiB)
+	}
+	out, err = captureStdout(t, func() error { return NetworkInterfaceCmd([]string{"ls", "enc"}) })
+	if err != nil || !strings.Contains(out, "dmb_size_mib=4") {
+		t.Fatalf("enclave net ls missing dmb: err=%v out=%s", err, out)
 	}
 }
 
@@ -246,22 +265,38 @@ func TestPmemPassthroughDupAndSBDF(t *testing.T) {
 	if err := PmemCmd([]string{"add", "web", "--id", "pm0", "--path", "/tmp/other.img"}); err == nil {
 		t.Fatal("duplicate pmem id accepted")
 	}
-	if err := DevicePassthroughCmd([]string{"add", "web", "--id", "gpu0"}); err == nil {
-		t.Fatal("passthrough without sbdf accepted")
-	}
-	if err := DevicePassthroughCmd([]string{"add", "web", "--id", "gpu0", "--sbdf", "0000:01:00.0", "--msi-vectors", "4"}); err != nil {
+	// Passthrough is incompatible with pmem and balloon (web has
+	// both): separate VM. id+sbdf only; removed flags clear-error.
+	pt := &KotoVM{Name: "pt", Image: "alpine:3.20", State: "created", CPUs: 2, MemoryMiB: 512,
+		Network: "default", Restart: "no"}
+	if err := Save(pt); err != nil {
 		t.Fatal(err)
 	}
-	if err := DevicePassthroughCmd([]string{"add", "web", "--id", "gpu0", "--sbdf", "0000:02:00.0"}); err == nil {
+	if err := DevicePassthroughCmd([]string{"add", "pt", "--id", "gpu0"}); err == nil {
+		t.Fatal("passthrough without sbdf accepted")
+	}
+	for _, flag := range []string{"--type", "--host-device", "--iommu-group", "--msi-vectors", "--bar-size-mib"} {
+		err := DevicePassthroughCmd([]string{"add", "pt", "--id", "gpu0", "--sbdf", "0000:01:00.0", flag, "4"})
+		if err == nil || !strings.Contains(err.Error(), "id+sbdf only") || !strings.Contains(err.Error(), flag) {
+			t.Fatalf("passthrough %s err = %v, want id+sbdf clear error", flag, err)
+		}
+	}
+	if err := DevicePassthroughCmd([]string{"add", "web", "--id", "gpu0", "--sbdf", "0000:01:00.0"}); err == nil {
+		t.Fatal("passthrough+pmem/balloon combo accepted")
+	}
+	if err := DevicePassthroughCmd([]string{"add", "pt", "--id", "gpu0", "--sbdf", "0000:01:00.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DevicePassthroughCmd([]string{"add", "pt", "--id", "gpu0", "--sbdf", "0000:02:00.0"}); err == nil {
 		t.Fatal("duplicate passthrough id accepted")
 	}
 	out, err := captureStdout(t, func() error { return PmemCmd([]string{"ls", "web"}) })
 	if err != nil || !strings.Contains(out, "rate_limiter=") || !strings.Contains(out, "root_device=") {
 		t.Fatalf("pmem ls not full: %v %s", err, out)
 	}
-	out, err = captureStdout(t, func() error { return DevicePassthroughCmd([]string{"ls", "web"}) })
-	if err != nil || !strings.Contains(out, "sbdf=0000:01:00.0") || !strings.Contains(out, "msi_vectors=4") {
-		t.Fatalf("passthrough ls not full: %v %s", err, out)
+	out, err = captureStdout(t, func() error { return DevicePassthroughCmd([]string{"ls", "pt"}) })
+	if err != nil || !strings.Contains(out, "gpu0\tsbdf=0000:01:00.0") || strings.Contains(out, "msi_vectors") {
+		t.Fatalf("passthrough ls not id+sbdf only: %v %s", err, out)
 	}
 }
 

@@ -44,6 +44,10 @@ type VMInfo struct {
 	// Passthrough is the count of attached device-passthrough devices;
 	// Firecracker cannot snapshot a VM with one attached.
 	Passthrough int
+	// TrackDirtyPages mirrors machine-config track_dirty_pages;
+	// diff snapshots require it. When the hook does not populate it,
+	// create falls back to the vm.json record / live GET /vm/config.
+	TrackDirtyPages bool
 }
 
 // Hooks gives snapshot commands the VM data and the VM actions they need.
